@@ -1,0 +1,7 @@
+# 本地隔离开发运行数据（账号、会话、配置、Electron userData）
+.dsh-dev/
+.dsh-dev-electron/
+
+# 本地 MCP Server 依赖与运行数据
+mcp-servers/node_modules/
+mcp-servers/package-lock.json

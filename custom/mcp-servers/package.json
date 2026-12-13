@@ -1,0 +1,11 @@
+{
+  "name": "dsh-custom-mcp-servers",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local MCP Server dependencies managed independently under custom/ for DeepSeek Harness.",
+  "dependencies": {
+    "@modelcontextprotocol/server-memory": "latest",
+    "@playwright/mcp": "latest",
+    "@upstash/context7-mcp": "latest"
+  }
+}

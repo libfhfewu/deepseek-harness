@@ -1,0 +1,57 @@
+# 自研功能统一挂载配置（Cordis Patch Overlay）
+# 说明：__REPO_ROOT__ 会在启动脚本 custom/scripts/dev.ps1 中自动替换为当前仓库绝对路径。
+# 后续新增的知识库、MCP、视频创作、跨端 Bridge 插件均在此处注册，无需修改上游源码。
+
+- insert:
+    # 1. 挂载自研 Skills 目录（支持热监听，新增/修改 SKILL.md 无需重启）
+    - id: custom-skills
+      name: '@deepseek-ai/dsh-skill-filesystem'
+      config:
+        providerName: custom-skills
+        includeDefaultRoots: false
+        customSkillDirs:
+          - '__REPO_ROOT__/custom/skills'
+
+    # 2. 挂载最小样板插件（Phase 0 验证用，验证通过后可按需保留或禁用）
+    - id: custom-hello-starter
+      name: '__REPO_ROOT__/custom/plugins/hello-starter/src/index.ts'
+      config:
+        greeting: '你好'
+
+    # 3. MCP: Memory（个人跨会话长期记忆知识图谱）
+    - id: custom-mcp-memory
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: memory
+        transport: stdio
+        command: node
+        args:
+          - '__REPO_ROOT__/custom/mcp-servers/node_modules/@modelcontextprotocol/server-memory/dist/index.js'
+        cwd: '__REPO_ROOT__'
+        env:
+          MEMORY_FILE_PATH: '__REPO_ROOT__/custom/.dsh-dev/memory.jsonl'
+
+    # 4. MCP: Context7（开发文档与开源库最新 API 实时查询）
+    - id: custom-mcp-context7
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: context7
+        transport: stdio
+        command: node
+        args:
+          - '__REPO_ROOT__/custom/mcp-servers/node_modules/@upstash/context7-mcp/dist/index.js'
+        cwd: '__REPO_ROOT__'
+
+    # 5. MCP: Playwright（浏览器自动化与动态网页抓取，复用本机 Chrome，按需加载工具省 Token）
+    - id: custom-mcp-playwright
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: playwright
+        transport: stdio
+        command: node
+        args:
+          - '__REPO_ROOT__/custom/mcp-servers/node_modules/@playwright/mcp/cli.js'
+          - '--browser'
+          - 'chrome'
+        cwd: '__REPO_ROOT__'
+        toolLoading: on-demand
