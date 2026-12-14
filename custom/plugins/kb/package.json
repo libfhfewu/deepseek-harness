@@ -7,7 +7,7 @@
   "main": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts",
-    "./client": "./lib/client.js",
+    "./client": "./src/client.js",
     "./package.json": "./package.json"
   },
   "dsh": {
@@ -21,6 +21,7 @@
     }
   },
   "dependencies": {
+    "exceljs": "^4.4.0",
     "mammoth": "^1.9.0",
     "unpdf": "^1.0.0"
   }

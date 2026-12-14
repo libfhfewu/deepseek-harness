@@ -4,6 +4,52 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { KnowledgeBaseEngine } from '../src/engine.ts'
+import ExcelJS from 'exceljs'
+
+test('更换服务地址或清除密钥后，重启不恢复启动密钥', t => {
+  const root = mkdtempSync(join(tmpdir(), 'wuli-models-'))
+  const config = {
+    dbPath: join(root, 'test.sqlite'), embeddingBaseUrl: 'https://old.example',
+    embeddingApiKey: 'fixture-a', rerankApiKey: 'fixture-b',
+  }
+  let engine = new KnowledgeBaseEngine(config)
+  t.after(() => { engine.close(); rmSync(root, { recursive: true, force: true }) })
+  engine.updateModelSettings({ embeddingBaseUrl: 'https://new.example' })
+  assert.equal(engine.getModelSettingsView().hasEmbeddingApiKey, false)
+  assert.equal(engine.getModelSettingsView().hasRerankApiKey, true)
+  engine.updateModelSettings({ clearRerankApiKey: true })
+  engine.close()
+  engine = new KnowledgeBaseEngine(config)
+  assert.equal(engine.getModelSettingsView().hasEmbeddingApiKey, false)
+  assert.equal(engine.getModelSettingsView().hasRerankApiKey, false)
+})
+
+test('选库仅影响当前会话；多个库共同排序，空选区不扩大到全库', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'wuli-scope-'))
+  const engine = new KnowledgeBaseEngine({ dbPath: join(root, 'test.sqlite') })
+  t.after(() => { engine.close(); rmSync(root, { recursive: true, force: true }) })
+  const file = join(root, 'budget.xlsx')
+  const book = new ExcelJS.Workbook()
+  book.addWorksheet('拍摄预算').addRow(['布景费用', 1580])
+  book.addWorksheet('草稿', { state: 'hidden' }).addRow(['未公开报价'])
+  await book.xlsx.writeFile(file)
+  for (const name of ['一', '二', '三']) assert.equal((await engine.ingest(name, file)).ingested, 1)
+  const collections = ['一', '三']
+  engine.store.saveChatBinding({ mode: 'selected', collection: '', collections }, 'session-a')
+  assert.deepEqual(engine.store.getChatBinding('session-a').collections, collections)
+  assert.equal(engine.store.getChatBinding('session-b').mode, 'off')
+  const { hits } = await engine.search({ query: '布景费用', collections })
+  assert.deepEqual(hits.map(hit => hit.collection).sort(), collections)
+  assert.equal((await engine.search({ query: '布景费用', collections: [] })).hits.length, 0)
+  assert.equal((await engine.search({ query: '布景费用', collections: ['不存在'] })).hits.length, 0)
+  const hit = hits[0]
+  const section = engine.readSections(hit.docId, hit.parentSeq, 1)?.sections[0]
+  assert.match(section?.headingPath ?? '', /拍摄预算/)
+  assert.match(section?.content ?? '', /B1: 1580/)
+  assert.equal(engine.getTree({ docId: hit.docId }).documents[0].parentCount, 1)
+  await engine.ingest(hit.collection, file, { force: true })
+  assert.equal(engine.readSections(hit.docId, hit.parentSeq), null)
+})
 
 test('KnowledgeBaseEngine 全链路测试：入库、增量跳过、目录树、中文/英文检索、精读与删除', async () => {
   const workDir = mkdtempSync(join(tmpdir(), 'dsh-kb-test-'))

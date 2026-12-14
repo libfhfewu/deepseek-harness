@@ -11,6 +11,15 @@ window.__ModuleLoader__.load({
       <path d="M9 15l6.1 17a2 2 0 0 0 3.8 0L24 19l5.1 13a2 2 0 0 0 3.8 0L39 15" fill="none" stroke="white" stroke-width="4.4" stroke-linejoin="round" stroke-linecap="round"/>
       <circle cx="24" cy="11" r="3" fill="#adf5c1"/></svg>`)
     const zh = {
+      retrieval: '知识库模型', creation: '创作模型', pending: '待接入工作流',
+      embedding: '向量检索', rerank: '结果重排', image: '图片生成', video: '视频生成', speech: '语音合成',
+      address: 'API 地址', model: '默认模型 ID', key: 'API 密钥', keep: '已保存，留空保留', optional: '可选',
+      resetKey: '清除密钥', changed: '更换地址将清除旧密钥。', emptyModel: '未配置', retry: '重新加载',
+      test: '测试连接', saved: '已保存', failed: '操作失败，请检查配置和本机服务。', invalidUrl: '请填写 HTTPS 或本机 HTTP 地址，不含账号、查询参数或片段。',
+      billing: '测试会向服务发送示例文本，可能产生费用。', rebuild: '更换向量模型后，请在知识库中重建向量索引。',
+      probe: '测试只查询 /models 列表，不调用生成接口。', listed: '列表中已找到模型', unlisted: '服务可达，列表中未找到该模型。',
+      denied: '授权失败，请检查密钥和权限。', unsupported: '无法读取模型列表，请检查地址和接口兼容性。', offline: '连接失败，请检查地址和网络。',
+      connected: '测试成功', loading: '加载中…', missing: '请先保存完整配置。',
       login: '登录', register: '注册', profile: '个人中心', logout: '退出登录', guest: '暂不登录',
       settings: '系统设置', models: '模型与 API 配置', close: '关闭', name: '昵称', save: '保存更改', account: '账号',
       password: '测试密码', confirm: '确认测试密码', accountHint: '输入本地账号', passwordHint: '至少 6 位',
@@ -25,6 +34,15 @@ window.__ModuleLoader__.load({
     }
     /** @type {typeof zh} */
     const en = {
+      retrieval: 'Knowledge base models', creation: 'Creative models', pending: 'Workflow integration pending',
+      embedding: 'Embeddings', rerank: 'Reranking', image: 'Image generation', video: 'Video generation', speech: 'Text to speech',
+      address: 'API base URL', model: 'Default model ID', key: 'API key', keep: 'Saved. Leave blank to keep', optional: 'Optional',
+      resetKey: 'Clear key', changed: 'Changing the URL removes the old key.', emptyModel: 'Not configured', retry: 'Reload',
+      test: 'Test connection', saved: 'Saved', failed: 'Check the configuration and local service.', invalidUrl: 'Use HTTPS or local HTTP without credentials, query or fragment.',
+      billing: 'Tests send sample text and may incur charges.', rebuild: 'Rebuild your knowledge base index after changing embedding models.',
+      probe: 'Only checks /models. No generation request.', listed: 'Model found in list', unlisted: 'Service reached but model not listed.',
+      denied: 'Check your key and permissions.', unsupported: 'Check the URL and model list compatibility.', offline: 'Check your URL and network.',
+      connected: 'Test passed', loading: 'Loading…', missing: 'Save a complete configuration first.',
       login: 'Sign in', register: 'Register', profile: 'Profile', logout: 'Sign out', guest: 'Continue as guest',
       settings: 'Settings', models: 'Models and API keys', close: 'Close', name: 'Display name', save: 'Save changes', account: 'Username',
       password: 'Test password', confirm: 'Confirm test password', accountHint: 'Local username', passwordHint: 'At least 6 characters',
@@ -201,6 +219,96 @@ window.__ModuleLoader__.load({
           user && h('button', { type: 'button', onClick() { close(); openSettings('models') } }, t.models),
           h('button', { type: 'button', disabled: busy, onClick: user ? logout : close }, user ? t.logout : t.guest))), document.body))
     }
+    async function request(path, body, signal) {
+      const options = body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}
+      const response = await fetch(path, { ...options, signal, redirect: 'error' })
+      if (!response.ok) throw new Error(String(response.status))
+      return response.json()
+    }
+
+    function ModelRow({ kind, icon, kb }) {
+      const t = copy()
+      const path = kb ? '/kb-api/settings' : `/wuli-models/${kind}`
+      const suffix = kind === 'embedding' ? 'EmbeddingApiKey' : 'RerankApiKey'
+      const [saved, setSaved] = useState(null)
+      const [draft, setDraft] = useState(null)
+      const [busy, setBusy] = useState(true)
+      const [message, setMessage] = useState('')
+      const [version, reload] = useState(0)
+      function accept(data) {
+        const value = kb ? {
+          baseUrl: data.settings[kind + 'BaseUrl'], model: data.settings[kind + 'Model'], hasKey: data.settings['has' + suffix],
+        } : data
+        setSaved(value)
+        setDraft({ ...value, key: '', clear: false })
+      }
+      useEffect(() => {
+        const controller = new AbortController()
+        setBusy(true)
+        request(path, null, controller.signal).then(accept).catch(() => {
+          if (!controller.signal.aborted) setMessage('failed')
+        }).finally(() => { if (!controller.signal.aborted) setBusy(false) })
+        return () => controller.abort()
+      }, [path, version])
+      const moved = draft && draft.baseUrl.trim() !== saved.baseUrl
+      const dirty = draft && (moved || draft.model !== saved.model || draft.key || draft.clear)
+      async function run(action) {
+        setBusy(true)
+        setMessage('')
+        try {
+          if (action === 'save') {
+            const baseUrl = draft.baseUrl.trim()
+            const url = new URL(baseUrl)
+            const local = url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)
+            if ((!local && url.protocol !== 'https:') || url.username || url.password || /[?#\\\s]/.test(baseUrl)) return setMessage('invalidUrl')
+            accept(await request(path, kb ? {
+              [kind + 'BaseUrl']: baseUrl, [kind + 'Model']: draft.model, [kind + 'ApiKey']: draft.key, ['clear' + suffix]: draft.clear,
+            } : { ...draft, action }))
+            setMessage('saved')
+          } else if (kb) {
+            const { report } = await request(`${path}/test?target=${kind}`, {})
+            setMessage(report[kind].ok ? 'connected' : 'failed')
+          } else {
+            setMessage((await request(path, { action })).status)
+          }
+        } catch (error) {
+          setMessage('failed')
+        } finally { setBusy(false) }
+      }
+      function field(name, label, type, placeholder) {
+        return h('label', null, label, h('input', {
+          type, placeholder, required: name !== 'key', autoComplete: name === 'key' ? 'new-password' : 'off',
+          disabled: busy || (name === 'key' && draft.clear), value: draft[name], spellCheck: false,
+          onChange(e) { setDraft({ ...draft, [name]: e.target.value }); setMessage('') },
+        }))
+      }
+      const configured = saved?.model && saved.baseUrl
+      return h('details', null,
+        h('summary', null, h(icon, { size: 18 }), t[kind],
+          h('span', { title: saved?.model }, configured ? saved.model : t.emptyModel), h(icons.IconChevronDownOutlineRegular, { size: 15 })),
+        !draft ? h('div', { role: 'status' }, busy ? t.loading : t.failed, !busy && h('button', { onClick: () => reload(version + 1) }, t.retry)) :
+          h('form', { onSubmit(e) { e.preventDefault(); if (!busy && dirty) run('save') } },
+            field('baseUrl', t.address, 'url', 'https://api.example.com/v1'), field('model', t.model, 'text'),
+            field('key', t.key, 'password', saved.hasKey && !moved ? t.keep : t.optional),
+            saved.hasKey && h('label', { className: 'wl-clear' }, h('input', { type: 'checkbox', checked: draft.clear, disabled: busy,
+              onChange(e) { setDraft({ ...draft, key: '', clear: e.target.checked }); setMessage('') } }), t.resetKey),
+            moved && saved.hasKey && h('p', null, t.changed),
+            kind === 'embedding' && h('p', null, t.rebuild), h('p', null, kb ? t.billing : t.probe),
+            h('footer', null, h('span', { role: 'status' }, busy ? t.busy : t[message]),
+              h('button', { type: 'button', disabled: busy || Boolean(dirty) || !configured, onClick: () => run('test') }, t.test),
+              h('button', { type: 'submit', disabled: busy || !dirty || !draft.model.trim() || !draft.baseUrl.trim() }, t.save))))
+    }
+    function ModelCenter() {
+      const t = copy()
+      return h('section', { className: 'wl-models' },
+        h('h3', null, t.retrieval),
+        h(ModelRow, { kind: 'embedding', icon: icons.IconDatabaseOutlineMedium, kb: true }),
+        h(ModelRow, { kind: 'rerank', icon: icons.IconLayersOutlineMedium, kb: true }),
+        h('h3', null, t.creation, h('small', null, t.pending)),
+        h(ModelRow, { kind: 'image', icon: icons.IconLightOutlineMedium }),
+        h(ModelRow, { kind: 'video', icon: icons.IconPlayOutlineMedium }),
+        h(ModelRow, { kind: 'speech', icon: icons.IconMicrophoneOutlineMedium }))
+    }
     function tabBrand() {
       const icons = Array.from(document.querySelectorAll('link[rel="icon"]'), link => [link, link.href])
       for (const [link] of icons) link.href = logo
@@ -228,6 +336,7 @@ window.__ModuleLoader__.load({
         register('sidebar.brand.mark', Mark)
         register('sidebar.brand.name', Name)
         register('settings.launcher', Account, { priority: -10 })
+        register('settings.models.footer', ModelCenter, { id: 'wuli-models' })
         register('conversation.hero.brand.mark', Hero)
         register('conversation.hero.frame', Frame, { id: 'wuli-paper' })
         register('conversation.input.placeholder', Placeholder, { select: () => ({}) })
@@ -242,6 +351,27 @@ window.__ModuleLoader__.load({
     }
   },
   meta: () => ({ stylesheets: { 'studio.css': { text: () => `
+    .wl-models { min-width: 0; color: var(--dsw-alias-label-primary); font-size: 14px; line-height: 1.5; padding-bottom: 16px; }
+    .wl-models h3, .wl-models summary, .wl-models footer, .wl-models .wl-clear { display: flex; align-items: center; gap: 10px; }
+    .wl-models h3 { margin: 24px 0 6px; font-size: 16px; font-weight: 600; flex-wrap: wrap; }
+    .wl-models small, .wl-models p, .wl-models summary span { font-size: 13px; font-weight: 400; color: var(--dsw-alias-label-secondary); margin: 0; }
+    .wl-models details { border-bottom: 1px solid #8883; }
+    .wl-models summary { cursor: pointer; min-height: 48px; padding: 4px; list-style: none; }
+    .wl-models summary span { margin-left: auto; max-width: 42%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+    .wl-models summary svg { flex: none; }
+    .wl-models details[open] summary svg:last-child { transform: rotate(180deg); }
+    .wl-models summary:hover, .wl-models details[open] summary, .wl-models footer span { color: var(--wl); }
+    .wl-models form, .wl-models label { display: grid; gap: 5px; grid-template-columns: minmax(0,1fr); }
+    .wl-models form { gap: 12px; padding: 8px 4px 18px; font-size: 13px; }
+    .wl-models input, .wl-models button { border: 1px solid #8886; border-radius: 7px; padding: 8px 12px; color: inherit; background: transparent; min-width: 0; }
+    .wl-models input { accent-color: var(--wl); font-size: 14px; }
+    .wl-models :focus-visible { outline: 2px solid var(--wl); outline-offset: 1px; }
+    .wl-models footer { justify-content: flex-end; flex-wrap: wrap; }
+    .wl-models footer span { margin-right: auto; }
+    .wl-models button { cursor: pointer; }
+    .wl-models button[type=submit] { background: #087969; border-color: transparent; color: white; }
+    .wl-models button:disabled { opacity: .5; cursor: default; }
+    @media (max-width: 600px) { .wl-models input { font-size: 16px; } .wl-models button { min-height: 44px; } }
     .wl-account, .wl-identity, .wl-avatar, .wl-dialog header, .wl-tabs { display: flex; align-items: center; }
     .wl-account { width: 100%; gap: 4px; padding: 4px; }
     .wl-account[data-wide=false] { flex-direction: column; padding-inline: 0; }

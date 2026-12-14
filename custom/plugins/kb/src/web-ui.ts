@@ -10,7 +10,7 @@ export function renderKbStudioHtml(): string {
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>知识库管理台 · DeepSeek Harness</title>
+  <title>知识库 · WuLi Agent</title>
   <style>
     :root, [data-theme="light"] {
       --bg: #f7f8fa;
@@ -19,9 +19,9 @@ export function renderKbStudioHtml(): string {
       --border: #e3e7ef;
       --text: #181c25;
       --muted: #667085;
-      --primary: #3b6ef6;
-      --primary-hover: #2958db;
-      --primary-soft: #edf2ff;
+      --primary: #087969;
+      --primary-hover: #056355;
+      --primary-soft: #e8f6f2;
       --danger: #d93f36;
       --danger-soft: #fef2f2;
       --danger-border: #fecaca;
@@ -32,7 +32,7 @@ export function renderKbStudioHtml(): string {
       --warn-bg: #fefce8;
       --warn-border: #fef08a;
       --shadow: 0 6px 20px rgba(16, 24, 40, 0.08);
-      --radius: 10px;
+      --radius: 8px;
     }
     [data-theme="dark"] {
       --bg: #111318;
@@ -41,9 +41,10 @@ export function renderKbStudioHtml(): string {
       --border: #2c3345;
       --text: #e6ebf5;
       --muted: #8e98b0;
-      --primary: #4f7cff;
-      --primary-hover: #3d69eb;
-      --primary-soft: #1d2742;
+      --primary: #68d7be;
+      --primary-hover: #056355;
+      --primary-soft: #193832;
+      color-scheme: dark;
       --danger: #ff8b85;
       --danger-soft: #2a1618;
       --danger-border: #5c282b;
@@ -111,8 +112,8 @@ export function renderKbStudioHtml(): string {
     }
     button:hover, a.btn-link:hover { background: var(--panel-2); }
     button.primary {
-      background: var(--primary);
-      border-color: var(--primary);
+      background: #087969;
+      border-color: #087969;
       color: #fff;
       font-weight: 500;
     }
@@ -369,13 +370,65 @@ export function renderKbStudioHtml(): string {
       z-index: 999;
       box-shadow: var(--shadow);
     }
+    header { height: 60px; }
+    .brand { font-size: 18px; }
+    .layout { grid-template-columns: 226px minmax(0,1fr); }
+    .tab { padding: 12px; }
+    .card { padding: 20px 0; border: none; border-radius: 0; border-bottom: 1px solid var(--border); }
+    .content { background: var(--panel); padding-top: 0; }
+    .col-item { text-align: left; display: block; width: 100%; }
+    .col-meta, .doc-head, .hit-body, .log-box, .toast, .badge, .row, .hit-meta { overflow-wrap: anywhere; white-space: normal; }
+    .hit-body, .log-box, #passage { white-space: pre-wrap; overflow-wrap: anywhere; }
+    button, input, select, .row > *, .doc-head > div { min-width: 0; max-width: 100%; }
+    .doc-head button { flex: none; }
+    .toc-item { width: 100%; text-align: left; border: none; gap: 8px; }
+    .toc-item span:last-child { flex: none; }
+    .row input.grow { min-width: min(215px,100%); }
+    .dropzone { border-width: 1px; background: var(--primary-soft); padding: 32px 12px; }
+    .dropzone strong, .source { color: var(--primary); }
+    .source { margin-top: 12px; }
+    .summary { display: flex; justify-content: space-between; align-items: center; padding: 18px 20px 8px; gap: 12px; background: var(--panel); }
+    .summary strong { font-size: 18px; overflow-wrap: anywhere; }
+    .summary button { flex: none; }
+    .manage { position: relative; flex: none; }
+    .manage summary { cursor: pointer; list-style: none; padding: 8px; font-size: 13px; color: var(--muted); }
+    .manage button { position: absolute; right: 0; white-space: nowrap; max-width: none; z-index: 2; box-shadow: var(--shadow); }
+    .summary > div { min-width: 0; flex: 1; }
+    .toast { max-width: calc(100% - 40px); }
+    dialog { color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 22px; width: min(700px,94vw); }
+    dialog::backdrop { background: #0b252959; }
+    #passage { font-size: 15px; line-height: 1.85; max-height: 55dvh; overflow: auto; }
+    #chapter { font-size: 14px; color: var(--primary); overflow-wrap: anywhere; }
+    #readerTitle { overflow-wrap: anywhere; flex: 1; }
+    progress { width: 100%; accent-color: var(--primary); margin-top: 12px; }
+    :focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+    @media(max-width:760px) {
+      header { padding: 0 12px; gap: 6px; height: auto; min-height: 50px; flex-wrap: wrap; }
+      .brand { font-size: 16px; }
+      .layout { display: flex; flex-direction: column; }
+      aside { flex: none; border-bottom: 1px solid var(--border); }
+      .aside-head { padding: 8px 12px; border: 0; }
+      .aside-title { display: none; }
+      .col-list { flex: auto; flex-direction: row; padding: 2px 12px 8px; overflow-x: auto; }
+      .col-item { width: auto; flex: none; max-width: 185px; padding: 6px 10px; }
+      .col-item .col-meta { display: none; }
+      .col-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      main { flex: 1; }
+      .tabs { padding: 0 6px; gap: 0; }
+      .tab { padding: 10px 4px; flex: 1; }
+      .content { padding: 0 12px; }
+      .summary { padding: 10px 12px 0; }
+      .form-grid { grid-template-columns: minmax(0,1fr); }
+      .doc-head, .hit-meta { flex-wrap: wrap; }
+      .toast { bottom: 12px; }
+    }
   </style>
 </head>
 <body>
   <header>
     <div class="brand">
-      <span>知识库管理台</span>
-      <span id="modeBadge" class="badge" title="点击前往模型设置">加载中...</span>
+      <span>知识库</span>
+      <button id="modeBadge" class="badge" title="模型设置">加载中...</button>
     </div>
     <div class="header-actions">
       <button id="btnToggleTheme" title="切换浅色/暗色主题">切换主题</button>
@@ -391,43 +444,43 @@ export function renderKbStudioHtml(): string {
           <span>知识库集合</span>
           <span id="totalCollections">0 个</span>
         </div>
-        <div class="create-row">
-          <input id="newColName" type="text" placeholder="新知识库名称（如 notes）" />
-          <button id="btnCreateCol" class="primary">新建</button>
-        </div>
+        <div class="create-row"><input id="filter" type="text" placeholder="搜索知识库" aria-label="搜索知识库" />
+          <button id="newLibrary" class="primary">新建</button></div>
       </div>
       <div id="colList" class="col-list"></div>
     </aside>
 
     <main>
+      <div class="summary"><div><strong id="currentName">我的知识库</strong><div class="col-meta" id="stats"></div></div>
+        <button class="primary" id="ask" hidden>开始问答</button>
+        <details class="manage" id="manage"><summary>管理</summary><button id="deleteLibrary" class="danger">删除知识库</button></details></div>
       <div class="tabs">
-        <button class="tab active" data-tab="ingest">导入与解析</button>
-        <button class="tab" data-tab="docs">文档与目录树</button>
-        <button class="tab" data-tab="search">在线检索调试</button>
-        <button class="tab" data-tab="settings">模型设置与向量化</button>
+        <button class="tab" data-tab="docs">文档</button>
+        <button class="tab active" data-tab="ingest">导入</button>
+        <button class="tab" data-tab="search">检索测试</button>
+        <button class="tab" data-tab="settings">模型设置</button>
       </div>
 
       <div class="content">
         <!-- Tab 1: 导入与解析 -->
         <section id="tab-ingest">
           <div class="card">
-            <h3>方式一：拖拽或选择本地文件上传解析</h3>
+            <h3>上传文档</h3>
             <div class="row" style="margin-bottom: 12px;">
               <span style="font-size:13px;color:var(--muted);">目标知识库：</span>
               <select id="uploadCollectionSelect"></select>
-              <span style="font-size:12px;color:var(--muted);">支持 .md / .txt / .pdf / .docx（保留表格与标题）/ .json / 常见代码</span>
             </div>
-            <div id="dropzone" class="dropzone">
-              <div style="font-size:24px;">⬆️</div>
-              <p><strong>点击选择文件</strong>，或将本地文档直接拖拽到这里（支持多选）</p>
-              <p>自动解析结构化正文、构建目录树与父子切片；已配置 Embedding 时自动同步向量化</p>
+            <div id="dropzone" class="dropzone" role="button" tabindex="0">
+              <p><strong>选择文件</strong> 或拖放至此</p>
+              <p>PDF、Word (.docx)、Excel (.xlsx)、Markdown、TXT、CSV 和代码文件</p>
               <input id="fileInput" type="file" multiple style="display:none;" />
             </div>
-            <div id="uploadLog" class="log-box"></div>
+            <progress id="progress" hidden aria-label="导入进度"></progress>
+            <div id="uploadLog" class="log-box" role="status"></div>
           </div>
 
           <div class="card">
-            <h3>方式二：导入本机文件夹或文件路径（增量扫描）</h3>
+            <h3>从本机路径导入</h3>
             <div class="row">
               <input id="ingestPathInput" class="grow" type="text" placeholder="输入绝对路径，例如 D:\\我的笔记 或 D:\\docs\\报告.docx" />
               <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:4px;">
@@ -441,13 +494,15 @@ export function renderKbStudioHtml(): string {
 
         <!-- Tab 2: 文档与目录树 -->
         <section id="tab-docs" style="display:none;">
+          <div class="row" style="margin:16px 0"><input id="docFilter" class="grow" type="text" placeholder="按标题或文件名搜索" aria-label="搜索文档" />
+            <button id="toImport" class="primary">导入文档</button></div>
           <div id="docsContainer"></div>
         </section>
 
         <!-- Tab 3: 在线检索调试 -->
         <section id="tab-search" style="display:none;">
           <div class="card">
-            <h3>混合检索测试（FTS5 关键词 + 向量语义 RRF + 可选 Rerank + 父块回溯）</h3>
+            <h3>检索范围与问题</h3>
             <div class="row">
               <input id="searchQueryInput" class="grow" type="text" placeholder="输入自然语言问题或关键词，回车立即检索..." />
               <select id="searchScopeSelect">
@@ -481,7 +536,7 @@ export function renderKbStudioHtml(): string {
               <input id="cfgEmbBaseUrl" type="text" placeholder="例如 https://api.siliconflow.cn/v1" />
 
               <label for="cfgEmbApiKey">Embedding Key</label>
-              <input id="cfgEmbApiKey" type="password" placeholder="输入 API Key（留空保持当前已保存密钥，Ollama 可不填）" />
+              <input id="cfgEmbApiKey" type="password" placeholder="地址不变时留空保留密钥，更换地址请重新填写" />
 
               <label for="cfgEmbModel">Embedding 模型</label>
               <input id="cfgEmbModel" type="text" placeholder="例如 BAAI/bge-m3 或 nomic-embed-text" />
@@ -493,7 +548,7 @@ export function renderKbStudioHtml(): string {
               <input id="cfgRerankBaseUrl" type="text" placeholder="例如 https://api.siliconflow.cn/v1/rerank（可选）" />
 
               <label for="cfgRerankApiKey">Rerank Key</label>
-              <input id="cfgRerankApiKey" type="password" placeholder="输入 API Key（留空保持当前已保存密钥）" />
+              <input id="cfgRerankApiKey" type="password" placeholder="地址不变时留空保留密钥，更换地址请重新填写" />
 
               <label for="cfgRerankModel">Rerank 模型</label>
               <input id="cfgRerankModel" type="text" placeholder="例如 BAAI/bge-reranker-v2-m3（可选）" />
@@ -527,7 +582,22 @@ export function renderKbStudioHtml(): string {
     </main>
   </div>
 
-  <div id="toast" class="toast"></div>
+  <dialog id="createDialog" style="max-width:390px">
+    <form id="newForm" style="display:grid;gap:16px">
+      <strong>新建知识库</strong>
+      <input id="newColName" type="text" required maxlength="60" placeholder="知识库名称" aria-label="知识库名称" />
+      <input id="description" type="text" maxlength="180" placeholder="简介（可选）" aria-label="简介" />
+      <select id="symbol" aria-label="图标"><option value="">默认图标</option><option>📚</option><option>📁</option><option>🎬</option><option>💡</option></select>
+      <span id="createError" role="alert" style="color:var(--danger)"></span>
+      <div class="row" style="justify-content:end"><button type="button" id="cancelCreate">取消</button><button id="btnCreateCol" class="primary">创建</button></div>
+    </form>
+  </dialog>
+  <dialog id="reader" aria-labelledby="readerTitle">
+    <div class="row"><strong id="readerTitle"></strong><button id="closeReader">关闭</button></div>
+    <p id="chapter"></p><div id="passage" tabindex="0"></div>
+    <div class="row" style="margin-top:18px"><button id="prev">上一段</button><span id="position"></span><button id="next">下一段</button></div>
+  </dialog>
+  <div id="toast" class="toast" role="status"></div>
 
   <script>
     const PRESETS = {
@@ -589,6 +659,8 @@ export function renderKbStudioHtml(): string {
         applyTheme(prefersDark ? 'dark' : 'light');
       }
       window.addEventListener('message', (event) => {
+        if (event.origin !== location.origin || event.source !== parent) return;
+        if (event.data?.type === 'wuli-error') showToast(event.data.message);
         if (event.data && event.data.type === 'dsh-kb-theme') {
           applyTheme(event.data.theme);
         }
@@ -658,8 +730,8 @@ export function renderKbStudioHtml(): string {
         badge.textContent = '混合检索 (' + caps.embeddingModel + ')';
         badge.className = 'badge ok';
       } else {
-        badge.textContent = '仅关键词模式 · 点击配置向量模型';
-        badge.className = 'badge warn';
+        badge.textContent = '关键词检索';
+        badge.className = 'badge';
       }
 
       fillSettingsForm(data.settings);
@@ -689,40 +761,52 @@ export function renderKbStudioHtml(): string {
       }
     }
 
+    function displayName(c) {
+      return [localStorage.getItem('wuli.kb.icon.' + c.id), c.name].filter(Boolean).join(' ');
+    }
+    $('filter').oninput = () => renderCollections();
+    $('toImport').onclick = () => switchTab('ingest');
+    $('ask').onclick = () => parent.postMessage({ type: 'wuli-ask', collection: state.selectedCollection }, location.origin);
+    $('deleteLibrary').onclick = async () => {
+      $('manage').open = false;
+      const name = state.selectedCollection;
+      if (!name || !confirm('删除知识库「' + name + '」及全部文档索引？此操作不可撤销。')) return;
+      try {
+        await api('/kb-api/collections?name=' + encodeURIComponent(name), { method: 'DELETE' });
+        await refreshOverview();
+      } catch (err) { showToast(err.message); }
+    };
+    function selectLibrary(name) {
+      state.selectedCollection = name;
+      $('docFilter').value = '';
+      $('searchResults').replaceChildren();
+      renderCollections();
+      renderSelects();
+      switchTab(state.activeTab);
+    }
+    $('uploadCollectionSelect').onchange = e => selectLibrary(e.target.value);
     function renderCollections() {
       const list = $('colList');
+      const current = state.collections.find(c => c.name === state.selectedCollection);
+      $('currentName').textContent = current ? displayName(current) : '我的知识库';
+      $('stats').textContent = current ? [current.description, current.documentCount + ' 篇文档', current.chunkCount + ' 个切片', current.embeddedChunkCount + ' 已向量化'].filter(Boolean).join(' · ') : '';
+      $('ask').hidden = window === parent || !current?.documentCount;
+      $('deleteLibrary').disabled = !current;
+      $('manage').hidden = !current;
+      $('manage').open = false;
       if (state.collections.length === 0) {
-        list.innerHTML = '<div class="empty">暂无知识库<br/>在上方输入名称新建一个</div>';
+        list.innerHTML = '<div class="empty">暂无知识库</div>';
         return;
       }
-      list.innerHTML = state.collections.map(c => {
+      list.innerHTML = state.collections.filter(c => (c.name + ' ' + c.description).toLowerCase().includes($('filter').value.trim().toLowerCase())).map(c => {
         const active = c.name === state.selectedCollection ? 'active' : '';
-        return '<div class="col-item ' + active + '" data-col="' + escapeHtml(c.name) + '">' +
-          '<div><div class="col-name">' + escapeHtml(c.name) + '</div>' +
-          '<div class="col-meta">' + c.documentCount + ' 篇 · ' + c.chunkCount + ' 切片（向量 ' + c.embeddedChunkCount + '）</div></div>' +
-          '<button class="danger col-del" data-del-col="' + escapeHtml(c.name) + '">删</button>' +
-        '</div>';
-      }).join('');
+        return '<button class="col-item ' + active + '" data-col="' + escapeHtml(c.name) + '">' +
+          '<div class="col-name">' + escapeHtml(displayName(c)) + '</div>' +
+          '<div class="col-meta">' + c.documentCount + ' 篇文档 · ' + c.chunkCount + ' 个切片</div></button>';
+      }).join('') || '<div class="empty">没有匹配的知识库</div>';
 
       list.querySelectorAll('.col-item').forEach(el => {
-        el.addEventListener('click', async (e) => {
-          if (e.target.closest('[data-del-col]')) return;
-          state.selectedCollection = el.getAttribute('data-col');
-          renderCollections();
-          renderSelects();
-          if (state.activeTab === 'docs') await refreshDocuments();
-        });
-      });
-
-      list.querySelectorAll('[data-del-col]').forEach(btn => {
-        btn.addEventListener('click', async (e) => {
-          e.stopPropagation();
-          const name = btn.getAttribute('data-del-col');
-          if (!confirm('确定删除知识库「' + name + '」及其全部文档和索引吗？')) return;
-          await api('/kb-api/collections?name=' + encodeURIComponent(name), { method: 'DELETE' });
-          showToast('已删除知识库：' + name);
-          await refreshOverview();
-        });
+        el.onclick = () => selectLibrary(el.dataset.col);
       });
     }
 
@@ -747,32 +831,40 @@ export function renderKbStudioHtml(): string {
     async function refreshDocuments() {
       const container = $('docsContainer');
       const query = state.selectedCollection ? ('?collection=' + encodeURIComponent(state.selectedCollection)) : '';
+      const selected = state.selectedCollection;
+      container.replaceChildren();
       const data = await api('/kb-api/documents' + query);
-      const docs = data.documents || [];
+      if (selected !== state.selectedCollection) return;
+      state.documents = data.documents;
+      renderDocuments();
+    }
+    $('docFilter').oninput = () => renderDocuments();
+    function renderDocuments() {
+      const container = $('docsContainer');
+      const docs = (state.documents || []).filter(doc => (doc.title + ' ' + doc.sourcePath).toLowerCase().includes($('docFilter').value.trim().toLowerCase()));
       if (docs.length === 0) {
-        container.innerHTML = '<div class="empty">当前知识库还没有文档，请先切到「导入与解析」上传文件或导入目录。</div>';
+        container.innerHTML = '<div class="empty">' + (state.documents?.length ? '没有匹配的文档' : '暂无文档') + '</div>';
         return;
       }
 
       container.innerHTML = docs.map(doc => {
         const tocHtml = (doc.toc || []).map(node => {
           const pad = Math.max(0, (node.level - 1) * 14);
-          return '<div class="toc-item" data-doc="' + escapeHtml(doc.docId) + '" data-seq="' + node.startParentSeq + '" data-count="' + Math.max(1, node.parentCount) + '" style="padding-left:' + (8 + pad) + 'px">' +
+          return '<button class="toc-item" data-doc="' + escapeHtml(doc.docId) + '" data-seq="' + node.startParentSeq + '" style="padding-left:' + (8 + pad) + 'px">' +
             '<span>' + escapeHtml(node.title) + '</span>' +
-            '<span style="color:var(--muted);">seq ' + node.startParentSeq + ' · ' + node.parentCount + ' 块</span>' +
-          '</div>';
+            '<span style="color:var(--muted);">' + node.parentCount + ' 段</span></button>';
         }).join('');
 
         return '<div class="doc-card">' +
           '<div class="doc-head">' +
             '<div>' +
               '<div class="doc-title">' + escapeHtml(doc.title) + ' <span class="badge">' + escapeHtml(doc.collection) + '</span></div>' +
-              '<div class="doc-sub">' + escapeHtml(doc.sourcePath) + ' · ' + doc.parentCount + ' 节 · ' + doc.chunkCount + ' 子切片</div>' +
+              '<div class="doc-sub" title="' + escapeHtml(doc.sourcePath) + '">' + escapeHtml(doc.sourcePath.split(/[\\\\/]/).pop()) + ' · ' + doc.parentCount + ' 段 · ' + doc.chunkCount + ' 个切片</div>' +
             '</div>' +
             '<button class="danger" data-del-doc="' + escapeHtml(doc.docId) + '">删除</button>' +
           '</div>' +
           (tocHtml ? '<div class="toc-list">' + tocHtml + '</div>' : '') +
-          '<div class="section-viewer" id="viewer-' + escapeHtml(doc.docId) + '" style="display:none;"></div>' +
+          '<button class="source" data-doc="' + escapeHtml(doc.docId) + '" data-seq="0">阅读原文</button>' +
         '</div>';
       }).join('');
 
@@ -780,28 +872,44 @@ export function renderKbStudioHtml(): string {
         btn.addEventListener('click', async () => {
           const docId = btn.getAttribute('data-del-doc');
           if (!confirm('确定删除这篇文档吗？')) return;
-          await api('/kb-api/documents?docId=' + encodeURIComponent(docId), { method: 'DELETE' });
-          showToast('文档已删除');
-          await refreshOverview();
+          try {
+            await api('/kb-api/documents?docId=' + encodeURIComponent(docId), { method: 'DELETE' });
+            showToast('文档已删除');
+            await refreshOverview();
+          } catch (err) { showToast(err.message); }
         });
       });
 
-      container.querySelectorAll('.toc-item').forEach(item => {
-        item.addEventListener('click', async () => {
-          const docId = item.getAttribute('data-doc');
-          const seq = item.getAttribute('data-seq');
-          const count = item.getAttribute('data-count');
-          const viewer = $('viewer-' + docId);
-          viewer.style.display = 'block';
-          viewer.textContent = '加载章节内容中...';
-          try {
-            const res = await api('/kb-api/sections?docId=' + encodeURIComponent(docId) + '&startSeq=' + seq + '&count=' + count);
-            viewer.textContent = (res.sections || []).map(s => '### ' + s.headingPath + '\\n\\n' + s.content).join('\\n\\n---\\n\\n');
-          } catch (err) {
-            viewer.textContent = '加载失败：' + err.message;
-          }
-        });
-      });
+    }
+    let reading = 0;
+    $('closeReader').onclick = () => $('reader').close();
+    document.addEventListener('click', e => {
+      const source = e.target.closest('[data-doc]');
+      if (source) readSource(source.dataset.doc, Number(source.dataset.seq));
+    });
+    async function readSource(docId, seq) {
+      const request = ++reading;
+      if (!$('reader').open) $('reader').showModal();
+      $('readerTitle').textContent = '原文';
+      $('chapter').textContent = $('position').textContent = '';
+      $('passage').textContent = '读取中…';
+      $('prev').disabled = $('next').disabled = true;
+      try {
+        if (!Number.isSafeInteger(seq) || seq < 0) throw new Error('无效的章节编号');
+        const data = await api('/kb-api/sections?' + new URLSearchParams({ docId, startSeq: seq, count: 1 }));
+        if (request !== reading) return;
+        const section = data.sections[0];
+        if (section?.seq !== seq) throw new Error('找不到这一段，请重新检索');
+        $('readerTitle').textContent = data.title;
+        $('chapter').textContent = section.headingPath;
+        $('passage').textContent = section.content;
+        $('passage').scrollTop = 0;
+        $('position').textContent = (seq + 1) + ' / ' + data.totalParents;
+        $('prev').disabled = seq === 0;
+        $('next').disabled = seq + 1 >= data.totalParents;
+        $('prev').onclick = () => readSource(docId, seq - 1);
+        $('next').onclick = () => readSource(docId, seq + 1);
+      } catch (err) { if (request === reading) $('passage').textContent = err.message; }
     }
 
     function fileToBase64(file) {
@@ -820,6 +928,13 @@ export function renderKbStudioHtml(): string {
     async function handleFilesUpload(fileList) {
       const files = Array.from(fileList || []);
       if (files.length === 0) return;
+      const progress = $('progress');
+      if (state.uploading) return showToast('请等待当前批次完成');
+      state.uploading = true;
+      progress.hidden = false;
+      progress.max = files.length;
+      progress.value = 0;
+      let failed = 0;
       const collection = $('uploadCollectionSelect').value || 'default';
       const logEl = $('uploadLog');
       logEl.style.display = 'block';
@@ -832,21 +947,25 @@ export function renderKbStudioHtml(): string {
           const res = await api('/kb-api/upload', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ collection, filename: file.name, contentBase64, force: true }),
+            body: JSON.stringify({ collection, filename: file.name, contentBase64, force: false }),
           });
           const s = res.summary;
-          if (s.failed && s.failed.length > 0) {
-            logEl.textContent += '❌ 失败（' + s.failed[0].reason + '）\\n';
-          } else {
+          if (s.failed.length) throw new Error(s.failed[0].reason);
+          if (s.skipped) {
+            logEl.textContent += '跳过（内容未变或无可索引文本）\\n';
+          } else if (s.ingested) {
             logEl.textContent += '✅ 成功（写入 ' + s.totalChunksWritten + ' 切片，向量化=' + (s.embedded ? '是' : '否') + '）\\n';
-          }
+          } else throw new Error('未发现可导入内容');
         } catch (err) {
+          failed++;
           logEl.textContent += '❌ 失败（' + err.message + '）\\n';
+        } finally {
+          progress.value++;
         }
       }
-      state.selectedCollection = collection;
-      await refreshOverview();
-      showToast('上传解析完成');
+      state.uploading = false;
+      try { await refreshOverview(); } catch (err) { return showToast(err.message); }
+      showToast('已处理 ' + files.length + ' 个文件，失败 ' + failed + ' 个');
     }
 
     // Tab 切换 & 点击徽章跳转模型设置
@@ -960,21 +1079,35 @@ export function renderKbStudioHtml(): string {
     });
 
     // 新建知识库
-    $('btnCreateCol').addEventListener('click', async () => {
+    $('newLibrary').onclick = () => {
+      $('newForm').reset();
+      $('createError').textContent = '';
+      $('createDialog').showModal();
+    };
+    $('cancelCreate').onclick = () => $('createDialog').close();
+    $('newForm').addEventListener('submit', async event => {
+      event.preventDefault();
       const name = $('newColName').value.trim();
-      if (!name) return showToast('请先输入知识库名称');
+      if (!name) { $('createError').textContent = '请输入知识库名称'; return; }
+      $('btnCreateCol').disabled = true;
       try {
-        await api('/kb-api/collections', {
+        const result = await api('/kb-api/collections', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ name }),
+          body: JSON.stringify({ name, description: $('description').value.trim() }),
         });
-        $('newColName').value = '';
+        $('createDialog').close();
+        $('filter').value = '';
+        if ($('symbol').value) localStorage.setItem('wuli.kb.icon.' + result.collection.id, $('symbol').value);
         state.selectedCollection = name;
+        switchTab('ingest');
         await refreshOverview();
         showToast('已创建知识库：' + name);
       } catch (err) {
-        showToast('创建失败：' + err.message);
+        if ($('createDialog').open) $('createError').textContent = err.message;
+        else showToast(err.message);
+      } finally {
+        $('btnCreateCol').disabled = false;
       }
     });
 
@@ -982,6 +1115,9 @@ export function renderKbStudioHtml(): string {
     const dropzone = $('dropzone');
     const fileInput = $('fileInput');
     dropzone.addEventListener('click', () => fileInput.click());
+    dropzone.onkeydown = event => {
+      if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); fileInput.click(); }
+    };
     fileInput.addEventListener('change', () => {
       handleFilesUpload(fileInput.files);
       fileInput.value = '';
@@ -1042,6 +1178,7 @@ export function renderKbStudioHtml(): string {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ query, collection, topK, expandParent }),
         });
+        if (collection !== $('searchScopeSelect').value || query !== $('searchQueryInput').value.trim()) return;
         if (!res.hits || res.hits.length === 0) {
           out.innerHTML = '<div class="empty">未检索到相关内容（模式：' + escapeHtml(res.mode) + '）</div>';
           return;
@@ -1055,8 +1192,8 @@ export function renderKbStudioHtml(): string {
               '<span class="badge">score ' + h.score + '</span>' +
               '<span class="badge">' + escapeHtml((h.matchedBy || []).join('+')) + '</span>' +
             '</div>' +
-            '<div class="doc-sub" style="margin-bottom:8px;">' + escapeHtml(h.sourcePath) + '</div>' +
             '<div class="hit-body">' + escapeHtml(h.parentContent || h.snippet) + '</div>' +
+            '<button class="source" data-doc="' + escapeHtml(h.docId) + '" data-seq="' + h.parentSeq + '">查看原文</button>' +
           '</div>'
         ).join('');
       } catch (err) {
@@ -1068,14 +1205,19 @@ export function renderKbStudioHtml(): string {
     $('searchQueryInput').addEventListener('keydown', (e) => {
       if (e.key === 'Enter') runSearch();
     });
-    $('btnRefresh').addEventListener('click', refreshOverview);
+    $('btnRefresh').onclick = () => refreshOverview().catch(err => showToast(err.message));
+    $('searchScopeSelect').onchange = $('searchQueryInput').oninput = () => $('searchResults').replaceChildren();
 
     if (window.self !== window.top || new URLSearchParams(location.search).get('embed') === '1') {
       const openChatBtn = $('btnOpenChat');
       if (openChatBtn) openChatBtn.style.display = 'none';
     }
 
-    refreshOverview().catch(err => showToast('加载失败：' + err.message));
+    const source = new URLSearchParams(location.search);
+    if (source.has('docId')) readSource(source.get('docId'), Number(source.get('seq')));
+    refreshOverview().then(() => {
+      if (state.collections.length) switchTab('docs');
+    }).catch(err => showToast('加载失败：' + err.message));
   </script>
 </body>
 </html>`

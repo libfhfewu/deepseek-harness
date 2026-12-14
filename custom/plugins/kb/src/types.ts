@@ -135,6 +135,8 @@ export interface KbSearchHit {
 export interface KbSearchOptions {
   query: string
   collection?: string
+  /** An explicit empty selection matches no documents. */
+  collections?: readonly string[]
   topK?: number
   expandParent?: boolean
   signal?: AbortSignal

@@ -56,13 +56,13 @@ export class KnowledgeBaseEngine {
 
     // 优先加载界面保存的持久化模型设置，其次回退到启动配置（环境变量）
     const saved = this.store.getModelSettings()
-    this.modelSettings = {
-      embeddingBaseUrl: saved?.embeddingBaseUrl || config.embeddingBaseUrl || '',
-      embeddingApiKey: saved?.embeddingApiKey || config.embeddingApiKey || '',
-      embeddingModel: saved?.embeddingModel || config.embeddingModel || '',
-      rerankBaseUrl: saved?.rerankBaseUrl || config.rerankBaseUrl || '',
-      rerankApiKey: saved?.rerankApiKey || config.rerankApiKey || '',
-      rerankModel: saved?.rerankModel || config.rerankModel || '',
+    this.modelSettings = saved ?? {
+      embeddingBaseUrl: config.embeddingBaseUrl ?? '',
+      embeddingApiKey: config.embeddingApiKey ?? '',
+      embeddingModel: config.embeddingModel ?? '',
+      rerankBaseUrl: config.rerankBaseUrl ?? '',
+      rerankApiKey: config.rerankApiKey ?? '',
+      rerankModel: config.rerankModel ?? '',
     }
 
     this.embedder = this.createEmbedder()
@@ -127,46 +127,26 @@ export class KnowledgeBaseEngine {
     clearRerankApiKey?: boolean
     rerankModel?: string
   }): void {
-    const nextEmbeddingKey = input.clearEmbeddingApiKey
-      ? ''
-      : input.embeddingApiKey !== undefined && input.embeddingApiKey.trim() !== ''
-        ? input.embeddingApiKey.trim()
-        : this.modelSettings.embeddingApiKey
-
-    const nextRerankKey = input.clearRerankApiKey
-      ? ''
-      : input.rerankApiKey !== undefined && input.rerankApiKey.trim() !== ''
-        ? input.rerankApiKey.trim()
-        : this.modelSettings.rerankApiKey
-
-    this.modelSettings = {
-      embeddingBaseUrl:
-        input.embeddingBaseUrl !== undefined
-          ? input.embeddingBaseUrl.trim()
-          : this.modelSettings.embeddingBaseUrl,
-      embeddingApiKey: nextEmbeddingKey,
-      embeddingModel:
-        input.embeddingModel !== undefined
-          ? input.embeddingModel.trim()
-          : this.modelSettings.embeddingModel,
-      rerankBaseUrl:
-        input.rerankBaseUrl !== undefined
-          ? input.rerankBaseUrl.trim()
-          : this.modelSettings.rerankBaseUrl,
-      rerankApiKey: nextRerankKey,
-      rerankModel:
-        input.rerankModel !== undefined
-          ? input.rerankModel.trim()
-          : this.modelSettings.rerankModel,
+    const previous = this.modelSettings
+    const next = { ...previous }
+    for (const kind of ['embedding', 'rerank'] as const) {
+      const address = `${kind}BaseUrl` as const
+      const key = `${kind}ApiKey` as const
+      const model = `${kind}Model` as const
+      const clear = kind === 'embedding' ? input.clearEmbeddingApiKey : input.clearRerankApiKey
+      next[address] = input[address]?.trim() ?? previous[address]
+      next[model] = input[model]?.trim() ?? previous[model]
+      const retained = next[address] === previous[address] ? previous[key] : ''
+      next[key] = clear ? '' : input[key]?.trim() || retained
     }
-
-    this.store.saveModelSettings(this.modelSettings)
+    this.store.saveModelSettings(next)
+    this.modelSettings = next
     this.embedder = this.createEmbedder()
     this.reranker = this.createReranker()
   }
 
   /** 测试当前 Embedding 与 Rerank 连接是否正常。 */
-  async testModelConnection(signal?: AbortSignal): Promise<{
+  async testModelConnection(signal?: AbortSignal, target?: 'embedding' | 'rerank'): Promise<{
     embedding: { configured: boolean; ok: boolean; dimension?: number; latencyMs?: number; error?: string }
     rerank: { configured: boolean; ok: boolean; latencyMs?: number; error?: string }
   }> {
@@ -178,7 +158,7 @@ export class KnowledgeBaseEngine {
       rerank: { configured: this.reranker.enabled, ok: false },
     }
 
-    if (this.embedder.enabled) {
+    if (target !== 'rerank' && this.embedder.enabled) {
       const start = Date.now()
       try {
         const [vec] = await this.embedder.embed(['知识库连接测试'], signal)
@@ -198,7 +178,7 @@ export class KnowledgeBaseEngine {
       }
     }
 
-    if (this.reranker.enabled) {
+    if (target !== 'embedding' && this.reranker.enabled) {
       const start = Date.now()
       try {
         const items = await this.reranker.rerank(

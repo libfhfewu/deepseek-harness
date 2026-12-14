@@ -37,18 +37,16 @@ export async function executeHybridSearch(
   const topK = Math.max(1, Math.min(20, options.topK ?? 5))
   const expandParent = options.expandParent ?? true
 
-  let collectionId: string | undefined
-  if (options.collection?.trim()) {
-    collectionId = store.findCollectionIdByName(options.collection.trim())
-    if (!collectionId) {
-      return { mode: resolveMode(embedder.enabled, reranker.enabled, false), query, hits: [] }
-    }
+  const names = options.collections ?? (options.collection?.trim() ? [options.collection.trim()] : undefined)
+  const ids = names?.flatMap(name => store.findCollectionIdByName(name) ?? [])
+  if (ids?.length === 0) {
+    return { mode: resolveMode(embedder.enabled, reranker.enabled, false), query, hits: [] }
   }
 
   const merged = new Map<string, MergedCandidate>()
 
   // 1. 路 1：FTS5 BM25 关键词检索
-  const ftsRows = store.searchFts(query, collectionId, 30)
+  const ftsRows = store.searchFts(query, ids, 30)
   ftsRows.forEach((row, index) => {
     const rrf = 1 / (RRF_K + index + 1)
     merged.set(row.chunkId, {
@@ -72,7 +70,7 @@ export async function executeHybridSearch(
     try {
       const [queryVec] = await embedder.embed([query], options.signal)
       if (queryVec && queryVec.length > 0) {
-        const vectorRows = store.listVectorCandidates(collectionId, queryVec.length)
+        const vectorRows = store.listVectorCandidates(ids, queryVec.length)
         if (vectorRows.length > 0) {
           usedVector = true
           const scored = vectorRows

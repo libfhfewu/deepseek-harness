@@ -132,7 +132,8 @@ export interface StoredModelSettings {
 /** 聊天窗口绑定的知识库检索模式。 */
 export interface ChatKbBinding {
   /** off=关闭自动检索, all=检索全部知识库, collection=限定某个知识库。 */
-  mode: 'off' | 'all' | 'collection'
+  mode: 'off' | 'all' | 'collection' | 'selected'
+  collections?: string[]
   /** mode 为 collection 时生效的知识库名称。 */
   collection: string
 }
@@ -262,6 +263,9 @@ export class SqliteKnowledgeStore {
       if (!row) return undefined
       try {
         const parsed = JSON.parse(row.value) as Partial<ChatKbBinding>
+        if (parsed.mode === 'selected' && Array.isArray(parsed.collections)) {
+          return { mode: 'selected', collections: parsed.collections.filter(name => typeof name === 'string'), collection: '' }
+        }
         const mode =
           parsed.mode === 'all' || parsed.mode === 'collection' ? parsed.mode : 'off'
         return { mode, collection: typeof parsed.collection === 'string' ? parsed.collection : '' }
@@ -283,6 +287,12 @@ export class SqliteKnowledgeStore {
       mode: binding.mode === 'all' || binding.mode === 'collection' ? binding.mode : 'off',
       collection: binding.mode === 'collection' ? binding.collection.trim() : '',
     }
+    if (binding.mode === 'selected') {
+      const names = [...new Set(binding.collections)]
+      if (!names.length || names.some(name => !this.findCollectionIdByName(name))) throw new Error('请选择已有知识库')
+      normalized.mode = 'selected'
+      normalized.collections = names
+    }
     const key = sessionId?.trim()
       ? `chat_binding:${sessionId.trim()}`
       : 'chat_binding:__default__'
@@ -294,16 +304,6 @@ export class SqliteKnowledgeStore {
         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
       `)
       .run(key, JSON.stringify(normalized), now)
-    // 同步更新默认偏好，方便新开会话直接沿用最近选择
-    if (sessionId?.trim()) {
-      this.db
-        .prepare(`
-          INSERT INTO kb_settings (key, value, updated_at)
-          VALUES ('chat_binding:__default__', ?, ?)
-          ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
-        `)
-        .run(JSON.stringify(normalized), now)
-    }
     return normalized
   }
 
@@ -682,33 +682,11 @@ export class SqliteKnowledgeStore {
   }
 
   /** 执行 FTS5 BM25 关键词检索。 */
-  searchFts(query: string, collectionId?: string, limit = 30): FtsCandidateRow[] {
+  searchFts(query: string, ids?: readonly string[], limit = 30): FtsCandidateRow[] {
     const ftsQuery = buildSafeFtsQuery(query)
     if (!ftsQuery) return []
 
-    const sql = collectionId
-      ? `
-        SELECT
-          ch.id AS chunk_id,
-          ch.parent_id,
-          ch.doc_id,
-          c.name AS collection_name,
-          d.title,
-          d.source_path,
-          ch.heading_path,
-          p.seq AS parent_seq,
-          ch.content,
-          bm25(kb_chunks_fts) AS bm25_score
-        FROM kb_chunks_fts
-        JOIN kb_chunks ch ON ch.id = kb_chunks_fts.chunk_id
-        JOIN kb_parents p ON p.id = ch.parent_id
-        JOIN kb_documents d ON d.id = ch.doc_id
-        JOIN kb_collections c ON c.id = ch.collection_id
-        WHERE kb_chunks_fts MATCH ? AND kb_chunks_fts.collection_id = ?
-        ORDER BY bm25_score ASC
-        LIMIT ?
-      `
-      : `
+    const sql = `
         SELECT
           ch.id AS chunk_id,
           ch.parent_id,
@@ -726,13 +704,14 @@ export class SqliteKnowledgeStore {
         JOIN kb_documents d ON d.id = ch.doc_id
         JOIN kb_collections c ON c.id = ch.collection_id
         WHERE kb_chunks_fts MATCH ?
+        ${ids ? 'AND ch.collection_id IN (SELECT value FROM json_each(?))' : ''}
         ORDER BY bm25_score ASC
         LIMIT ?
       `
 
     const rows = (
-      collectionId
-        ? this.db.prepare(sql).all(ftsQuery, collectionId, limit)
+      ids
+        ? this.db.prepare(sql).all(ftsQuery, JSON.stringify(ids), limit)
         : this.db.prepare(sql).all(ftsQuery, limit)
     ) as Array<{
       chunk_id: string
@@ -762,12 +741,12 @@ export class SqliteKnowledgeStore {
   }
 
   /** 读取带向量的子块列表，供余弦相似度扫描使用。 */
-  listVectorCandidates(collectionId?: string, expectedDim?: number): VectorCandidateRow[] {
+  listVectorCandidates(ids?: readonly string[], expectedDim?: number): VectorCandidateRow[] {
     const conditions = ['ch.embedding_blob IS NOT NULL']
     const params: Array<string | number> = []
-    if (collectionId) {
-      conditions.push('ch.collection_id = ?')
-      params.push(collectionId)
+    if (ids) {
+      conditions.push('ch.collection_id IN (SELECT value FROM json_each(?))')
+      params.push(JSON.stringify(ids))
     }
     if (expectedDim !== undefined) {
       conditions.push('ch.embedding_dim = ?')

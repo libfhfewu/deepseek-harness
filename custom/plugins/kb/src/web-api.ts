@@ -109,7 +109,9 @@ export async function handleKbApiRequest(
 
     // 1.3 测试 Embedding / Rerank 连通性
     if (pathname === '/kb-api/settings/test' && method === 'POST') {
-      const report = await engine.testModelConnection()
+      const target = url.searchParams.get('target')
+      if (target !== null && target !== 'embedding' && target !== 'rerank') return sendJson(res, 400, {})
+      const report = await engine.testModelConnection(undefined, target ?? undefined)
       sendJson(res, 200, { ok: true, report })
       return
     }
@@ -140,12 +142,23 @@ export async function handleKbApiRequest(
     if (pathname === '/kb-api/chat-binding' && method === 'POST') {
       const body = await readJsonBody<{
         sessionId?: string
-        mode?: 'off' | 'all' | 'collection'
+        mode?: 'off' | 'all' | 'collection' | 'selected'
+        collections?: string[]
         collection?: string
       }>(req)
+      if (body.mode === 'selected' && (!Array.isArray(body.collections) || !body.collections.length ||
+        body.collections.some(name => typeof name !== 'string' || !engine.store.findCollectionIdByName(name)))) {
+        sendJson(res, 400, { error: '请选择已有知识库' })
+        return
+      }
+      if (body.mode === 'collection' && (!body.collection?.trim() || !engine.store.findCollectionIdByName(body.collection))) {
+        sendJson(res, 400, { error: '知识库不存在，请刷新列表' })
+        return
+      }
       const saved = engine.store.saveChatBinding(
         {
           mode: body.mode ?? 'off',
+          collections: body.collections,
           collection: body.collection ?? '',
         },
         body.sessionId,
@@ -160,6 +173,10 @@ export async function handleKbApiRequest(
       const name = body.name?.trim() ?? ''
       if (!name) {
         sendJson(res, 400, { error: '请输入知识库名称' })
+        return
+      }
+      if (engine.store.findCollectionIdByName(name)) {
+        sendJson(res, 409, { error: '知识库名称已存在' })
         return
       }
       const created = engine.store.ensureCollection(name, body.description?.trim() ?? '')
@@ -239,8 +256,12 @@ export async function handleKbApiRequest(
         return
       }
 
-      const safeCol = sanitizeDirSegment(collection)
       const safeName = sanitizeFilename(filename)
+      if (!engine.parsers.supports(safeName)) {
+        sendJson(res, 400, { error: '不支持此文件格式' })
+        return
+      }
+      const safeCol = sanitizeDirSegment(collection)
       const uploadDir = join(dirname(engine.store.dbPath), 'uploads', safeCol)
       await mkdir(uploadDir, { recursive: true })
       const savedPath = join(uploadDir, safeName)

@@ -69,6 +69,7 @@ export class OpenAICompatibleEmbedder {
 
     const response = await fetch(this.endpoint, {
       method: 'POST',
+      redirect: 'error',
       headers,
       body: JSON.stringify({
         model: this.model,
@@ -78,8 +79,8 @@ export class OpenAICompatibleEmbedder {
     })
 
     if (!response.ok) {
-      const detail = await response.text().catch(() => '')
-      throw new Error(`Embedding 请求失败 (${response.status}): ${detail.slice(0, 300)}`)
+      await response.body?.cancel()
+      throw new Error(`Embedding 请求失败 (${response.status})`)
     }
 
     const payload = (await response.json()) as {
@@ -133,6 +134,7 @@ export class HttpReranker {
 
     const response = await fetch(this.endpoint, {
       method: 'POST',
+      redirect: 'error',
       headers,
       body: JSON.stringify({
         model: this.model,
@@ -144,8 +146,8 @@ export class HttpReranker {
     })
 
     if (!response.ok) {
-      const detail = await response.text().catch(() => '')
-      throw new Error(`Rerank 请求失败 (${response.status}): ${detail.slice(0, 300)}`)
+      await response.body?.cancel()
+      throw new Error(`Rerank 请求失败 (${response.status})`)
     }
 
     const payload = (await response.json()) as {

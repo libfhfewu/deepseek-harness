@@ -48,6 +48,7 @@ export class DocumentParserRegistry {
   constructor() {
     this.register('.pdf', parsePdfDocument)
     this.register('.docx', parseDocxDocument)
+    this.register('.xlsx', parseWorkbook)
   }
 
   /** 注册或覆盖某个扩展名对应的解析器。 */
@@ -89,6 +90,28 @@ function inferTitle(filePath: string, content: string, ext: string): string {
     if (match?.[1]) return match[1].trim()
   }
   return basename(filePath, ext)
+}
+
+/** Each visible sheet is a section. Retain cell positions and cached formula results. */
+async function parseWorkbook(filePath: string, buffer: Buffer): Promise<ParsedDocument> {
+  const { default: ExcelJS } = await import('exceljs')
+  const book = new ExcelJS.Workbook()
+  await book.xlsx.load(Buffer.from(buffer))
+  const sheets: string[] = []
+  for (const sheet of book.worksheets) {
+    if (sheet.state !== 'visible') continue
+    const lines: string[] = []
+    sheet.eachRow((row, number) => {
+      const cells: string[] = []
+      row.eachCell(cell => {
+        if (cell.text.trim()) cells.push(`${cell.address}: ${cell.text.replace(/\s+/g, ' ')}`)
+      })
+      if (cells.length) lines.push(`第 ${number} 行 | ${cells.join(' | ')}`)
+    })
+    if (lines.length) sheets.push(`## ${sheet.name}\n\n${lines.join('\n')}`)
+  }
+  if (!sheets.length) throw new Error('没有可读取的工作表内容')
+  return { title: basename(filePath, extname(filePath)), content: sheets.join('\n\n'), format: 'xlsx' }
 }
 
 /** 使用 unpdf（纯 JS）提取 PDF 文本内容。 */
