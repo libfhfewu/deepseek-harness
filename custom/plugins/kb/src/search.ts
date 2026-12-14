@@ -70,7 +70,7 @@ export async function executeHybridSearch(
     try {
       const [queryVec] = await embedder.embed([query], options.signal)
       if (queryVec && queryVec.length > 0) {
-        const vectorRows = store.listVectorCandidates(ids, queryVec.length)
+        const vectorRows = store.listVectorCandidates(ids, queryVec.length, embedder.indexModel)
         if (vectorRows.length > 0) {
           usedVector = true
           const scored = vectorRows

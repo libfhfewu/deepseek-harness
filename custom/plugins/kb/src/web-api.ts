@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { basename, dirname, join } from 'node:path'
 import type { KnowledgeBaseEngine } from './engine.ts'
 import { renderKbStudioHtml } from './web-ui.ts'
+import { ProfileError } from '../../wuli/profiles.ts'
 
 /** 单个上传请求体上限（40 MiB，足够覆盖 base64 编码后约 30 MiB 原始文档）。 */
 const MAX_BODY_BYTES = 40 * 1024 * 1024
@@ -75,6 +76,19 @@ export async function handleKbApiRequest(
         collections: engine.listCollections(),
       })
       return
+    }
+
+    if (pathname === '/kb-api/profiles') {
+      const kind = url.searchParams.get('kind')
+      if (kind !== 'embedding' && kind !== 'rerank') return sendJson(res, 400, {})
+      if (method === 'GET') return sendJson(res, 200, engine.modelProfiles(kind))
+      if (method !== 'POST' || req.headers['content-type'] !== 'application/json') return sendJson(res, 400, {})
+      const input = await readJsonBody<{ action?: string; id?: string }>(req)
+      if (input?.action === 'test' && input.id) {
+        const report = await engine.testModelConnection(undefined, kind, input.id)
+        return sendJson(res, 200, { status: report[kind].ok ? 'connected' : 'failed' })
+      }
+      return sendJson(res, 200, engine.modelProfiles(kind, input))
     }
 
     // 1.1 读取模型配置
@@ -321,6 +335,7 @@ export async function handleKbApiRequest(
 
     sendJson(res, 404, { error: `未知接口: ${method} ${pathname}` })
   } catch (error) {
+    if (error instanceof ProfileError) return sendJson(res, 400, {})
     sendJson(res, 500, {
       error: error instanceof Error ? error.message : String(error),
     })

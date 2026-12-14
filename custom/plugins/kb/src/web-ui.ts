@@ -622,8 +622,8 @@ export function renderKbStudioHtml(): string {
       dashscope: {
         embeddingBaseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
         embeddingModel: 'text-embedding-v3',
-        rerankBaseUrl: '',
-        rerankModel: '',
+        rerankBaseUrl: 'https://dashscope.aliyuncs.com/api/v1',
+        rerankModel: 'gte-rerank-v2',
       },
       openai: {
         embeddingBaseUrl: 'https://api.openai.com/v1',

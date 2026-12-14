@@ -1,10 +1,13 @@
 import { registerStudioSkills } from './studio-skills.js'
+import { changeProfiles, profileView, ProfileError } from './profiles.ts'
 
 /** Local creation defaults. Store the endpoint and its credential in one atomic record. */
 const kinds = ['image', 'video', 'speech']
 
-function view(record) {
-  return { baseUrl: record?.env?.BASE_URL ?? '', model: record?.env?.MODEL ?? '', hasKey: Boolean(record?.key) }
+function profiles(record) {
+  if (!record) return []
+  if (record.kind === 'grant') return record.payload.models
+  return [{ id: 'legacy', baseUrl: record.env.BASE_URL, model: record.env.MODEL, key: record.key ?? '' }]
 }
 
 function validAddress(value) {
@@ -15,10 +18,11 @@ function validAddress(value) {
 }
 
 async function probe(record) {
-  const { baseUrl, model } = view(record)
+  if (!record) return { status: 'missing' }
+  const { baseUrl, model } = record
   if (!validAddress(baseUrl) || !model) return { status: 'missing' }
   try {
-    const response = await fetch(`${baseUrl}/models`, {
+    const response = await fetch(`${baseUrl.replace(/\/+$/, '')}/models`, {
       headers: record.key ? { Authorization: `Bearer ${record.key}` } : {},
       redirect: 'error', signal: AbortSignal.timeout(10000),
     })
@@ -51,7 +55,7 @@ export function apply(ctx, config = {}) {
             res.end(JSON.stringify(result))
           }
           try {
-            if (req.method === 'GET') return send(200, view(await host.credentials.readRecord(id)))
+            if (req.method === 'GET') return send(200, profileView(profiles(await host.credentials.readRecord(id))))
             if (req.method !== 'POST' || req.headers['content-type'] !== 'application/json') return send(400)
             const chunks = []
             let size = 0
@@ -61,20 +65,16 @@ export function apply(ctx, config = {}) {
               chunks.push(chunk)
             }
             const body = JSON.parse(Buffer.concat(chunks).toString())
-            if (body?.action === 'test') return send(200, await probe(await host.credentials.readRecord(id)))
-            if (body?.action !== 'save' || typeof body.baseUrl !== 'string' || typeof body.model !== 'string' ||
-                typeof body.key !== 'string' || typeof body.clear !== 'boolean') return send(400)
-            const baseUrl = body.baseUrl.trim().replace(/\/+$/, '')
-            const model = body.model.trim()
-            if (!validAddress(baseUrl) || !model || /[\r\n]/.test(body.key)) return send(400)
-            const saved = await host.credentials.modifyRecord(id, async current => {
-              const retained = view(current).baseUrl === baseUrl ? current?.key : undefined
-              const key = body.clear ? undefined : body.key.trim() || retained
-              return { kind: 'api-key', env: { BASE_URL: baseUrl, MODEL: model }, ...(key && { key }) }
-            })
-            send(200, view(saved))
+            if (body?.action === 'test') {
+              const rows = profiles(await host.credentials.readRecord(id))
+              return send(200, await probe(body.id ? rows.find(row => row.id === body.id) : rows[0]))
+            }
+            const saved = await host.credentials.modifyRecord(id, async current => ({
+              kind: 'grant', payload: { models: changeProfiles(profiles(current), body) },
+            }))
+            send(200, profileView(profiles(saved)))
           } catch (error) {
-            send(error instanceof SyntaxError ? 400 : 500)
+            send(error instanceof SyntaxError || error instanceof ProfileError ? 400 : 500)
           }
         },
       }))

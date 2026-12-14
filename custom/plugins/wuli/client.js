@@ -11,6 +11,8 @@ window.__ModuleLoader__.load({
       <path d="M9 15l6.1 17a2 2 0 0 0 3.8 0L24 19l5.1 13a2 2 0 0 0 3.8 0L39 15" fill="none" stroke="white" stroke-width="4.4" stroke-linejoin="round" stroke-linecap="round"/>
       <circle cx="24" cy="11" r="3" fill="#adf5c1"/></svg>`)
     const zh = {
+      addModel: '添加模型', activeModel: '当前使用', switchModel: '切换使用', editModel: '编辑模型', removeModel: '删除模型',
+      removeConfirm: '删除此模型配置及其密钥？', cancelModel: '取消', modelId: '模型 ID',
       createSkill: '新建技能', editSkill: '编辑技能', mine: '我创建的', skillTitle: '技能名称', command: '调用命令',
       brief: '用途描述', instructions: '执行指令', titleHint: '例如：会议纪要', briefHint: '将会议记录整理为决策和待办事项',
       contentHint: '先提取明确的决策，再按负责人和截止时间列出待办。缺失信息标为待确认。',
@@ -46,6 +48,8 @@ window.__ModuleLoader__.load({
     }
     /** @type {typeof zh} */
     const en = {
+      addModel: 'Add model', activeModel: 'Selected', switchModel: 'Use model', editModel: 'Edit model', removeModel: 'Delete model',
+      removeConfirm: 'Delete this model and its key?', cancelModel: 'Cancel', modelId: 'Model ID',
       createSkill: 'New skill', editSkill: 'Edit skill', mine: 'Created by me', skillTitle: 'Skill name', command: 'Command',
       brief: 'Description', instructions: 'Instructions', titleHint: 'Meeting notes', briefHint: 'Turn meeting notes into decisions and action items',
       contentHint: 'List decisions, then tasks by owner and deadline. Flag missing details.',
@@ -431,19 +435,20 @@ window.__ModuleLoader__.load({
 
     function ModelRow({ kind, icon, kb }) {
       const t = copy()
-      const path = kb ? '/kb-api/settings' : `/wuli-models/${kind}`
-      const suffix = kind === 'embedding' ? 'EmbeddingApiKey' : 'RerankApiKey'
-      const [saved, setSaved] = useState(null)
+      const path = kb ? `/kb-api/profiles?kind=${kind}` : `/wuli-models/${kind}`
+      const [models, setModels] = useState(null)
       const [draft, setDraft] = useState(null)
       const [busy, setBusy] = useState(true)
       const [message, setMessage] = useState('')
       const [version, reload] = useState(0)
-      function accept(data) {
-        const value = kb ? {
-          baseUrl: data.settings[kind + 'BaseUrl'], model: data.settings[kind + 'Model'], hasKey: data.settings['has' + suffix],
-        } : data
-        setSaved(value)
+      function edit(value = { baseUrl: '', model: '' }) {
+        setMessage('')
         setDraft({ ...value, key: '', clear: false })
+      }
+      function accept(data) {
+        setModels(data.models)
+        setDraft(null)
+        if (!data.models.length) edit()
       }
       useEffect(() => {
         const controller = new AbortController()
@@ -453,26 +458,27 @@ window.__ModuleLoader__.load({
         }).finally(() => { if (!controller.signal.aborted) setBusy(false) })
         return () => controller.abort()
       }, [path, version])
+      const saved = models?.find(row => row.id === draft?.id) || { baseUrl: '', model: '' }
       const moved = draft && draft.baseUrl.trim() !== saved.baseUrl
       const dirty = draft && (moved || draft.model !== saved.model || draft.key || draft.clear)
-      async function run(action) {
+      async function run(action, row) {
+        if (action === 'remove' && !window.confirm(`${t.removeConfirm}\n${row.model}\n${row.baseUrl}`)) return
         setBusy(true)
         setMessage('')
         try {
           if (action === 'save') {
             const baseUrl = draft.baseUrl.trim()
+            if (!URL.canParse(baseUrl)) return setMessage('invalidUrl')
             const url = new URL(baseUrl)
             const local = url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)
             if ((!local && url.protocol !== 'https:') || url.username || url.password || /[?#\\\s]/.test(baseUrl)) return setMessage('invalidUrl')
-            accept(await request(path, kb ? {
-              [kind + 'BaseUrl']: baseUrl, [kind + 'Model']: draft.model, [kind + 'ApiKey']: draft.key, ['clear' + suffix]: draft.clear,
-            } : { ...draft, action }))
+            accept(await request(path, { ...draft, baseUrl, action: draft.id ? 'save' : 'add' }))
             setMessage('saved')
-          } else if (kb) {
-            const { report } = await request(`${path}/test?target=${kind}`, {})
-            setMessage(report[kind].ok ? 'connected' : 'failed')
+          } else if (action === 'test') {
+            const result = await request(path, { action, id: row.id })
+            setMessage({ id: row.id, status: result.status })
           } else {
-            setMessage((await request(path, { action })).status)
+            accept(await request(path, { action, id: row.id }))
           }
         } catch (error) {
           setMessage('failed')
@@ -485,20 +491,38 @@ window.__ModuleLoader__.load({
           onChange(e) { setDraft({ ...draft, [name]: e.target.value }); setMessage('') },
         }))
       }
-      const configured = saved?.model && saved.baseUrl
+      const current = models?.[0]
+      function profile(row, index) {
+        const disabled = busy || Boolean(draft)
+        const control = (Icon, title, onClick) => h('button', { type: 'button', disabled, title, 'aria-label': `${title} · ${row.model}`, onClick }, h(Icon, { size: 16 }))
+        return h('div', { className: 'wl-profile', key: row.id },
+          h('div', null, h('strong', null, row.model || t.emptyModel), h('small', { title: row.baseUrl }, row.baseUrl),
+            message.id === row.id && h('span', { role: 'status' }, t[message.status])),
+          index === 0 ? h('span', null, h(icons.IconCheckOutlineMedium, { size: 15 }), t.activeModel) :
+            h('button', { type: 'button', disabled, onClick: () => run('select', row) }, t.switchModel),
+          h('button', { type: 'button', disabled: disabled || !row.model || !row.baseUrl, onClick: () => run('test', row) }, t.test),
+          control(icons.IconEditOutlineMedium, t.editModel, () => edit(row)),
+          index > 0 && control(icons.IconTrashOutlineMedium, t.removeModel, () => run('remove', row)))
+      }
       return h('details', null,
         h('summary', null, h(icon, { size: 18 }), t[kind],
-          h('span', { title: saved?.model }, configured ? saved.model : t.emptyModel), h(icons.IconChevronDownOutlineRegular, { size: 15 })),
-        !draft ? h('div', { role: 'status' }, busy ? t.loading : t.failed, !busy && h('button', { onClick: () => reload(version + 1) }, t.retry)) :
+          h('span', { title: current?.model }, current?.model || t.emptyModel), h(icons.IconChevronDownOutlineRegular, { size: 15 })),
+        !models && h('div', { role: 'status' }, busy ? t.loading : t.failed, !busy && h('button', { onClick: () => reload(version + 1) }, t.retry)),
+        models?.map(profile),
+        models && !draft && h('div', { className: 'wl-add' }, h('button', { type: 'button', disabled: busy, onClick: () => edit() },
+          h(icons.IconPlusOutlineMedium, { size: 16 }), t.addModel), h('span', { role: 'status' }, busy ? t.busy : t[message])),
+        models && !draft && h('p', null, kb ? t.billing : t.probe),
+        kind === 'embedding' && h('p', null, t.rebuild),
+        draft &&
           h('form', { onSubmit(e) { e.preventDefault(); if (!busy && dirty) run('save') } },
-            field('baseUrl', t.address, 'url', 'https://api.example.com/v1'), field('model', t.model, 'text'),
+            h('strong', null, draft.id ? t.editModel : t.addModel),
+            field('baseUrl', t.address, 'url', 'https://api.example.com/v1'), field('model', t.modelId, 'text'),
             field('key', t.key, 'password', saved.hasKey && !moved ? t.keep : t.optional),
             saved.hasKey && h('label', { className: 'wl-clear' }, h('input', { type: 'checkbox', checked: draft.clear, disabled: busy,
               onChange(e) { setDraft({ ...draft, key: '', clear: e.target.checked }); setMessage('') } }), t.resetKey),
             moved && saved.hasKey && h('p', null, t.changed),
-            kind === 'embedding' && h('p', null, t.rebuild), h('p', null, kb ? t.billing : t.probe),
             h('footer', null, h('span', { role: 'status' }, busy ? t.busy : t[message]),
-              h('button', { type: 'button', disabled: busy || Boolean(dirty) || !configured, onClick: () => run('test') }, t.test),
+              models.length > 0 && h('button', { type: 'button', disabled: busy, onClick: () => { setDraft(null); setMessage('') } }, t.cancelModel),
               h('button', { type: 'submit', disabled: busy || !dirty || !draft.model.trim() || !draft.baseUrl.trim() }, t.save))))
     }
     function ModelCenter() {
@@ -648,6 +672,16 @@ window.__ModuleLoader__.load({
     .wl-models button { cursor: pointer; }
     .wl-models button[type=submit] { background: #087969; border-color: transparent; color: white; }
     .wl-models button:disabled { opacity: .5; cursor: default; }
+    .wl-profile, .wl-profile > span, .wl-add, .wl-add button { display: flex; align-items: center; gap: 6px; }
+    .wl-profile, .wl-add { padding: 10px 0; font-size: 13px; flex-wrap: wrap; }
+    .wl-profile { border-top: 1px solid #8882; }
+    .wl-profile > div { flex: 1 1 140px; min-width: 0; overflow-wrap: anywhere; }
+    .wl-profile small { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+    .wl-profile span, .wl-add, .wl-models .wl-add button { color: var(--wl); }
+    .wl-models .wl-profile button { padding: 6px; border-color: transparent; display: flex; align-items: center; }
+    .wl-models .wl-profile button:hover, .wl-models .wl-add button:hover { background: #8882; }
+    .wl-models details[open] { padding-bottom: 12px; }
+    @media (max-width: 640px) { .wl-profile > div { flex-basis: 100%; } .wl-profile button { justify-content: center; min-width: 40px; } }
     @media (max-width: 600px) { .wl-models input { font-size: 16px; } .wl-models button { min-height: 44px; } }
     .wl-account, .wl-identity, .wl-avatar, .wl-dialog header, .wl-tabs { display: flex; align-items: center; }
     .wl-account { width: 100%; gap: 4px; padding: 4px; }

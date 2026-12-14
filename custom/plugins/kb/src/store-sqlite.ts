@@ -121,6 +121,8 @@ export function buildSafeFtsQuery(query: string): string {
 
 /** 持久化在 kb_settings 中的模型配置结构。 */
 export interface StoredModelSettings {
+  embeddingProfiles?: import('../../wuli/profiles.ts').Profile[]
+  rerankProfiles?: import('../../wuli/profiles.ts').Profile[]
   embeddingBaseUrl: string
   embeddingApiKey: string
   embeddingModel: string
@@ -231,6 +233,8 @@ export class SqliteKnowledgeStore {
     try {
       const parsed = JSON.parse(row.value) as Partial<StoredModelSettings>
       return {
+        embeddingProfiles: parsed.embeddingProfiles,
+        rerankProfiles: parsed.rerankProfiles,
         embeddingBaseUrl: parsed.embeddingBaseUrl ?? '',
         embeddingApiKey: parsed.embeddingApiKey ?? '',
         embeddingModel: parsed.embeddingModel ?? '',
@@ -741,9 +745,9 @@ export class SqliteKnowledgeStore {
   }
 
   /** 读取带向量的子块列表，供余弦相似度扫描使用。 */
-  listVectorCandidates(ids?: readonly string[], expectedDim?: number): VectorCandidateRow[] {
-    const conditions = ['ch.embedding_blob IS NOT NULL']
-    const params: Array<string | number> = []
+  listVectorCandidates(ids: readonly string[] | undefined, expectedDim: number, model: string): VectorCandidateRow[] {
+    const conditions = ['ch.embedding_blob IS NOT NULL', 'ch.embedding_model = ?']
+    const params: Array<string | number> = [model]
     if (ids) {
       conditions.push('ch.collection_id IN (SELECT value FROM json_each(?))')
       params.push(JSON.stringify(ids))

@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { changeProfiles, profileView, ProfileError, type Profile } from '../../wuli/profiles.ts'
 import { readdir, readFile, stat } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { chunkDocument } from './chunker.ts'
@@ -69,21 +70,50 @@ export class KnowledgeBaseEngine {
     this.reranker = this.createReranker()
   }
 
-  private createEmbedder(): OpenAICompatibleEmbedder {
+  private profiles(kind: 'embedding' | 'rerank'): Profile[] {
+    const settings = this.modelSettings
+    const rows = settings[`${kind}Profiles`]
+    if (rows) return rows
+    const baseUrl = settings[`${kind}BaseUrl`]
+    const model = settings[`${kind}Model`]
+    const key = settings[`${kind}ApiKey`]
+    return baseUrl || model || key ? [{ id: 'legacy', baseUrl, model, key }] : []
+  }
+
+  /** Persist the active selection and backups together, keeping the original settings API in sync. */
+  modelProfiles(kind: 'embedding' | 'rerank', input?: unknown) {
+    const rows = this.profiles(kind)
+    if (input === undefined) return profileView(rows)
+    const changed = changeProfiles(rows, input)
+    const active = changed[0]
+    const next = { ...this.modelSettings }
+    next[`${kind}Profiles`] = changed
+    next[`${kind}Model`] = active.model
+    next[`${kind}BaseUrl`] = active.baseUrl
+    next[`${kind}ApiKey`] = active.key
+    this.commitSettings(next)
+    return profileView(changed)
+  }
+
+  private createEmbedder(profile = this.profiles('embedding')[0]): OpenAICompatibleEmbedder {
+    const indexModel = profile && profile.id !== 'legacy'
+      ? createHash('sha256').update(JSON.stringify([profile.baseUrl, profile.model])).digest('hex')
+      : profile?.model
     return new OpenAICompatibleEmbedder({
-      baseUrl: this.modelSettings.embeddingBaseUrl,
-      apiKey: this.modelSettings.embeddingApiKey,
-      model: this.modelSettings.embeddingModel,
+      baseUrl: profile?.baseUrl,
+      apiKey: profile?.key,
+      model: profile?.model,
+      indexModel,
       batchSize: this.embeddingBatchSize,
       timeoutMs: this.apiTimeoutMs,
     })
   }
 
-  private createReranker(): HttpReranker {
+  private createReranker(profile = this.profiles('rerank')[0]): HttpReranker {
     return new HttpReranker({
-      baseUrl: this.modelSettings.rerankBaseUrl,
-      apiKey: this.modelSettings.rerankApiKey,
-      model: this.modelSettings.rerankModel,
+      baseUrl: profile?.baseUrl,
+      apiKey: profile?.key,
+      model: profile?.model,
       timeoutMs: this.apiTimeoutMs,
     })
   }
@@ -138,7 +168,16 @@ export class KnowledgeBaseEngine {
       next[model] = input[model]?.trim() ?? previous[model]
       const retained = next[address] === previous[address] ? previous[key] : ''
       next[key] = clear ? '' : input[key]?.trim() || retained
+      const rows = this.profiles(kind)
+      if (rows.length || next[address] || next[model] || next[key]) {
+        const id = rows[0]?.id ?? randomUUID()
+        next[`${kind}Profiles`] = [{ id, baseUrl: next[address], model: next[model], key: next[key] }, ...rows.slice(1)]
+      }
     }
+    this.commitSettings(next)
+  }
+
+  private commitSettings(next: StoredModelSettings) {
     this.store.saveModelSettings(next)
     this.modelSettings = next
     this.embedder = this.createEmbedder()
@@ -146,22 +185,26 @@ export class KnowledgeBaseEngine {
   }
 
   /** 测试当前 Embedding 与 Rerank 连接是否正常。 */
-  async testModelConnection(signal?: AbortSignal, target?: 'embedding' | 'rerank'): Promise<{
+  async testModelConnection(signal?: AbortSignal, target?: 'embedding' | 'rerank', id?: string): Promise<{
     embedding: { configured: boolean; ok: boolean; dimension?: number; latencyMs?: number; error?: string }
     rerank: { configured: boolean; ok: boolean; latencyMs?: number; error?: string }
   }> {
+    const profile = target && id ? this.profiles(target).find(item => item.id === id) : undefined
+    if (id && !profile) throw new ProfileError()
+    const embedder = target === 'embedding' && profile ? this.createEmbedder(profile) : this.embedder
+    const reranker = target === 'rerank' && profile ? this.createReranker(profile) : this.reranker
     const result: {
       embedding: { configured: boolean; ok: boolean; dimension?: number; latencyMs?: number; error?: string }
       rerank: { configured: boolean; ok: boolean; latencyMs?: number; error?: string }
     } = {
-      embedding: { configured: this.embedder.enabled, ok: false },
-      rerank: { configured: this.reranker.enabled, ok: false },
+      embedding: { configured: embedder.enabled, ok: false },
+      rerank: { configured: reranker.enabled, ok: false },
     }
 
-    if (target !== 'rerank' && this.embedder.enabled) {
+    if (target !== 'rerank' && embedder.enabled) {
       const start = Date.now()
       try {
-        const [vec] = await this.embedder.embed(['知识库连接测试'], signal)
+        const [vec] = await embedder.embed(['知识库连接测试'], signal)
         result.embedding = {
           configured: true,
           ok: Boolean(vec && vec.length > 0),
@@ -178,10 +221,10 @@ export class KnowledgeBaseEngine {
       }
     }
 
-    if (target !== 'embedding' && this.reranker.enabled) {
+    if (target !== 'embedding' && reranker.enabled) {
       const start = Date.now()
       try {
-        const items = await this.reranker.rerank(
+        const items = await reranker.rerank(
           '知识库测试',
           ['这是一段与知识库检索相关的测试文本', '今天天气晴朗'],
           2,
@@ -217,7 +260,8 @@ export class KnowledgeBaseEngine {
     dimension: number
     durationMs: number
   }> {
-    if (!this.embedder.enabled) {
+    const embedder = this.embedder
+    if (!embedder.enabled) {
       throw new Error('请先配置并保存有效的 Embedding 服务地址与模型名称')
     }
 
@@ -230,7 +274,7 @@ export class KnowledgeBaseEngine {
       }
     }
 
-    const targets = this.store.listChunksNeedingEmbedding(this.embedder.model, {
+    const targets = this.store.listChunksNeedingEmbedding(embedder.indexModel, {
       collectionId,
       forceAll: options?.forceAll,
     })
@@ -245,14 +289,15 @@ export class KnowledgeBaseEngine {
       }
     }
 
-    const vectors = await this.embedder.embed(
+    const vectors = await embedder.embed(
       targets.map((t) => t.contextText),
       options?.signal,
     )
+    if (this.embedder.indexModel !== embedder.indexModel) throw new Error('向量模型已切换，请重新构建索引')
     const updates = targets.map((t, idx) => ({
       chunkId: t.chunkId,
       embedding: vectors[idx],
-      model: this.embedder.model,
+      model: embedder.indexModel,
     }))
     this.store.updateChunkEmbeddings(updates)
 
@@ -293,6 +338,7 @@ export class KnowledgeBaseEngine {
     targetPath: string,
     options?: { description?: string; force?: boolean; signal?: AbortSignal },
   ): Promise<IngestSummary> {
+    const embedder = this.embedder
     const collection = this.store.ensureCollection(collectionName, options?.description ?? '')
     const absTarget = resolve(targetPath)
     const files = await this.collectFiles(absTarget)
@@ -304,7 +350,7 @@ export class KnowledgeBaseEngine {
       skipped: 0,
       failed: [],
       totalChunksWritten: 0,
-      embedded: this.embedder.enabled,
+      embedded: embedder.enabled,
     }
 
     for (const filePath of files) {
@@ -339,14 +385,14 @@ export class KnowledgeBaseEngine {
         }
 
         // 若启用了 Embedding，批量计算子块向量
-        if (this.embedder.enabled) {
-          const vectors = await this.embedder.embed(
+        if (embedder.enabled) {
+          const vectors = await embedder.embed(
             chunked.children.map((c) => c.contextText),
             options?.signal,
           )
           chunked.children.forEach((child, idx) => {
             child.embedding = vectors[idx]
-            child.embeddingModel = this.embedder.model
+            child.embeddingModel = embedder.indexModel
           })
         }
 
