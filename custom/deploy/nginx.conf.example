@@ -1,0 +1,47 @@
+# Nginx 反向代理模板（适用于腾讯云 CentOS 7.6 宿主机，将 HTTPS/WSS 转发到容器 127.0.0.1:3080）
+# 使用前请将 ai.example.com 与证书路径替换为你自己的域名和 SSL 证书。
+
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
+server {
+    listen 80;
+    server_name ai.example.com;
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl http2;
+    server_name ai.example.com;
+
+    # SSL 证书（腾讯云免费证书或 certbot 签发）
+    ssl_certificate     /etc/nginx/ssl/ai.example.com.pem;
+    ssl_certificate_key /etc/nginx/ssl/ai.example.com.key;
+
+    # 允许知识库上传大文档与后续视频文件传输
+    client_max_body_size 100m;
+
+    location / {
+        proxy_pass http://127.0.0.1:3080;
+        proxy_http_version 1.1;
+
+        # 关键：保留原始 Host（DSH --trusted-host 校验依赖此头）
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        # 关键：支持 WebSocket 长连接与流式输出（SSE）
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+
+        # 为明文上游签发的会话 Cookie 补充 Secure 标记
+        proxy_cookie_flags ~ secure;
+    }
+}

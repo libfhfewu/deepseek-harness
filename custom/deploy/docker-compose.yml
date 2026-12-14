@@ -1,0 +1,28 @@
+services:
+  dsh:
+    build:
+      context: ../..
+      dockerfile: custom/deploy/Dockerfile
+      args:
+        NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmmirror.com}
+    container_name: dsh-workspace
+    restart: unless-stopped
+    ports:
+      # 仅绑定宿主机回环地址，由宿主机 Nginx 提供 HTTPS / WSS 对外反代
+      - "127.0.0.1:3080:3080"
+    env_file:
+      - .env
+    environment:
+      DSH_HOME: /data/dsh-home
+      DSH_PORT: "3080"
+    volumes:
+      # 持久化所有线上数据（会话、知识库 kb.sqlite、上传文档、memory.jsonl、凭据）
+      - ./data/dsh-home:/data/dsh-home
+      # 挂载自研代码（排除容器内已安装的 node_modules，git pull 后直接 restart 即可生效）
+      - ../../custom/cordis.patch.yml:/app/custom/cordis.patch.yml:ro
+      - ../../custom/skills:/app/custom/skills:ro
+      - ../../custom/plugins/hello-starter:/app/custom/plugins/hello-starter:ro
+      - ../../custom/plugins/kb/src:/app/custom/plugins/kb/src:ro
+      - ../../custom/plugins/kb/lib:/app/custom/plugins/kb/lib:ro
+      - ../../custom/plugins/kb/package.json:/app/custom/plugins/kb/package.json:ro
+    mem_limit: 2g

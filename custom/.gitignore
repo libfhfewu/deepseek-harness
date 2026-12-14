@@ -9,3 +9,7 @@ mcp-servers/package-lock.json
 # 自研插件独立依赖
 plugins/*/node_modules/
 plugins/*/package-lock.json
+
+# 服务器部署密钥与持久化数据（切勿提交到 Git）
+deploy/.env
+deploy/data/

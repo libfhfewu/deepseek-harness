@@ -177,3 +177,4 @@ flowchart LR
 | 2026-12-14 | 完成 Phase 2 M1 Agentic RAG 知识库插件：`custom/plugins/kb/`（单文件 `node:sqlite` + 中文 FTS5 + 可选 Embedding/Rerank + 父子切片 + 目录树导航 + 6 个工具 + `kb-rag` Skill），单测与 Web 真机加载均通过 |
 | 2026-12-14 | 完成知识库可视化管理台（`/kb` 与 `/kb-api/*`）：支持建库删库、拖拽上传文件解析、目录批量导入、目录树章节阅读与在线检索调试，并通过端到端 HTTP 验证 |
 | 2026-12-14 | 完成 Phase 2 全功能闭环：原生侧边栏集成、浅/暗主题自适应、`.docx` 表格转 Markdown、中文问句停用词过滤、界面内配置 Embedding/Rerank 与一键全库向量化、以及聊天输入框「知识库」按钮与 `agent/pre-step` 自动优先检索注入 |
+| 2026-12-14 | 完成腾讯云 CentOS 7.6（3 核 4G）Docker 部署套件（`custom/deploy/`）：基于 `node:26-bookworm-slim` + 官方 `@deepseek-ai/dsh` 绕开 glibc 2.17 与 4G 构建内存限制，含 `Dockerfile`、`docker-compose.yml`、`entrypoint.sh`、`nginx.conf.example` 与上线指南 |
