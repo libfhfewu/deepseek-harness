@@ -6,6 +6,26 @@ import test from 'node:test'
 import { KnowledgeBaseEngine } from '../src/engine.ts'
 import ExcelJS from 'exceljs'
 
+test('技能检索偏好按命令保存，指定模型不改全局选择，失效引用不回退', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'wuli-routes-'))
+  const dbPath = join(root, 'test.sqlite')
+  let engine = new KnowledgeBaseEngine({ dbPath })
+  t.after(() => { engine.close(); rmSync(root, { recursive: true, force: true }) })
+  const profile = { action: 'add', baseUrl: 'https://fixture.example', key: '', clear: false }
+  engine.modelProfiles('embedding', { ...profile, model: 'first' })
+  const view = engine.modelProfiles('embedding', { ...profile, model: 'second' })
+  const prefs = { embedding: view.models[1].id, chat: 'default' }
+  engine.store.skillModels('kb-rag', prefs)
+  engine.close()
+  engine = new KnowledgeBaseEngine({ dbPath })
+  assert.deepEqual(engine.store.skillModels('kb-rag'), prefs)
+  assert.deepEqual(engine.store.skillModels('memory-workflow'), {})
+  await engine.search({ query: 'test', collections: ['absent'] }, prefs)
+  assert.equal(engine.embedder.model, 'first')
+  engine.modelProfiles('embedding', { action: 'remove', id: prefs.embedding })
+  await assert.rejects(engine.search({ query: 'test' }, prefs), /已移除/)
+})
+
 test('切换模型保留旧配置、隔离同维度向量，重启恢复选择', async t => {
   const root = mkdtempSync(join(tmpdir(), 'wuli-switch-'))
   const dbPath = join(root, 'test.sqlite')

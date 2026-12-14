@@ -11,6 +11,9 @@ window.__ModuleLoader__.load({
       <path d="M9 15l6.1 17a2 2 0 0 0 3.8 0L24 19l5.1 13a2 2 0 0 0 3.8 0L39 15" fill="none" stroke="white" stroke-width="4.4" stroke-linejoin="round" stroke-linecap="round"/>
       <circle cx="24" cy="11" r="3" fill="#adf5c1"/></svg>`)
     const zh = {
+      chat: '对话模型', inherit: '跟随系统默认', sessionModel: '沿用当前会话', moreModels: '更多模型', saveModels: '保存配置',
+      gone: '模型不可用，请重新选择', switchNote: '带入对话时会切换当前会话模型，后续消息也会使用它。',
+      routeError: '无法应用模型配置，请在技能中心检查选择。',
       addModel: '添加模型', activeModel: '当前使用', switchModel: '切换使用', editModel: '编辑模型', removeModel: '删除模型',
       removeConfirm: '删除此模型配置及其密钥？', cancelModel: '取消', modelId: '模型 ID',
       createSkill: '新建技能', editSkill: '编辑技能', mine: '我创建的', skillTitle: '技能名称', command: '调用命令',
@@ -48,6 +51,9 @@ window.__ModuleLoader__.load({
     }
     /** @type {typeof zh} */
     const en = {
+      chat: 'Chat model', inherit: 'System default', sessionModel: 'Keep current chat model', moreModels: 'More models', saveModels: 'Save settings',
+      gone: 'Model unavailable. Choose another.', switchNote: 'Adding this skill changes the model for this chat, including later messages.',
+      routeError: 'Check model choices in the skill center.',
       addModel: 'Add model', activeModel: 'Selected', switchModel: 'Use model', editModel: 'Edit model', removeModel: 'Delete model',
       removeConfirm: 'Delete this model and its key?', cancelModel: 'Cancel', modelId: 'Model ID',
       createSkill: 'New skill', editSkill: 'Edit skill', mine: 'Created by me', skillTitle: 'Skill name', command: 'Command',
@@ -98,7 +104,9 @@ window.__ModuleLoader__.load({
     function Frame({ hero, children }) {
       return h('div', { style: { display: 'contents' } }, hero && h('div', { className: 'wl-paper', 'aria-hidden': true }), children)
     }
-    function Scenes({ useInput, inputActions, focus }) {
+    function Scenes({ useInput, inputActions, focus, applySkill }) {
+      const [pending, wait] = useState(false)
+      const [failed, fail] = useState(false)
       const draft = useInput(state => state.draft)
       const draftRev = useInput(state => state.draftRev)
       const phase = useInput(state => state.phase)
@@ -110,13 +118,18 @@ window.__ModuleLoader__.load({
       return h('span', { hidden: true, ref: anchor }, createPortal(
         h('div', { className: 'wl-scenes' }, scenes.map(([name, Icon, color], i) =>
           h('button', {
-            key: name, type: 'button', style: { '--scene': color }, disabled: phase !== 'plain',
+            key: name, type: 'button', style: { '--scene': color }, disabled: pending || phase !== 'plain',
             'aria-pressed': current === name,
-            onClick() {
-              inputActions.insertText(`/${name} `, { start: 0, end: current ? current.length + 2 : 0, draftRev })
-              focus()
+            async onClick() {
+              wait(true)
+              fail(false)
+              try {
+                await applySkill(name)
+                if (!inputActions.insertText(`/${name} `, { start: 0, end: current ? current.length + 2 : 0, draftRev })) return fail(true)
+                focus()
+              } catch { fail(true) } finally { wait(false) }
             },
-          }, h(Icon, { size: 19 }), copy().scenes[i]))), seat))
+          }, h(Icon, { size: 19 }), copy().scenes[i])), failed && h('span', { role: 'alert' }, copy().routeError)), seat))
     }
     const skillMeta = [...scenes, ['custom-dev-guide', icons.IconCodeOutlineMedium, '#ad7624']]
     const pinKey = 'wuli.skills.pins.v1'
@@ -174,11 +187,77 @@ window.__ModuleLoader__.load({
           problem && h('p', { role: 'alert' }, t[problem]),
           h('footer', null, h('button', { className: 'wl-go', disabled: busy || !dirty || Boolean(name && !form.revision) }, busy ? t.busy : t.save))))
     }
-    function SkillCenter({ useSessions, listSkills, insert, back }) {
-      const id = useSessions(state => Object.values(state.byId).find(s => s.retainedBy.mainView > 0)?.id)
-      return h(SkillLibrary, { key: id, id, listSkills, insert, back })
+    const bindingPath = name => '/kb-api/skill-models?name=' + encodeURIComponent(name)
+    const modelKinds = ['embedding', 'rerank', 'image', 'video', 'speech']
+    function SkillModels({ name, catalog, launch }) {
+      const t = copy()
+      const [options, setOptions] = useState(null)
+      const [values, setValues] = useState({})
+      const [busy, lock] = useState(false)
+      const [dirty, mark] = useState(false)
+      const [notice, notify] = useState('')
+      const [attempt, retry] = useState(0)
+      useEffect(() => {
+        const controller = new AbortController()
+        const { signal } = controller
+        notify('')
+        async function load() {
+          const [preferences, chat, ...profiles] = await Promise.all([
+            request(bindingPath(name), null, signal), catalog(),
+            ...modelKinds.map(kind => request(profilePath(kind), null, signal)),
+          ])
+          if (signal.aborted) return
+          const choices = { chat: chat.groups.flatMap(group => group.models.map(model => ({
+            id: JSON.stringify([group.id, model.id]), label: `${model.name} · ${group.name}`,
+          }))) }
+          choices.chat.unshift({ id: 'default', label: `${t.inherit} · ${chat.default.model}` })
+          modelKinds.forEach((kind, i) => {
+            choices[kind] = profiles[i].models.map(row => ({ id: row.id, label: `${row.model} · ${row.baseUrl}` }))
+          })
+          setValues(preferences)
+          setOptions(choices)
+        }
+        load().catch(() => { if (!signal.aborted) notify('routeError') })
+        return () => controller.abort()
+      }, [name, catalog, attempt])
+      if (!options) return h('p', { role: 'status' }, notice ? t[notice] : t.loading,
+        notice && h('button', { onClick: () => retry(attempt + 1) }, t.retry))
+      const missing = kind => values[kind] && !options[kind].some(item => item.id === values[kind])
+      const invalid = Object.keys(options).some(missing)
+      function picker(kind) {
+        const items = options[kind]
+        return h('label', { key: kind }, t[kind], h('select', {
+          'aria-label': t[kind], value: values[kind] || '', disabled: busy,
+          onChange(e) { setValues({ ...values, [kind]: e.target.value }); mark(true); notify('') },
+        }, h('option', { value: '' }, kind === 'chat' ? t.sessionModel : [t.inherit, items[0]?.label].filter(Boolean).join(' · ')),
+        missing(kind) && h('option', { value: values[kind], disabled: true }, t.gone),
+        items.map(item => h('option', { key: item.id, value: item.id }, item.label))))
+      }
+      async function commit(run) {
+        lock(true)
+        notify('')
+        try {
+          if (dirty) {
+            await request(bindingPath(name), values)
+            mark(false)
+            notify('saved')
+          }
+          if (run && !await launch(values.chat)) notify('blocked')
+        } catch { notify('routeError') } finally { lock(false) }
+      }
+      return h('div', { className: 'wl-routes' }, picker('chat'),
+        values.chat && h('p', null, t.switchNote),
+        h('details', null, h('summary', null, t.moreModels), picker('embedding'), picker('rerank'),
+          h('p', null, t.pending), ...modelKinds.slice(2).map(picker)),
+        (invalid || notice) && h('p', { role: 'status' }, invalid ? t.gone : t[notice]),
+        h('footer', null, h('button', { disabled: busy || invalid || !dirty, onClick: () => commit(false) }, t.saveModels),
+          h('button', { className: 'wl-go', disabled: busy || invalid, onClick: () => commit(true) }, busy ? t.busy : t.useSkill)))
     }
-    function SkillLibrary({ id, listSkills, insert, back }) {
+    function SkillCenter({ useSessions, listSkills, insert, back, catalogModels }) {
+      const id = useSessions(state => Object.values(state.byId).find(s => s.retainedBy.mainView > 0)?.id)
+      return h(SkillLibrary, { key: id, id, listSkills, insert, back, catalogModels })
+    }
+    function SkillLibrary({ id, listSkills, insert, back, catalogModels }) {
       const t = copy()
       const [query, search] = useState('')
       const [filter, select] = useState('all')
@@ -292,10 +371,9 @@ window.__ModuleLoader__.load({
           h('textarea', { 'aria-label': t.task, placeholder: t.task, value: task, onChange: e => setTask(e.target.value) }),
           error && h('p', { role: 'alert' }, t[error]),
           h('footer', null, t.examples[selected.i] && h('button', { disabled: Boolean(task), onClick: () => setTask(t.examples[selected.i]) }, t.sample),
-            titles[selected.name] && h('button', { onClick() { choose(null); openEditor(selected.name) } }, t.editSkill),
-            h('button', { className: 'wl-go', onClick() {
-              if (!insert(id, `/${selected.name} ${task.trim()}`)) report('blocked')
-            } }, t.useSkill)))))
+            titles[selected.name] && h('button', { onClick() { choose(null); openEditor(selected.name) } }, t.editSkill)),
+          h(SkillModels, { name: selected.name, catalog: catalogModels,
+            launch: chat => insert(id, `/${selected.name} ${task.trim()}`, chat, items) }))))
     }
     const activeKey = 'wuli.demo.v1.active'
     const userKey = id => `wuli.demo.v1.user:${id}`
@@ -433,9 +511,10 @@ window.__ModuleLoader__.load({
       return response.json()
     }
 
+    const profilePath = kind => kind === 'embedding' || kind === 'rerank' ? `/kb-api/profiles?kind=${kind}` : `/wuli-models/${kind}`
     function ModelRow({ kind, icon, kb }) {
       const t = copy()
-      const path = kb ? `/kb-api/profiles?kind=${kind}` : `/wuli-models/${kind}`
+      const path = profilePath(kind)
       const [models, setModels] = useState(null)
       const [draft, setDraft] = useState(null)
       const [busy, setBusy] = useState(true)
@@ -564,22 +643,36 @@ window.__ModuleLoader__.load({
         register('sidebar.brand.name', Name)
         register('settings.launcher', Account, { priority: -10 })
         register('settings.models.footer', ModelCenter, { id: 'wuli-models' })
-        ctx.inject(['layout', 'remote', 'remote.skills'], host => {
+        ctx.inject(['layout', 'remote', 'remote.skills', 'remote.models'], host => {
           const key = 'wuli-skills'
           const back = () => host.layout.selectPanel(null)
+          async function catalogModels() {
+            const result = await host.remote.models.catalog()
+            if (!result.ok) throw new Error(result.error.code)
+            return result.value
+          }
+          async function applyChat(id, chat) {
+            if (!chat) return
+            if (ctx.sessions.subagentAddress(id)) throw new Error('Unavailable session')
+            await request('/wuli-skill-chat', { sessionId: id, chat })
+          }
           const actions = {
-            back,
+            back, catalogModels,
             async listSkills(sessionId, signal) {
               const result = await host.remote.skills.list({ sessionId }, signal)
               if (!result.ok) throw new Error(result.error.code)
               return result.value.skills
             },
-            insert(id, prompt) {
+            async insert(id, prompt, chat, items) {
               const scope = ctx.sessions.scope(id)
               const input = scope?.get('conversation')?.input.for(scope)
               if (!input?.canInsertReferences()) return false
               const { draftRev, draft } = input.snapshot
-              if (!input.actions.insertText(prompt + (draft && !prompt.endsWith(' ') ? '\n' : ''), { start: 0, end: 0, draftRev })) return false
+              await applyChat(id, chat)
+              if (ctx.sessions.scope(id) !== scope || !input.canInsertReferences()) return false
+              const previous = items.find(item => draft.startsWith(`/${item.name} `))
+              const end = previous ? previous.name.length + 2 : 0
+              if (!input.actions.insertText(prompt + (draft.length > end && !prompt.endsWith(' ') ? '\n' : ''), { start: 0, end, draftRev })) return false
               back()
               input.focus()
               return true
@@ -587,17 +680,20 @@ window.__ModuleLoader__.load({
           }
           host.slots.inject('main', () => host.slots.register({ name: 'main', key, inject: () => actions }, SkillCenter))
           host.slots.inject('sidebar.panellist', () => host.slots.register({ name: 'sidebar.panellist', id: key, order: 4, label: copy().hub }, icons.IconSkillOutlineMedium))
+          host.slots.inject('conversation.hero.options', () => host.slots.register({
+            name: 'conversation.hero.options', id: 'wuli-scenes',
+            inject: sessionId => ({
+              async applySkill(name) { await applyChat(sessionId, (await request(bindingPath(name))).chat) },
+              focus() {
+                const scope = ctx.sessions.scope(sessionId)
+                scope?.get('conversation')?.input.for(scope).focus()
+              },
+            }),
+          }, Scenes))
         })
         register('conversation.hero.brand.mark', Hero)
         register('conversation.hero.frame', Frame, { id: 'wuli-paper' })
         register('conversation.input.placeholder', Placeholder, { select: () => ({}) })
-        register('conversation.hero.options', Scenes, {
-          id: 'wuli-scenes',
-          inject: sessionId => ({ focus() {
-            const scope = ctx.sessions.scope(sessionId)
-            scope?.get('conversation')?.input.for(scope).focus()
-          } }),
-        })
       },
     }
   },
@@ -631,6 +727,13 @@ window.__ModuleLoader__.load({
     .wl-library .wl-dialog code { display: block; margin: 12px 0; }
     .wl-library textarea { box-sizing: border-box; margin: 16px 0 8px; padding: 12px; min-height: 120px; resize: vertical; width: 100%; border: 1px solid #8885; border-radius: 8px; background: transparent; color: inherit; }
     .wl-library .wl-go { margin-left: auto; padding: 8px 16px; background: #087969; color: white; }
+    .wl-routes { border-top: 1px solid #8883; padding-top: 8px; margin-top: 10px; }
+    .wl-routes summary { cursor: pointer; color: var(--wl); font-size: 13px; padding: 6px 0; }
+    .wl-routes label { display: grid; grid-template-columns: 84px minmax(0,1fr); margin: 6px 0; padding: 0; border: 0; font-size: 13px; }
+    .wl-routes select { width: 100%; min-width: 0; text-overflow: ellipsis; padding: 8px; border: 1px solid #8885; border-radius: 6px; color: var(--dsw-alias-label-primary); background: transparent; }
+    body[data-ds-dark-theme] .wl-routes select { color-scheme: dark; }
+    .wl-routes footer { margin-top: 12px; }
+    @media (max-width: 600px) { .wl-routes select { font-size: 16px; min-height: 44px; } }
     .wl-library .wl-editor { width: min(560px,calc(100% - 24px)); }
     .wl-editor form, .wl-editor form label { display: grid; gap: 14px; grid-template-columns: minmax(0,1fr); }
     .wl-editor form label { gap: 6px; padding: 0; margin: 0; border: none; font-size: 13px; }

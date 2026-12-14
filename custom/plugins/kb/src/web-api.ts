@@ -78,6 +78,21 @@ export async function handleKbApiRequest(
       return
     }
 
+    if (pathname === '/kb-api/skill-models') {
+      const name = url.searchParams.get('name')
+      if (!name || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)) return sendJson(res, 400, {})
+      if (method === 'GET') return sendJson(res, 200, engine.store.skillModels(name))
+      if (method !== 'POST' || req.headers['content-type'] !== 'application/json') return sendJson(res, 400, {})
+      const input = await readJsonBody<Record<string, string>>(req)
+      const keys = ['chat', 'embedding', 'rerank', 'image', 'video', 'speech']
+      if (!input || typeof input !== 'object' || Array.isArray(input) || Object.entries(input).some(([key, value]) =>
+        !keys.includes(key) || typeof value !== 'string' || value.length > 1024)) return sendJson(res, 400, {})
+      for (const kind of ['embedding', 'rerank'] as const) {
+        if (input[kind] && !engine.modelProfiles(kind).models.some(row => row.id === input[kind])) return sendJson(res, 409, {})
+      }
+      return sendJson(res, 200, engine.store.skillModels(name, input))
+    }
+
     if (pathname === '/kb-api/profiles') {
       const kind = url.searchParams.get('kind')
       if (kind !== 'embedding' && kind !== 'rerank') return sendJson(res, 400, {})

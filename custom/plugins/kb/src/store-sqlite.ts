@@ -258,6 +258,18 @@ export class SqliteKnowledgeStore {
       .run(JSON.stringify(settings), Date.now())
   }
 
+  /** Skill preferences contain only catalog identifiers, never provider credentials. */
+  skillModels(name: string, update?: Record<string, string>): Record<string, string> {
+    const key = `skill_models:${name}`
+    if (update) {
+      this.db.prepare('INSERT OR REPLACE INTO kb_settings (key, value, updated_at) VALUES (?, ?, ?)')
+        .run(key, JSON.stringify(update), Date.now())
+      return update
+    }
+    const row = this.db.prepare('SELECT value FROM kb_settings WHERE key = ?').get(key)
+    return row ? JSON.parse(String(row.value)) : {}
+  }
+
   /** 读取指定会话（或默认）的知识库绑定状态。 */
   getChatBinding(sessionId?: string): ChatKbBinding {
     const readKey = (key: string): ChatKbBinding | undefined => {

@@ -110,9 +110,22 @@ export class KnowledgeBaseEngine {
   }
 
   private createReranker(profile = this.profiles('rerank')[0]): HttpReranker {
+    let apiKey = profile?.key
+    if (!apiKey && profile?.baseUrl) {
+      const embProfile = this.profiles('embedding')[0]
+      if (embProfile?.key && embProfile?.baseUrl) {
+        try {
+          if (new URL(embProfile.baseUrl).host.toLowerCase() === new URL(profile.baseUrl).host.toLowerCase()) {
+            apiKey = embProfile.key
+          }
+        } catch {
+          // URL 无效时不自动复用
+        }
+      }
+    }
     return new HttpReranker({
       baseUrl: profile?.baseUrl,
-      apiKey: profile?.key,
+      apiKey,
       model: profile?.model,
       timeoutMs: this.apiTimeoutMs,
     })
@@ -476,8 +489,15 @@ export class KnowledgeBaseEngine {
   }
 
   /** 执行混合检索。 */
-  async search(options: KbSearchOptions): Promise<KbSearchResult> {
-    return executeHybridSearch(this.store, this.embedder, this.reranker, options)
+  async search(options: KbSearchOptions, models: Record<string, string> = {}): Promise<KbSearchResult> {
+    const selected = (kind: 'embedding' | 'rerank') => {
+      const profile = this.profiles(kind).find(row => row.id === models[kind])
+      if (!profile) throw new Error('技能绑定的检索模型已移除，请在技能中心重新选择')
+      return profile
+    }
+    const embedder = models.embedding ? this.createEmbedder(selected('embedding')) : this.embedder
+    const reranker = models.rerank ? this.createReranker(selected('rerank')) : this.reranker
+    return executeHybridSearch(this.store, embedder, reranker, options)
   }
 
   /** 按文档 ID 与父块序号读取完整章节上下文。 */

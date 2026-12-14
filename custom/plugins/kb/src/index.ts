@@ -21,6 +21,7 @@ export class KnowledgeBaseService extends Service<KnowledgeBaseConfig> {
   static readonly inject = ['tools']
   readonly engine: KnowledgeBaseEngine
   private studioOrigin?: string
+  private readonly turnModels = new WeakMap<object, Record<string, string>>()
 
   private citation(hit: { rank: number; docId: string; parentSeq: number }): string {
     if (!this.studioOrigin) return `[${hit.rank}] docId=${hit.docId}, seq=${hit.parentSeq}`
@@ -28,7 +29,7 @@ export class KnowledgeBaseService extends Service<KnowledgeBaseConfig> {
   }
 
   constructor(ctx: Context, config: KnowledgeBaseConfig) {
-    super(ctx, 'knowledgeBase', true)
+    super(ctx, 'knowledgeBase')
     if (!config?.dbPath?.trim()) {
       throw new Error('[kb] 配置缺少必填项 dbPath')
     }
@@ -62,15 +63,19 @@ export class KnowledgeBaseService extends Service<KnowledgeBaseConfig> {
     ctx.inject(['agents'], (agentCtx) => {
       agentCtx.on(
         'agent/pre-step',
-        async ({ agent, step, signal }, next): Promise<PreStepDecision> => {
+        async ({ agent, messages, step, signal }, next): Promise<PreStepDecision> => {
           const decision = await next()
           if (decision.kind === 'reject' || signal.aborted || step !== 1) return decision
+
+          const query = extractHumanQuery(messages)
+          const skill = /^\/([a-z0-9]+(?:-[a-z0-9]+)*)(?:\s|$)/.exec(query)?.[1]
+          const models = skill ? this.engine.store.skillModels(skill) : {}
+          this.turnModels.set(agent, models)
 
           const sessionId = typeof agent.session?.id === 'string' ? agent.session.id : undefined
           const binding = this.engine.store.getChatBinding(sessionId)
           if (binding.mode === 'off') return decision
 
-          const query = extractHumanQuery(decision.messages)
           if (!query) return decision
 
           const targetCollection = binding.mode === 'collection' ? binding.collection : undefined
@@ -85,7 +90,7 @@ export class KnowledgeBaseService extends Service<KnowledgeBaseConfig> {
               topK: 5,
               expandParent: true,
               signal,
-            })
+            }, models)
 
             const text =
               result.hits.length > 0
@@ -203,7 +208,7 @@ export class KnowledgeBaseService extends Service<KnowledgeBaseConfig> {
             return [{ type: 'text', text: lines.join('\n') }]
           },
         },
-        async execute() {
+        execute: async () => {
           const caps = this.engine.getCapabilities()
           const collections = this.engine.listCollections().map((c) => ({
             name: c.name,
@@ -463,7 +468,7 @@ export class KnowledgeBaseService extends Service<KnowledgeBaseConfig> {
             topK: args.topK,
             expandParent: args.expandParent,
             signal: exec.signal,
-          })
+          }, exec.agent && this.turnModels.get(exec.agent))
           return {
             mode: res.mode,
             query: res.query,

@@ -44,6 +44,42 @@ async function probe(record) {
  */
 export function apply(ctx, config = {}) {
   if (config.skillRoot) registerStudioSkills(ctx, config.skillRoot)
+  ctx.inject(['webServer', 'agents', 'llm', 'modelController'], host => {
+    host.effect(() => host.webServer.register({
+      kind: 'exact', path: '/wuli-skill-chat', auth: 'required',
+      async handler(req, res) {
+        function send(code) {
+          res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+          res.end('{}')
+        }
+        if (req.method !== 'POST' || req.headers['content-type'] !== 'application/json') return send(400)
+        try {
+          const chunks = []
+          let size = 0
+          for await (const chunk of req) {
+            size += chunk.length
+            if (size > 8192) return send(413)
+            chunks.push(chunk)
+          }
+          const { sessionId, chat } = JSON.parse(Buffer.concat(chunks).toString())
+          if (typeof sessionId !== 'string' || typeof chat !== 'string') return send(400)
+          const agent = host.agents.get(sessionId)
+          if (!agent || agent.status !== 'idle') return send(409)
+          const catalog = await host.modelController.catalog()
+          const route = chat === 'default' ? catalog.default : null
+          const [provider, model] = route ? [route.provider, route.model] : JSON.parse(chat)
+          if (!catalog.groups.some(group => group.id === provider && group.models.some(item => item.id === model))) return send(409)
+          const selection = route || { provider, model }
+          await host.llm.resolveCallConfig(selection)
+          if (host.agents.get(sessionId) !== agent || agent.status !== 'idle' || res.destroyed) return send(409)
+          agent.model.select(selection)
+          send(200)
+        } catch (error) {
+          send(error instanceof SyntaxError ? 400 : 500)
+        }
+      },
+    }))
+  })
   ctx.inject(['webServer', 'credentials'], host => {
     for (const kind of kinds) {
       const id = `wuli/${kind}`
