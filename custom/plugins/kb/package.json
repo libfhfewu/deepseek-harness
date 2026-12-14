@@ -1,0 +1,27 @@
+{
+  "name": "dsh-custom-kb",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Agentic RAG Knowledge Base plugin (Host SQLite FTS5 + Hybrid RAG + Native Sidebar UI).",
+  "main": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "client": {
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar"
+      ],
+      "platform": "web"
+    }
+  },
+  "dependencies": {
+    "mammoth": "^1.9.0",
+    "unpdf": "^1.0.0"
+  }
+}

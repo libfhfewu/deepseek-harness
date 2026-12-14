@@ -55,3 +55,15 @@
           - 'chrome'
         cwd: '__REPO_ROOT__'
         toolLoading: on-demand
+
+    # 6. 自研 Agentic RAG 知识库插件（单文件 SQLite FTS5 + 可选 Embedding 混合检索 + 可选 Rerank）
+    - id: custom-kb
+      name: '__REPO_ROOT__/custom/plugins/kb/src/index.ts'
+      config:
+        dbPath: '__REPO_ROOT__/custom/.dsh-dev/kb/kb.sqlite'
+        embeddingBaseUrl: !!js process.env.KB_EMBEDDING_BASE_URL || ''
+        embeddingApiKey: !!js process.env.KB_EMBEDDING_API_KEY || ''
+        embeddingModel: !!js process.env.KB_EMBEDDING_MODEL || ''
+        rerankBaseUrl: !!js process.env.KB_RERANK_BASE_URL || ''
+        rerankApiKey: !!js process.env.KB_RERANK_API_KEY || ''
+        rerankModel: !!js process.env.KB_RERANK_MODEL || ''

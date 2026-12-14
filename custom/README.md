@@ -14,8 +14,11 @@ custom/
 │   └── custom-dev-guide/
 │       └── SKILL.md
 ├── plugins/                    # 自研 Cordis 插件目录
-│   └── hello-starter/          # 最小样板插件（Service + Config + defineTool + effect）
-│       └── src/index.ts
+│   ├── hello-starter/          # 最小样板插件（Service + Config + defineTool + effect）
+│   │   └── src/index.ts
+│   └── kb/                     # Agentic RAG 知识库插件（node:sqlite + FTS5 + 向量混合检索 + 6 个工具）
+│       ├── src/
+│       └── tests/kb.test.ts
 └── scripts/
     └── dev.ps1                 # Windows 隔离开发一键启动脚本
 ```

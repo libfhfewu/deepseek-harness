@@ -80,23 +80,28 @@ flowchart LR
 
 ---
 
-### Phase 2：知识库（RAG）插件开发（预计 2–3 周）
+### Phase 2：知识库（RAG）插件开发（M1 核心引擎已完成 ✅，M2 前端面板待开发）
 
-**目标**：实现可控、可溯源的本地/云端知识库检索能力。
+**目标**：实现可控、可溯源的本地/云端 Agentic RAG 知识库检索能力。
 
-- [ ] **接口层（`kb`）**：定义知识库管理、文档入库状态、混合检索（向量 + 关键词）与片段溯源数据结构
-- [ ] **解析与索引层（`kb-local`）**：
-  - [ ] 文档解析：支持 Markdown、TXT、PDF、Word、PPT、Excel（复用 `packages/document`）
-  - [ ] 文本切片策略（按标题/段落/Token 滑窗）与元数据保留
-  - [ ] Embedding 适配（支持配置 OpenAI 兼容接口或本地 Embedding 模型）
-  - [ ] 向量与全文存储选型及实现（本地 SQLite 向量扩展 / LanceDB，预留 Qdrant / pgvector 云端 Provider）
-- [ ] **模型工具层（`tool-kb`）**：
-  - [ ] 注册 `kb_list`、`kb_search`、`kb_ingest`、`kb_delete`
-  - [ ] 检索结果返回文档名、页码/段落锚点与原文片段
-- [ ] **前端界面层（`ui-kb`）**：
-  - [ ] 知识库管理面板（新建/删除库、拖拽上传、索引进度与失败重试）
-  - [ ] 对话输入框支持 `@知识库` 选择检索范围
-  - [ ] 对话消息中渲染知识库引用来源卡片
+- [x] **接口与类型层（`custom/plugins/kb/src/types.ts`）**：定义知识库集合、文档目录树（TOC）、父子切片、混合检索结果数据结构
+- [x] **解析与索引层（`custom/plugins/kb/src/`）**：
+  - [x] 可插拔文档解析（`parser.ts`）：支持 Markdown、TXT、代码、JSON、PDF（`unpdf`）、Word（`mammoth`），预留 MinerU/Docling 扩展口
+  - [x] 章节树提取 + 上下文路径注入 + 父子切片（`chunker.ts`）
+  - [x] 单文件 SQLite 存储与中文 bigram FTS5 倒排索引 + 向量 BLOB 存储（`store-sqlite.ts`，基于 Node 26 内置 `node:sqlite`，支持 `sha256` 增量更新）
+  - [x] OpenAI 兼容 Embedding 与 Reranker 客户端（`embedder.ts`）+ RRF 混合检索引擎（`search.ts`）
+- [x] **模型工具与 Skill 层（`custom/plugins/kb/src/index.ts`、`custom/skills/kb-rag/SKILL.md`）**：
+  - [x] 注册 6 个 Agentic RAG 工具：`kb_list`、`kb_ingest`、`kb_tree`、`kb_search`、`kb_read_section`、`kb_delete`
+  - [x] 检索结果自动回溯父块并返回文档路径、章节路径与 `docId`/`seq` 锚点
+  - [x] 自动化全链路测试（`node --test custom/plugins/kb/tests/kb.test.ts`）与 Web 模式真机加载验证通过
+- [x] **可视化管理台（`/kb`，`custom/plugins/kb/src/web-api.ts`、`web-ui.ts`）**：
+  - [x] 知识库集合新建/删除与检索模式展示
+  - [x] 拖拽/点击上传本地多文件自动解析入库 + 本机目录路径批量增量导入
+  - [x] 文档列表、层级目录树（TOC）展开与章节原文精读、单文档删除
+  - [x] 在线混合检索调试台（实时查看得分、召回通道与父块全文）
+- [x] **深度聊天界面集成（已完成 ✅）**：
+  - [x] 主界面左侧导航栏原生「知识库」入口 + 浅/暗主题自适应 + 界面内直接配置 Embedding/Rerank 与一键全库向量化
+  - [x] 聊天输入框工具栏「知识库」选择按钮（`conversation.input.left`）+ 选中后发消息自动优先检索注入上下文（`agent/pre-step`）
 
 ---
 
@@ -169,3 +174,6 @@ flowchart LR
 | 2026-12-13 | 完成 Phase 0 工程基线：建立 `custom/` 独立目录、隔离启动脚本 `dev.ps1`、统一 `cordis.patch.yml`、样板插件 `hello-starter` 与示例 Skill，并通过真机加载验证 |
 | 2026-12-14 | 推进 Phase 1：在 `custom/mcp-servers/` 本地安装并接入 `memory`、`context7`、`playwright` 三个 MCP Server，通过 Web 模式零报错启动验证 |
 | 2026-12-14 | 完成 Phase 1 首批业务 Skills：新增 `memory-workflow`、`video-script-storyboard`、`web-research-brief`（连同 `custom-dev-guide` 共 4 个，已由 `custom-skills` 热监听挂载） |
+| 2026-12-14 | 完成 Phase 2 M1 Agentic RAG 知识库插件：`custom/plugins/kb/`（单文件 `node:sqlite` + 中文 FTS5 + 可选 Embedding/Rerank + 父子切片 + 目录树导航 + 6 个工具 + `kb-rag` Skill），单测与 Web 真机加载均通过 |
+| 2026-12-14 | 完成知识库可视化管理台（`/kb` 与 `/kb-api/*`）：支持建库删库、拖拽上传文件解析、目录批量导入、目录树章节阅读与在线检索调试，并通过端到端 HTTP 验证 |
+| 2026-12-14 | 完成 Phase 2 全功能闭环：原生侧边栏集成、浅/暗主题自适应、`.docx` 表格转 Markdown、中文问句停用词过滤、界面内配置 Embedding/Rerank 与一键全库向量化、以及聊天输入框「知识库」按钮与 `agent/pre-step` 自动优先检索注入 |

@@ -5,3 +5,7 @@
 # 本地 MCP Server 依赖与运行数据
 mcp-servers/node_modules/
 mcp-servers/package-lock.json
+
+# 自研插件独立依赖
+plugins/*/node_modules/
+plugins/*/package-lock.json
