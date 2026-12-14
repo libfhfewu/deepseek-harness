@@ -11,7 +11,8 @@ export interface Profile {
 /** Return the currently selected model and all switchable choices without credentials. */
 export function profileView(rows: Profile[]) {
   const models = rows.map(({ id, model, baseUrl, key }) => ({ id, model, baseUrl, hasKey: Boolean(key) }))
-  return { baseUrl: '', model: '', hasKey: false, ...models[0], models }
+  const active = models[0] ?? { baseUrl: '', model: '', hasKey: false }
+  return { ...active, models }
 }
 
 /** Reject invalid edits before persistence, including references to deleted profiles. */
@@ -34,7 +35,8 @@ export function changeProfiles(rows: Profile[], input: unknown): Profile[] {
   const target = action === 'add' ? rows.length : Math.max(index, 0)
   const previous = rows[target]
   const retained = previous?.baseUrl === baseUrl ? previous.key : ''
+  const replaceLegacy = previous?.id === 'legacy' && (baseUrl !== previous.baseUrl || model.trim() !== previous.model)
   const next = [...rows]
-  next[target] = { id: previous?.id ?? randomUUID(), model: model.trim(), baseUrl, key: clear ? '' : key.trim() || retained }
+  next[target] = { id: replaceLegacy ? randomUUID() : previous?.id ?? randomUUID(), model: model.trim(), baseUrl, key: clear ? '' : key.trim() || retained }
   return next
 }

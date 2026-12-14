@@ -170,7 +170,8 @@ export class KnowledgeBaseEngine {
       next[key] = clear ? '' : input[key]?.trim() || retained
       const rows = this.profiles(kind)
       if (rows.length || next[address] || next[model] || next[key]) {
-        const id = rows[0]?.id ?? randomUUID()
+        const sameModel = next[address] === previous[address] && next[model] === previous[model]
+        const id = rows[0]?.id === 'legacy' && !sameModel ? randomUUID() : rows[0]?.id ?? randomUUID()
         next[`${kind}Profiles`] = [{ id, baseUrl: next[address], model: next[model], key: next[key] }, ...rows.slice(1)]
       }
     }
@@ -386,10 +387,12 @@ export class KnowledgeBaseEngine {
 
         // 若启用了 Embedding，批量计算子块向量
         if (embedder.enabled) {
+          if (this.embedder.indexModel !== embedder.indexModel) throw new Error('向量模型已切换，请重新导入')
           const vectors = await embedder.embed(
             chunked.children.map((c) => c.contextText),
             options?.signal,
           )
+          if (this.embedder.indexModel !== embedder.indexModel) throw new Error('向量模型已切换，请重新导入')
           chunked.children.forEach((child, idx) => {
             child.embedding = vectors[idx]
             child.embeddingModel = embedder.indexModel

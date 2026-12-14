@@ -5,6 +5,7 @@
  */
 
 export interface EmbeddingClientConfig {
+  indexModel?: string
   baseUrl?: string
   apiKey?: string
   model?: string
@@ -26,6 +27,7 @@ export interface RerankItem {
 
 /** OpenAI `/v1/embeddings` 协议客户端（兼容硅基流动、智谱、通义百炼、OpenAI、Ollama）。 */
 export class OpenAICompatibleEmbedder {
+  readonly indexModel: string
   readonly enabled: boolean
   readonly model: string
   private readonly endpoint: string
@@ -51,6 +53,7 @@ export class OpenAICompatibleEmbedder {
 
     this.apiKey = (config.apiKey ?? '').trim()
     this.model = model
+    this.indexModel = config.indexModel ?? model
 
     // 阿里云百炼 text-embedding-v3/v4 单次批量上限为 10 条，自动限流避免 400 报错
     const requestedBatch = Math.max(1, config.batchSize ?? 32)

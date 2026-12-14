@@ -6,6 +6,32 @@ import test from 'node:test'
 import { KnowledgeBaseEngine } from '../src/engine.ts'
 import ExcelJS from 'exceljs'
 
+test('切换模型保留旧配置、隔离同维度向量，重启恢复选择', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'wuli-switch-'))
+  const dbPath = join(root, 'test.sqlite')
+  let engine = new KnowledgeBaseEngine({ dbPath, embeddingBaseUrl: 'https://one.example', embeddingModel: 'same', embeddingApiKey: 'fixture-old' })
+  t.after(() => { engine.close(); rmSync(root, { recursive: true, force: true }) })
+  const file = join(root, 'item.txt')
+  writeFileSync(file, '会议记录')
+  engine.embedder.embed = async () => [new Float32Array([1, 0])]
+  await engine.ingest('notes', file)
+  const view = engine.modelProfiles('embedding', { action: 'add', baseUrl: 'https://two.example', model: 'same', key: 'fixture-new', clear: false })
+  const [first, second] = view.models
+  assert.equal(view.baseUrl, 'https://one.example')
+  assert.equal(JSON.stringify(view).includes('fixture-'), false)
+  assert.equal(engine.store.listVectorCandidates(undefined, 2, engine.embedder.indexModel).length, 1)
+  assert.throws(() => engine.modelProfiles('embedding', { action: 'remove', id: first.id }))
+  engine.modelProfiles('embedding', { action: 'select', id: second.id })
+  assert.equal(engine.store.listVectorCandidates(undefined, 2, engine.embedder.indexModel).length, 0)
+  assert.equal(engine.store.getModelSettings()?.embeddingApiKey, 'fixture-new')
+  engine.close()
+  engine = new KnowledgeBaseEngine({ dbPath })
+  assert.equal(engine.modelProfiles('embedding').baseUrl, 'https://two.example')
+  engine.modelProfiles('embedding', { action: 'select', id: first.id })
+  assert.equal(engine.store.getModelSettings()?.embeddingApiKey, 'fixture-old')
+  assert.equal(engine.modelProfiles('embedding', { action: 'remove', id: second.id }).models.length, 1)
+})
+
 test('更换服务地址或清除密钥后，重启不恢复启动密钥', t => {
   const root = mkdtempSync(join(tmpdir(), 'wuli-models-'))
   const config = {

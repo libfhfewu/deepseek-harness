@@ -96,7 +96,7 @@ function inferTitle(filePath: string, content: string, ext: string): string {
 async function parseWorkbook(filePath: string, buffer: Buffer): Promise<ParsedDocument> {
   const { default: ExcelJS } = await import('exceljs')
   const book = new ExcelJS.Workbook()
-  await book.xlsx.load(Buffer.from(buffer))
+  await book.xlsx.load(Uint8Array.from(buffer).buffer)
   const sheets: string[] = []
   for (const sheet of book.worksheets) {
     if (sheet.state !== 'visible') continue
