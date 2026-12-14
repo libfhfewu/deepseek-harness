@@ -8,6 +8,8 @@
 - insert:
     - id: wuli-studio
       name: '__REPO_ROOT__/custom/plugins/wuli/index.js'
+      config:
+        skillRoot: '__REPO_ROOT__/custom/.user-skills'
 
     # 1. 挂载自研 Skills 目录（支持热监听，新增/修改 SKILL.md 无需重启）
     - id: custom-skills
@@ -17,6 +19,7 @@
         includeDefaultRoots: false
         customSkillDirs:
           - '__REPO_ROOT__/custom/skills'
+          - '__REPO_ROOT__/custom/.user-skills'
 
     # 2. 挂载最小样板插件（Phase 0 验证用，验证通过后可按需保留或禁用）
     - id: custom-hello-starter

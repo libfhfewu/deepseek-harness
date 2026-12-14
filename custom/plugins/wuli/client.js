@@ -11,6 +11,18 @@ window.__ModuleLoader__.load({
       <path d="M9 15l6.1 17a2 2 0 0 0 3.8 0L24 19l5.1 13a2 2 0 0 0 3.8 0L39 15" fill="none" stroke="white" stroke-width="4.4" stroke-linejoin="round" stroke-linecap="round"/>
       <circle cx="24" cy="11" r="3" fill="#adf5c1"/></svg>`)
     const zh = {
+      createSkill: '新建技能', editSkill: '编辑技能', mine: '我创建的', skillTitle: '技能名称', command: '调用命令',
+      brief: '用途描述', instructions: '执行指令', titleHint: '例如：会议纪要', briefHint: '将会议记录整理为决策和待办事项',
+      contentHint: '先提取明确的决策，再按负责人和截止时间列出待办。缺失信息标为待确认。',
+      conflict: '命令已存在或文件已更改，请换一个命令或重新打开。', invalidSkill: '请检查必填项，命令仅支持小写字母、数字和单个连接符。',
+      waiting: '文件已保存，当前会话尚未加载，请稍后刷新。', emptyMine: '还没有创建技能', discard: '放弃未保存的更改？',
+      hub: '技能中心', all: '全部', pins: '我的常用', pin: '固定到常用', unpin: '取消固定', back: '返回对话',
+      find: '搜索技能、描述或命令', refresh: '刷新技能', noMatch: '没有匹配的技能', noPins: '还没有固定技能',
+      noSession: '请先选择一个会话。', loadError: '技能加载失败，请刷新重试。', pinError: '无法保存常用技能，请检查浏览器存储权限。',
+      blocked: '当前无法编辑草稿，请返回会话检查。', useSkill: '带入对话', task: '任务要求', sample: '填入示例',
+      categories: ['知识管理', '内容创作', '网页调研', '开发工具', '其他技能'], dev: '插件开发助手',
+      summaries: ['检索个人资料，整理答案并标注原文出处。', '从选题生成口播脚本、分镜表和画面提示词。', '对比网页资料，整理带来源的调研简报。', '记录长期偏好，查找和更新已有记忆。', '梳理插件需求、实现步骤和验证方法。'],
+      examples: ['汇总知识库中的项目进展，列出待办事项并标注出处。', '为初学者写一条 60 秒手机摄影教程，按镜头列出台词和画面。', '比较三款开源笔记工具的离线能力，附官方资料链接。', '列出已有的创作偏好，标记可能冲突的记录，先不要修改。', '为文档导出插件设计最小实现方案和测试清单。'],
       retrieval: '知识库模型', creation: '创作模型', pending: '待接入工作流',
       embedding: '向量检索', rerank: '结果重排', image: '图片生成', video: '视频生成', speech: '语音合成',
       address: 'API 地址', model: '默认模型 ID', key: 'API 密钥', keep: '已保存，留空保留', optional: '可选',
@@ -34,6 +46,18 @@ window.__ModuleLoader__.load({
     }
     /** @type {typeof zh} */
     const en = {
+      createSkill: 'New skill', editSkill: 'Edit skill', mine: 'Created by me', skillTitle: 'Skill name', command: 'Command',
+      brief: 'Description', instructions: 'Instructions', titleHint: 'Meeting notes', briefHint: 'Turn meeting notes into decisions and action items',
+      contentHint: 'List decisions, then tasks by owner and deadline. Flag missing details.',
+      conflict: 'Command taken or file changed. Pick another command or reopen.', invalidSkill: 'Check required fields. Use lowercase letters, digits and single hyphens.',
+      waiting: 'File saved. Refresh when the chat has loaded it.', emptyMine: 'No custom skills yet', discard: 'Discard unsaved changes?',
+      hub: 'Skill center', all: 'All', pins: 'Pinned', pin: 'Pin skill', unpin: 'Unpin skill', back: 'Back to chat',
+      find: 'Search skills, descriptions or commands', refresh: 'Refresh skills', noMatch: 'No matching skills', noPins: 'No pinned skills yet',
+      noSession: 'Select a chat first.', loadError: 'Could not load skills. Refresh to retry.', pinError: 'Check browser storage permissions to save pins.',
+      blocked: 'Cannot edit this draft. Check your chat.', useSkill: 'Add to chat', task: 'Task details', sample: 'Use example',
+      categories: ['Knowledge', 'Creation', 'Research', 'Development', 'Other'], dev: 'Plugin development',
+      summaries: ['Find answers with citations in your documents.', 'Plan narration, shots and visual prompts.', 'Compare web sources in a research brief.', 'Review and update long-term preferences.', 'Plan plugin implementation and testing.'],
+      examples: ['Summarize project progress and cite sources.', 'Write a 60-second phone photography tutorial with shot directions.', 'Compare offline support in three open-source note apps with links.', 'List conflicting preferences without changing them.', 'Plan a document export plugin and its tests.'],
       retrieval: 'Knowledge base models', creation: 'Creative models', pending: 'Workflow integration pending',
       embedding: 'Embeddings', rerank: 'Reranking', image: 'Image generation', video: 'Video generation', speech: 'Text to speech',
       address: 'API base URL', model: 'Default model ID', key: 'API key', keep: 'Saved. Leave blank to keep', optional: 'Optional',
@@ -89,6 +113,185 @@ window.__ModuleLoader__.load({
               focus()
             },
           }, h(Icon, { size: 19 }), copy().scenes[i]))), seat))
+    }
+    const skillMeta = [...scenes, ['custom-dev-guide', icons.IconCodeOutlineMedium, '#ad7624']]
+    const pinKey = 'wuli.skills.pins.v1'
+    function SkillEditor({ name, close, saved }) {
+      const t = copy()
+      const ref = useRef(null)
+      const [form, change] = useState({ name: 'my-', title: '', description: '', content: '' })
+      const [dirty, mark] = useState(false)
+      const [busy, lock] = useState(Boolean(name))
+      const [problem, warn] = useState('')
+      const heading = name ? t.editSkill : t.createSkill
+      useEffect(() => {
+        ref.current.showModal()
+        if (!name) return
+        const controller = new AbortController()
+        request('/wuli-skills?name=' + encodeURIComponent(name), null, controller.signal).then(change)
+          .catch(() => { if (!controller.signal.aborted) warn('loadError') })
+          .finally(() => { if (!controller.signal.aborted) lock(false) })
+        return () => controller.abort()
+      }, [name])
+      function cancel() {
+        if (!busy && (!dirty || window.confirm(t.discard))) close()
+      }
+      async function save(e) {
+        e.preventDefault()
+        if (busy || (name && !form.revision)) return
+        if (!/^my-[a-z0-9]+(?:-[a-z0-9]+)*$/.test(form.name) || !form.title.trim() || !form.description.trim() || !form.content.trim()) return warn('invalidSkill')
+        lock(true)
+        try {
+          await request('/wuli-skills', form)
+          saved(form)
+        } catch (error) {
+          const issues = { 409: 'conflict', 400: 'invalidSkill' }
+          warn(issues[error.message] || 'failed')
+          lock(false)
+        }
+      }
+      function field(key, label, placeholder, maxLength) {
+        const command = key === 'name'
+        const input = h(key === 'content' ? 'textarea' : 'input', {
+          required: true, 'aria-label': label, maxLength, placeholder, disabled: busy || (command && Boolean(name)),
+          value: command ? form.name.slice(3) : form[key], onChange(e) {
+            change({ ...form, [key]: (command ? 'my-' : '') + e.target.value })
+            mark(true)
+            warn('')
+          },
+        })
+        return h('label', null, label, command ? h('span', null, '/my-', input) : input)
+      }
+      return h('dialog', { className: 'wl-dialog wl-editor', ref, 'aria-label': heading, onCancel(e) { e.preventDefault(); cancel() } },
+        h('form', { onSubmit: save },
+          h('header', null, h('strong', null, heading), h('button', { type: 'button', disabled: busy, 'aria-label': t.close, title: t.close, onClick: cancel }, h(icons.IconCloseOutlineMedium, { size: 18 }))),
+          field('title', t.skillTitle, t.titleHint, 48), field('name', t.command, 'meeting-notes', 61),
+          field('description', t.brief, t.briefHint, 300), field('content', t.instructions, t.contentHint, 12000),
+          problem && h('p', { role: 'alert' }, t[problem]),
+          h('footer', null, h('button', { className: 'wl-go', disabled: busy || !dirty || Boolean(name && !form.revision) }, busy ? t.busy : t.save))))
+    }
+    function SkillCenter({ useSessions, listSkills, insert, back }) {
+      const id = useSessions(state => Object.values(state.byId).find(s => s.retainedBy.mainView > 0)?.id)
+      return h(SkillLibrary, { key: id, id, listSkills, insert, back })
+    }
+    function SkillLibrary({ id, listSkills, insert, back }) {
+      const t = copy()
+      const [query, search] = useState('')
+      const [filter, select] = useState('all')
+      const [version, refresh] = useState(0)
+      const [catalog, update] = useState(null)
+      const [editor, openEditor] = useState(null)
+      const [titles, setTitles] = useState({})
+      const pending = useRef(null)
+      const [pins, setPins] = useState([])
+      const [error, report] = useState('')
+      const [selected, choose] = useState(null)
+      const [drafts, edit] = useState({})
+      const dialog = useRef(null)
+      useEffect(() => {
+        try {
+          const items = JSON.parse(localStorage.getItem(pinKey) || '[]')
+          setPins(items.filter(item => typeof item === 'string'))
+        } catch { report('pinError') }
+      }, [])
+      useEffect(() => {
+        if (!id) return
+        const controller = new AbortController()
+        const { signal } = controller
+        update(null)
+        async function load() {
+          const names = await request('/wuli-skills', null, signal).catch(() => null)
+          if (signal.aborted) return
+          setTitles(names || {})
+          if (!names) report('loadError')
+          for (let attempt = 0; !signal.aborted; attempt++) {
+            const items = await listSkills(id, signal)
+            if (signal.aborted) return
+            const target = pending.current
+            if (!target || items.some(item => item.name === target.name && item.description === target.description.trim())) {
+              pending.current = null
+              return update(items)
+            }
+            if (attempt === 8) {
+              report('waiting')
+              return update(items)
+            }
+            await new Promise(resolve => setTimeout(resolve, 300))
+          }
+        }
+        load().then(() => {
+          if (!signal.aborted && !pending.current) report(old => old === 'waiting' ? '' : old)
+        }).catch(() => { if (!signal.aborted) update(false) })
+        return () => controller.abort()
+      }, [id, version, listSkills])
+      useEffect(() => { if (selected) dialog.current.showModal() }, [selected])
+      function toggle(name) {
+        const next = pins.includes(name) ? pins.filter(item => item !== name) : [...pins, name]
+        try {
+          localStorage.setItem(pinKey, JSON.stringify(next))
+          setPins(next)
+          report('')
+        } catch { report('pinError') }
+      }
+      const items = (catalog || []).map(skill => {
+        const i = skillMeta.findIndex(([name]) => name === skill.name)
+        const [, Icon, color] = skillMeta[i] || [null, icons.IconSkillOutlineMedium, '#637691']
+        const title = titles[skill.name] || [...t.scenes, t.dev][i] || skill.name
+        return { ...skill, title, Icon, color, i, category: [0, 1, 2, 0, 3][i] ?? 4 }
+      }).sort((a, b) => (a.i < 0 ? 5 : a.i) - (b.i < 0 ? 5 : b.i))
+      const visible = items.filter(item => (filter === 'all' || filter === item.category || (filter === 'mine' && titles[item.name]) || (filter === 'pins' && pins.includes(item.name))) &&
+        [item.title, '/' + item.name, item.description, t.summaries[item.i]].join(' ').toLowerCase().includes(query.trim().toLowerCase()))
+      function tool(Icon, label, onClick, pressed) {
+        return h('button', { type: 'button', title: label, 'aria-label': label, 'aria-pressed': pressed, onClick }, h(Icon, { size: 17 }))
+      }
+      function tab(value, label) {
+        return h('button', { key: value, 'aria-pressed': value === filter, onClick: () => select(value) }, label)
+      }
+      function badge(item) {
+        return h('span', { className: 'wl-glyph', style: { '--ink': item.color } }, h(item.Icon, { size: 21 }))
+      }
+      function card(item) {
+        const pinned = pins.includes(item.name)
+        return h('article', { key: item.name },
+          h('button', { className: 'wl-open', onClick: () => { report(''); choose(item) } },
+            badge(item), h('strong', null, item.title), h('code', null, '/' + item.name),
+            h('p', null, t.summaries[item.i] || item.description)),
+          tool(pinned ? icons.IconPinFillMedium : icons.IconPinOutlineMedium, (pinned ? t.unpin : t.pin) + ' · ' + item.title, () => toggle(item.name), pinned))
+      }
+      const task = selected && Object.hasOwn(drafts, selected.name) ? drafts[selected.name] : ''
+      const setTask = value => edit({ ...drafts, [selected.name]: value })
+      let status = filter === 'pins' && !query ? t.noPins : t.noMatch
+      if (filter === 'mine' && !query) status = t.emptyMine
+      if (!id) status = t.noSession
+      else if (catalog === null) status = t.loading
+      else if (!catalog) status = t.loadError
+      return h('div', { className: 'wl-library' }, h('div', { className: 'wl-inner' },
+        h('header', null, h('h1', null, t.hub),
+          h('button', { className: 'wl-go', disabled: !id, onClick: () => openEditor('') }, h(icons.IconPlusOutlineMedium, { size: 16 }), t.createSkill),
+          tool(icons.IconRefreshOutlineMedium, t.refresh, () => { report(''); refresh(version + 1) }),
+          tool(icons.IconCloseOutlineMedium, t.back, back)),
+        h('label', null, h(icons.IconSearchOutlineMedium, { size: 18 }), h('input', { type: 'search', placeholder: t.find, 'aria-label': t.find, value: query, onChange: e => search(e.target.value) })),
+        h('nav', null, tab('all', t.all), tab('pins', t.pins), tab('mine', t.mine), t.categories.map((label, i) => items.some(item => item.category === i) && tab(i, label))),
+        editor !== null && h(SkillEditor, { name: editor, close: () => openEditor(null), saved(form) {
+          pending.current = form
+          openEditor(null)
+          search('')
+          select('mine')
+          report('')
+          refresh(version + 1)
+        } }),
+        error && !selected && h('p', { role: 'alert' }, t[error]),
+        visible.length ? h('div', { className: 'wl-catalog' }, visible.map(card)) : h('p', { role: 'status' }, status),
+        selected && h('dialog', { className: 'wl-dialog', ref: dialog, 'aria-label': selected.title, onClose: () => { choose(null); report('') } },
+          h('header', null, badge(selected), h('strong', null, selected.title), tool(icons.IconCloseOutlineMedium, t.close, () => dialog.current.close())),
+          h('code', null, '/' + selected.name), h('p', null, selected.description),
+          h('textarea', { 'aria-label': t.task, placeholder: t.task, value: task, onChange: e => setTask(e.target.value) }),
+          error && h('p', { role: 'alert' }, t[error]),
+          h('footer', null, t.examples[selected.i] && h('button', { disabled: Boolean(task), onClick: () => setTask(t.examples[selected.i]) }, t.sample),
+            titles[selected.name] && h('button', { onClick() { choose(null); openEditor(selected.name) } }, t.editSkill),
+            h('button', { className: 'wl-go', onClick() {
+              if (!insert(id, `/${selected.name} ${task.trim()}`)) report('blocked')
+            } }, t.useSkill)))))
     }
     const activeKey = 'wuli.demo.v1.active'
     const userKey = id => `wuli.demo.v1.user:${id}`
@@ -337,6 +540,30 @@ window.__ModuleLoader__.load({
         register('sidebar.brand.name', Name)
         register('settings.launcher', Account, { priority: -10 })
         register('settings.models.footer', ModelCenter, { id: 'wuli-models' })
+        ctx.inject(['layout', 'remote', 'remote.skills'], host => {
+          const key = 'wuli-skills'
+          const back = () => host.layout.selectPanel(null)
+          const actions = {
+            back,
+            async listSkills(sessionId, signal) {
+              const result = await host.remote.skills.list({ sessionId }, signal)
+              if (!result.ok) throw new Error(result.error.code)
+              return result.value.skills
+            },
+            insert(id, prompt) {
+              const scope = ctx.sessions.scope(id)
+              const input = scope?.get('conversation')?.input.for(scope)
+              if (!input?.canInsertReferences()) return false
+              const { draftRev, draft } = input.snapshot
+              if (!input.actions.insertText(prompt + (draft && !prompt.endsWith(' ') ? '\n' : ''), { start: 0, end: 0, draftRev })) return false
+              back()
+              input.focus()
+              return true
+            },
+          }
+          host.slots.inject('main', () => host.slots.register({ name: 'main', key, inject: () => actions }, SkillCenter))
+          host.slots.inject('sidebar.panellist', () => host.slots.register({ name: 'sidebar.panellist', id: key, order: 4, label: copy().hub }, icons.IconSkillOutlineMedium))
+        })
         register('conversation.hero.brand.mark', Hero)
         register('conversation.hero.frame', Frame, { id: 'wuli-paper' })
         register('conversation.input.placeholder', Placeholder, { select: () => ({}) })
@@ -351,6 +578,56 @@ window.__ModuleLoader__.load({
     }
   },
   meta: () => ({ stylesheets: { 'studio.css': { text: () => `
+    .wl-library { flex: 1; min-width: 0; height: 100%; overflow: auto; color: var(--dsw-alias-label-primary); font-size: 14px; line-height: 1.55; }
+    .wl-inner { max-width: 1020px; padding: 42px 5% 60px; margin: auto; }
+    .wl-library header, .wl-library label, .wl-library footer, .wl-library nav, .wl-library button { display: flex; align-items: center; gap: 8px; }
+    .wl-library h1 { margin: 0 auto 0 0; font-size: 25px; font-weight: 650; }
+    .wl-library button { justify-content: center; color: inherit; border: 0; background: transparent; cursor: pointer; border-radius: 7px; min-width: 34px; min-height: 34px; padding: 6px; }
+    .wl-library button:hover { background: #8881; }
+    .wl-library :focus-visible { outline: 2px solid var(--wl); outline-offset: 1px; }
+    .wl-library label { margin: 22px 0 14px; border: 1px solid #8884; border-radius: 8px; padding: 0 14px; color: var(--dsw-alias-label-secondary); }
+    .wl-library label:focus-within { border-color: var(--wl); }
+    .wl-library input { flex: 1; background: transparent; color: inherit; border: 0; outline: 0; height: 44px; min-width: 0; }
+    .wl-library nav { flex-wrap: wrap; gap: 4px; margin-bottom: 22px; }
+    .wl-library nav button { padding: 6px 12px; }
+    .wl-library button[aria-pressed=true] { color: var(--wl); background: color-mix(in srgb,var(--wl) 10%,transparent); }
+    .wl-catalog { display: grid; grid-template-columns: repeat(auto-fill,minmax(min(270px,100%),1fr)); gap: 14px; }
+    .wl-catalog article { position: relative; border: 1px solid #8884; border-radius: 8px; min-width: 0; }
+    .wl-catalog article > button[aria-pressed] { position: absolute; top: 12px; right: 10px; }
+    .wl-catalog .wl-open { width: 100%; height: 100%; display: grid; grid-template-columns: 40px minmax(0,1fr); gap: 2px 12px; padding: 18px; text-align: left; align-content: start; }
+    .wl-glyph { display: grid; place-items: center; grid-row: span 2; width: 40px; height: 40px; flex: none; border-radius: 8px; color: var(--ink); background: color-mix(in srgb,var(--ink) 11%,transparent); }
+    body[data-ds-dark-theme] .wl-glyph { color: color-mix(in srgb,var(--ink) 55%,white); }
+    .wl-library strong { font-size: 16px; overflow-wrap: anywhere; margin-right: auto; }
+    .wl-open strong, .wl-open code { padding-right: 28px; }
+    .wl-library code, .wl-library p { color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
+    .wl-library code { font: 12px/18px monospace; }
+    .wl-library p { grid-column: 1/-1; margin: 12px 0 0; font-size: 13px; line-height: 21px; }
+    .wl-open p { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+    .wl-library .wl-dialog { width: min(480px,calc(100% - 24px)); }
+    .wl-library .wl-dialog code { display: block; margin: 12px 0; }
+    .wl-library textarea { box-sizing: border-box; margin: 16px 0 8px; padding: 12px; min-height: 120px; resize: vertical; width: 100%; border: 1px solid #8885; border-radius: 8px; background: transparent; color: inherit; }
+    .wl-library .wl-go { margin-left: auto; padding: 8px 16px; background: #087969; color: white; }
+    .wl-library .wl-editor { width: min(560px,calc(100% - 24px)); }
+    .wl-editor form, .wl-editor form label { display: grid; gap: 14px; grid-template-columns: minmax(0,1fr); }
+    .wl-editor form label { gap: 6px; padding: 0; margin: 0; border: none; font-size: 13px; }
+    .wl-editor form input, .wl-editor form label span, .wl-editor form textarea { box-sizing: border-box; margin: 0; padding: 10px 12px; border-radius: 7px; border: 1px solid #8885; color: var(--dsw-alias-label-primary); font-size: 14px; }
+    .wl-editor form label span { display: flex; align-items: center; padding-block: 0; font-family: monospace; color: var(--wl); }
+    .wl-editor form span input { border: 0; padding-inline: 0; font-family: inherit; }
+    .wl-editor form input:focus, .wl-editor form label span:focus-within { border-color: var(--wl); }
+    .wl-editor form textarea { min-height: 150px; }
+    .wl-library [role=alert] { color: var(--dsw-alias-label-primary); }
+    .wl-library button:disabled { opacity: .5; cursor: default; }
+    @media (max-width: 600px) {
+      .wl-inner { padding: 44px 16px 32px; }
+      .wl-library h1 { font-size: 20px; }
+      .wl-library header { gap: 2px; flex-wrap: wrap; }
+      .wl-library header .wl-go { padding-inline: 8px; }
+      .wl-editor form input, .wl-editor form textarea { font-size: 16px; }
+      .wl-library input, .wl-library textarea { font-size: 16px; }
+      .wl-library button { min-height: 42px; min-width: 42px; }
+      .wl-library nav button { padding: 6px 8px; }
+      .wl-library .wl-dialog { padding: 18px; }
+    }
     .wl-models { min-width: 0; color: var(--dsw-alias-label-primary); font-size: 14px; line-height: 1.5; padding-bottom: 16px; }
     .wl-models h3, .wl-models summary, .wl-models footer, .wl-models .wl-clear { display: flex; align-items: center; gap: 10px; }
     .wl-models h3 { margin: 24px 0 6px; font-size: 16px; font-weight: 600; flex-wrap: wrap; }

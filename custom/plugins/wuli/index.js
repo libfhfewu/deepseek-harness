@@ -1,3 +1,5 @@
+import { registerStudioSkills } from './studio-skills.js'
+
 /** Local creation defaults. Store the endpoint and its credential in one atomic record. */
 const kinds = ['image', 'video', 'speech']
 
@@ -34,8 +36,10 @@ async function probe(record) {
 
 /** Register authenticated settings routes only on hosts with a credential store.
  * @param {import('@deepseek-ai/cordis').Context} ctx - Plugin context.
+ * @param {{skillRoot?: string}} config - Optional dedicated skill directory.
  */
-export function apply(ctx) {
+export function apply(ctx, config = {}) {
+  if (config.skillRoot) registerStudioSkills(ctx, config.skillRoot)
   ctx.inject(['webServer', 'credentials'], host => {
     for (const kind of kinds) {
       const id = `wuli/${kind}`
