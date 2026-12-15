@@ -1,0 +1,499 @@
+import { Service, type Context } from '@deepseek-ai/cordis'
+import type { CredentialKey, CredentialRecord } from '@deepseek-ai/dsh-credentials'
+import type {} from '@deepseek-ai/dsh-host-webserver'
+import type { AssetsService } from '../../assets/src/index.ts'
+import type { AssetMeta } from '../../assets/src/types.ts'
+import { profileView, recordProfiles } from '../../wuli/profiles.ts'
+import { generateImages, isMiniMaxUrl, type ReferenceImage } from './image-client.ts'
+import { JobStore, StudioQueue, type JobRecord } from './jobs.ts'
+import { normalizePresets, resolvePreset } from './presets.ts'
+import type { ImagePreset, StudioConfig } from './types.ts'
+import { generateVideo } from './video-client.ts'
+import { handleStudioApiRequest, handleStudioPageRequest, StudioRequestError } from './web-api.ts'
+
+/** 图片模型配置在凭据服务中的记录地址，与系统设置里的「图片生成」共用。 */
+const IMAGE_KEY = 'wuli/image' as CredentialKey
+/** 视频模型配置在凭据服务中的记录地址，与系统设置里的「视频生成」共用。 */
+const VIDEO_KEY = 'wuli/video' as CredentialKey
+
+/** 提示词优化使用的默认系统提示词；可通过插件配置替换。 */
+const DEFAULT_OPTIMIZE_SYSTEM = [
+  '你是资深 AI 绘图提示词工程师。',
+  '把用户的想法改写为一条可直接用于文生图模型的中文提示词：主体、动作、场景、构图、光线、镜头、材质与风格，具体可执行，避免空话、品牌名和平台名。',
+  '只输出 JSON：{"prompt":"改写后的正向提示词","negativePrompt":"逗号分隔的常见缺陷"}。',
+  'negativePrompt 用于规避变形、多余肢体、文字水印等；用户明确不需要反向提示词时给空字符串。',
+].join('\n')
+
+/** 对话模型的目录与一次性调用能力，来自可选注入。 */
+interface ChatRuntime {
+  controller: { catalog(): Promise<{ default?: { provider: string; model: string } | null }> }
+  llm: {
+    resolveCallConfig(config: { provider: string; model: string }): Promise<{ provider: string; model: string }>
+    stream(options: Record<string, unknown>): AsyncIterable<{ type: string; text?: string }>
+  }
+}
+
+/** 从模型输出里取出提示词 JSON；模型不守格式时退回整段文本。 */
+function parseOptimized(text: string): { prompt: string; negativePrompt: string } {
+  const cleaned = text.trim().replace(/^```(?:json)?/i, '').replace(/```$/, '').trim()
+  const start = cleaned.indexOf('{')
+  const end = cleaned.lastIndexOf('}')
+  if (start >= 0 && end > start) {
+    try {
+      const parsed = JSON.parse(cleaned.slice(start, end + 1)) as Record<string, unknown>
+      const prompt = typeof parsed.prompt === 'string' ? parsed.prompt.trim() : ''
+      const negativePrompt = typeof parsed.negativePrompt === 'string' ? parsed.negativePrompt.trim() : ''
+      if (prompt) return { prompt, negativePrompt }
+    } catch {
+      // 模型没有按 JSON 输出时，按纯文本处理
+    }
+  }
+  return { prompt: cleaned, negativePrompt: '' }
+}
+
+/** 取提示词开头作为作品标题，避免素材库全是文件名。 */
+function titleFromPrompt(prompt: string): string {
+  const flat = prompt.replace(/\s+/g, ' ').trim()
+  return flat.length > 24 ? `${flat.slice(0, 24)}…` : flat
+}
+
+/**
+ * 创作中心服务：托管图片生成任务队列与 `/studio` 工作台。
+ *
+ * 生成任务不挂在某个对话会话下，因此使用独立队列；历史任务与素材分别落在
+ * 任务库和素材库里，重启后仍可查看。模型配置直接读取系统设置中的图片生成项，
+ * 不在本插件内重复维护密钥。
+ */
+export class StudioService extends Service<StudioConfig> {
+  static readonly inject = ['assets']
+
+  private readonly assets: AssetsService
+  private readonly store: JobStore
+  private readonly queue: StudioQueue
+  private readonly presetsConfig: ImagePreset[]
+  private readonly defaultPresetId: string
+  private readonly concurrency: number
+  private readonly timeoutMs: number
+  private readonly optimizeSystem: string
+  private readRecord?: (id: CredentialKey) => Promise<CredentialRecord | undefined>
+  private chat?: ChatRuntime
+
+  constructor(ctx: Context, config: StudioConfig) {
+    super(ctx, 'studio')
+    if (!config?.dbPath?.trim()) throw new Error('[studio] 配置缺少必填项 dbPath')
+    this.presetsConfig = normalizePresets(config.presets)
+    this.defaultPresetId = config.defaultPreset?.trim() || 'openai-compatible'
+    if (!this.presetsConfig.some((preset) => preset.id === this.defaultPresetId)) {
+      throw new Error(`[studio] defaultPreset 指向不存在的预设：${this.defaultPresetId}`)
+    }
+    this.concurrency = Math.min(Math.max(Math.trunc(config.concurrency ?? 2), 1), 8)
+    this.timeoutMs = Math.max(Math.trunc(config.requestTimeoutMs ?? 180_000), 10_000)
+    this.optimizeSystem = config.optimizeSystemPrompt?.trim() || DEFAULT_OPTIMIZE_SYSTEM
+    this.assets = ctx.assets as AssetsService
+
+    this.store = new JobStore(config.dbPath)
+    const interrupted = this.store.markInterrupted()
+    this.queue = new StudioQueue(this.store, this.concurrency, (job, signal) => this.runJob(job, signal))
+    this.queue.resume()
+
+    ctx.effect(() => {
+      console.log(`[studio] 创作中心已就绪 | ${config.dbPath}${interrupted ? ` | 清理中断任务 ${interrupted} 个` : ''}`)
+      return () => {
+        this.queue.shutdown()
+        this.store.close()
+        console.log('[studio] 创作中心已关闭')
+      }
+    })
+
+    ctx.inject(['credentials'], (host) => {
+      this.readRecord = (id) => host.credentials.readRecord(id)
+      host.effect(() => () => {
+        this.readRecord = undefined
+      })
+    })
+    ctx.inject(['modelController', 'llm'], (host) => {
+      this.chat = {
+        controller: host.modelController as ChatRuntime['controller'],
+        llm: host.llm as unknown as ChatRuntime['llm'],
+      }
+      host.effect(() => () => {
+        this.chat = undefined
+      })
+    })
+    ctx.inject(['webServer'], (host) => this.registerWeb(host))
+  }
+
+  /** 挂载 `/studio` 页面与 `/studio-api` 接口；Web 与 Desktop 共用同一套路由。 */
+  private registerWeb(host: Context): void {
+    host.effect(() =>
+      host.webServer.register({
+        kind: 'exact',
+        path: '/studio',
+        auth: 'required',
+        handler: (req, res) => handleStudioPageRequest(req, res),
+      }),
+    )
+    host.effect(() =>
+      host.webServer.register({
+        kind: 'prefix',
+        path: '/studio-api',
+        auth: 'required',
+        handler: async (req, res) => {
+          await handleStudioApiRequest(this.api(), req, res)
+        },
+      }),
+    )
+  }
+
+  /** 把服务方法收敛为 HTTP 层可见的操作集合。 */
+  private api() {
+    return {
+      overview: () => this.overview(),
+      generate: (input: unknown) => this.generate(input),
+      listJobs: (limit?: number) => this.listJobs(limit),
+      cancelJob: (id: string) => this.cancelJob(id),
+      optimize: (input: { prompt: string; negativePrompt: string }) => this.optimize(input),
+      listAssets: (query: { kind?: string; query?: string; limit?: number; offset?: number }) =>
+        this.assets.list({
+          kind: query.kind === 'image' || query.kind === 'video' || query.kind === 'audio' || query.kind === 'document' ? query.kind : undefined,
+          query: query.query,
+          limit: query.limit,
+          offset: query.offset,
+        }),
+      uploadAsset: (input: { filename: string; contentBase64: string }) => this.uploadAsset(input),
+      removeAsset: (id: string) => this.assets.remove(id),
+      locateAsset: (id: string) => {
+        const location = this.assets.locate(id)
+        return location ? { path: location.path, mime: location.mime, filename: location.filename } : undefined
+      },
+      presets: () => this.presetsConfig,
+    }
+  }
+
+  /** 读取系统设置里已保存的图片模型配置，密钥不出宿主。 */
+  private async imageProfiles(): Promise<Array<{ id: string; model: string; baseUrl: string; hasKey: boolean }>> {
+    if (!this.readRecord) return []
+    const record = await this.readRecord(IMAGE_KEY)
+    return profileView(recordProfiles(record)).models
+  }
+
+  /** 读取系统设置里已保存的视频模型配置，密钥不出宿主。 */
+  private async videoProfiles(): Promise<Array<{ id: string; model: string; baseUrl: string; hasKey: boolean }>> {
+    if (!this.readRecord) return []
+    const record = await this.readRecord(VIDEO_KEY)
+    return profileView(recordProfiles(record)).models
+  }
+
+  /** 界面概览：可用模型、各自能力、队列与素材统计。 */
+  async overview(): Promise<Record<string, unknown>> {
+    const [models, videoModels] = await Promise.all([this.imageProfiles(), this.videoProfiles()])
+    const profiles = models.map((row, index) => {
+      const preset = resolvePreset(this.presetsConfig, this.defaultPresetId, row.baseUrl)
+      return {
+        id: row.id,
+        model: row.model,
+        baseUrl: row.baseUrl,
+        hasKey: row.hasKey,
+        active: index === 0,
+        presetId: preset.id,
+        presetLabel: preset.label,
+        sizes: preset.sizes,
+        maxCount: preset.maxCount,
+        negativePrompt: preset.negativePrompt,
+        supportsReference: preset.supportsReference,
+      }
+    })
+    const videoProfiles = videoModels.map((row, index) => ({
+      id: row.id,
+      model: row.model,
+      baseUrl: row.baseUrl,
+      hasKey: row.hasKey,
+      active: index === 0,
+      providerLabel: isMiniMaxUrl(row.baseUrl) ? 'MiniMax 海螺视频' : '视频模型服务',
+      durations: [6, 10],
+      resolutions: ['768P', '1080P'],
+      supportsFirstFrame: true,
+    }))
+    return {
+      profiles,
+      activeProfileId: profiles[0]?.id ?? '',
+      videoProfiles,
+      activeVideoProfileId: videoProfiles[0]?.id ?? '',
+      jobs: this.store.counts(),
+      assets: this.assets.stats(),
+      concurrency: this.concurrency,
+      running: this.queue.running,
+    }
+  }
+
+  /**
+   * 校验生成参数并排队。
+   * @param input - 界面提交的生成参数（支持 kind: 'image' | 'video'）。
+   * @returns 新建的任务；图片/视频由队列异步产出。
+   */
+  async generate(input: unknown): Promise<JobRecord> {
+    const body = (input ?? {}) as Record<string, unknown>
+    const kind = body.kind === 'video' ? 'video' : 'image'
+    const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : ''
+    if (!prompt) throw new StudioRequestError(400, '请填写提示词')
+    if (prompt.length > 4000) throw new StudioRequestError(400, '提示词超过 4000 字符')
+    const negativePrompt = typeof body.negativePrompt === 'string' ? body.negativePrompt.trim().slice(0, 1000) : ''
+
+    if (kind === 'video') {
+      const models = await this.videoProfiles()
+      if (models.length === 0) {
+        throw new StudioRequestError(409, '尚未配置视频生成模型，请先在「系统设置 → 模型 → 视频生成」中添加')
+      }
+      const requestedId = typeof body.profileId === 'string' ? body.profileId : ''
+      const profile = requestedId ? models.find((row) => row.id === requestedId) : models[0]
+      if (!profile) throw new StudioRequestError(409, '所选视频模型已被删除，请刷新界面后重试')
+      if (!profile.baseUrl || !profile.model) throw new StudioRequestError(409, '所选视频模型缺少接口地址或模型标识')
+
+      const durationInput = Number(body.duration ?? 6)
+      const duration = durationInput === 10 ? 10 : 6
+      const resolution = body.resolution === '1080P' ? '1080P' : '768P'
+      const referenceId = typeof body.referenceId === 'string' ? body.referenceId.trim() : ''
+      if (referenceId) {
+        const reference = this.assets.get(referenceId)
+        if (!reference || reference.kind !== 'image') throw new StudioRequestError(400, '首帧参考图不存在，请重新选择或上传')
+      }
+
+      const job = this.store.insert({
+        kind: 'video',
+        prompt,
+        negativePrompt: '',
+        size: resolution,
+        count: 1,
+        duration,
+        resolution,
+        presetId: isMiniMaxUrl(profile.baseUrl) ? 'minimax-video' : 'video-generic',
+        profileId: profile.id,
+        model: profile.model,
+        baseUrl: profile.baseUrl,
+        referenceId,
+      })
+      this.queue.enqueue(job)
+      return job
+    }
+
+    const models = await this.imageProfiles()
+    if (models.length === 0) {
+      throw new StudioRequestError(409, '尚未配置图片生成模型，请先在「系统设置 → 模型」中添加')
+    }
+    const requestedId = typeof body.profileId === 'string' ? body.profileId : ''
+    const profile = requestedId ? models.find((row) => row.id === requestedId) : models[0]
+    if (!profile) throw new StudioRequestError(409, '所选图片模型已被删除，请刷新界面后重试')
+    if (!profile.baseUrl || !profile.model) throw new StudioRequestError(409, '所选图片模型缺少接口地址或模型标识')
+
+    const preset = resolvePreset(this.presetsConfig, this.defaultPresetId, profile.baseUrl)
+    const sizeId = typeof body.sizeId === 'string' ? body.sizeId : ''
+    const size = preset.sizes.find((row) => row.id === sizeId) ?? preset.sizes[0]
+    const countInput = Number(body.count ?? 1)
+    const count = Number.isInteger(countInput) ? Math.min(Math.max(countInput, 1), preset.maxCount) : 1
+
+    const referenceId = typeof body.referenceId === 'string' ? body.referenceId.trim() : ''
+    if (referenceId) {
+      if (!preset.supportsReference) throw new StudioRequestError(400, `当前预设（${preset.label}）不支持参考图`)
+      const reference = this.assets.get(referenceId)
+      if (!reference || reference.kind !== 'image') throw new StudioRequestError(400, '参考图不存在，请重新上传')
+    }
+
+    const job = this.store.insert({
+      kind: 'image',
+      prompt,
+      negativePrompt,
+      size: size.size,
+      count,
+      presetId: preset.id,
+      profileId: profile.id,
+      model: profile.model,
+      baseUrl: profile.baseUrl,
+      referenceId,
+    })
+    this.queue.enqueue(job)
+    return job
+  }
+
+  /** 执行一次生成任务，把结果写入素材库并返回素材 id。 */
+  private async runJob(job: JobRecord, signal: AbortSignal): Promise<string[]> {
+    if (job.kind === 'video') {
+      const models = await this.videoProfiles()
+      const profile = models.find((row) => row.id === job.profileId) ?? models[0]
+      if (!profile?.baseUrl || !profile.model) throw new StudioRequestError(409, '视频模型配置已失效，请重新选择模型')
+
+      let firstFrame: ReferenceImage | undefined
+      if (job.referenceId) {
+        const meta = this.assets.get(job.referenceId)
+        const bytes = meta ? this.assets.read(job.referenceId) : undefined
+        if (!meta || !bytes) throw new StudioRequestError(409, '首帧参考图已被删除，请重新上传')
+        firstFrame = { bytes, mime: meta.mime, filename: this.assets.filename(meta) }
+      }
+
+      const result = await generateVideo({
+        baseUrl: profile.baseUrl,
+        apiKey: await this.profileKey(VIDEO_KEY, profile.id),
+        model: profile.model,
+        prompt: job.prompt,
+        duration: job.duration || 6,
+        resolution: job.resolution || '768P',
+        firstFrame,
+        timeoutMs: Math.max(this.timeoutMs, 600_000),
+        signal,
+      })
+
+      return [
+        this.assets.put({
+          bytes: result.bytes,
+          kind: 'video',
+          mime: result.mime,
+          prompt: job.prompt,
+          negativePrompt: '',
+          provider: job.presetId || 'minimax-video',
+          model: profile.model,
+          params: {
+            duration: job.duration,
+            resolution: job.resolution,
+            referenceId: job.referenceId,
+            taskId: result.taskId,
+            fileId: result.fileId,
+          },
+          source: 'video-gen',
+          title: titleFromPrompt(job.prompt),
+        }).id,
+      ]
+    }
+
+    const models = await this.imageProfiles()
+    const profile = models.find((row) => row.id === job.profileId) ?? models[0]
+    if (!profile?.baseUrl || !profile.model) throw new StudioRequestError(409, '图片模型配置已失效，请重新选择模型')
+    const preset = this.presetsConfig.find((row) => row.id === job.presetId)
+      ?? resolvePreset(this.presetsConfig, this.defaultPresetId, profile.baseUrl)
+
+    let reference: ReferenceImage | undefined
+    if (job.referenceId) {
+      const meta = this.assets.get(job.referenceId)
+      const bytes = meta ? this.assets.read(job.referenceId) : undefined
+      if (!meta || !bytes) throw new StudioRequestError(409, '参考图已被删除，请重新上传')
+      reference = { bytes, mime: meta.mime, filename: this.assets.filename(meta) }
+    }
+
+    const results = await generateImages({
+      baseUrl: profile.baseUrl,
+      apiKey: await this.profileKey(IMAGE_KEY, profile.id),
+      model: profile.model,
+      preset,
+      prompt: job.prompt,
+      negativePrompt: job.negativePrompt,
+      size: job.size,
+      count: job.count,
+      reference,
+      timeoutMs: this.timeoutMs,
+      signal,
+    })
+
+    return results.map((result) =>
+      this.assets.put({
+        bytes: result.bytes,
+        kind: 'image',
+        mime: result.mime,
+        prompt: job.prompt,
+        negativePrompt: job.negativePrompt,
+        provider: preset.id,
+        model: profile.model,
+        params: { size: job.size, count: job.count, referenceId: job.referenceId, revisedPrompt: result.revisedPrompt },
+        source: 'image-gen',
+        title: titleFromPrompt(job.prompt),
+      }).id,
+    )
+  }
+
+  /** 读取指定模型的密钥；密钥只在发起请求时取出，不进入任务记录或界面快照。 */
+  private async profileKey(key: CredentialKey, id: string): Promise<string> {
+    if (!this.readRecord) return ''
+    const rows = recordProfiles(await this.readRecord(key))
+    return rows.find((row) => row.id === id)?.key ?? ''
+  }
+
+  /** 列出最近任务。 */
+  listJobs(limit?: number): JobRecord[] {
+    return this.store.list(limit ?? 20)
+  }
+
+  /**
+   * 读取单条任务记录。
+   * @param id - 任务标识。
+   * @returns 任务记录；不存在时为 undefined。
+   */
+  getJob(id: string): JobRecord | undefined {
+    return this.store.get(id)
+  }
+
+  /** 取消任务。 */
+  cancelJob(id: string): JobRecord | undefined {
+    return this.queue.cancel(id)
+  }
+
+  /**
+   * 用当前对话模型改写提示词。
+   * @param input - 原始正向与反向提示词。
+   * @returns 改写后的正向与反向提示词。
+   */
+  async optimize(input: { prompt: string; negativePrompt: string }): Promise<{ prompt: string; negativePrompt: string }> {
+    if (!this.chat) throw new StudioRequestError(503, '对话模型不可用，暂时无法优化提示词')
+    const catalog = await this.chat.controller.catalog()
+    const route = catalog.default
+    if (!route?.provider || !route.model) {
+      throw new StudioRequestError(409, '尚未选择对话模型，请先在会话中选好模型再回来优化提示词')
+    }
+    const resolved = await this.chat.llm.resolveCallConfig({ provider: route.provider, model: route.model })
+    const instruction = [
+      `原始想法：${input.prompt}`,
+      input.negativePrompt ? `已有反向提示词：${input.negativePrompt}` : '',
+      '请返回 JSON。',
+    ]
+      .filter(Boolean)
+      .join('\n')
+    let text = ''
+    try {
+      for await (const chunk of this.chat.llm.stream({
+        provider: resolved.provider,
+        model: resolved.model,
+        system: this.optimizeSystem,
+        messages: [{ role: 'user', content: [{ type: 'text', text: instruction }] }],
+        maxTokens: 1200,
+        signal: AbortSignal.timeout(60_000),
+      })) {
+        if (chunk.type === 'text-delta' && typeof chunk.text === 'string') text += chunk.text
+      }
+    } catch (error) {
+      throw new StudioRequestError(502, `提示词优化失败：${error instanceof Error ? error.message : String(error)}`)
+    }
+    const parsed = parseOptimized(text)
+    if (!parsed.prompt) throw new StudioRequestError(502, '模型没有返回可用的提示词，请稍后重试')
+    return parsed
+  }
+
+  /**
+   * 保存一张上传的图片，作为参考图或素材。
+   * @param input - 文件名与 base64 内容。
+   * @returns 新素材元数据。
+   */
+  async uploadAsset(input: { filename: string; contentBase64: string }): Promise<AssetMeta> {
+    const buffer = Buffer.from(input.contentBase64, 'base64')
+    if (buffer.length === 0) throw new StudioRequestError(400, '上传内容为空')
+    if (buffer.length > 16 * 1024 * 1024) throw new StudioRequestError(413, '单张参考图不能超过 16MB')
+    const title = input.filename.replace(/\.[^.]+$/, '').trim() || '参考图'
+    const asset = this.assets.put({
+      bytes: buffer,
+      title,
+      source: 'upload',
+      params: { originalName: input.filename },
+    })
+    if (asset.kind !== 'image') throw new StudioRequestError(400, '只能上传图片作为参考图')
+    return asset
+  }
+}
+
+export const name = 'custom-studio'
+
+export default StudioService

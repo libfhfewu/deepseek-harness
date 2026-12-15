@@ -1,0 +1,118 @@
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import { mergeNegativePrompt } from '../src/image-client.ts'
+import { JobStore, StudioQueue, type JobRecord } from '../src/jobs.ts'
+import { normalizePresets, PresetError, resolvePreset } from '../src/presets.ts'
+
+/** 轮询任务状态，直到满足条件或超时。 */
+async function waitFor(store: JobStore, id: string, predicate: (job: JobRecord) => boolean): Promise<JobRecord> {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const job = store.get(id)
+    if (job && predicate(job)) return job
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+  throw new Error('任务未在预期时间内到达目标状态')
+}
+
+/** 建立临时任务库并在用例结束后清理。 */
+function withStore(t: test.TestContext): JobStore {
+  const root = mkdtempSync(join(tmpdir(), 'wuli-studio-'))
+  const store = new JobStore(join(root, 'studio.sqlite'))
+  t.after(() => {
+    store.close()
+    rmSync(root, { recursive: true, force: true })
+  })
+  return store
+}
+
+const jobInput = {
+  prompt: '雨夜街头',
+  negativePrompt: '',
+  size: '1024x1024',
+  count: 1,
+  presetId: 'openai-compatible',
+  profileId: 'profile-1',
+  model: 'demo-model',
+  baseUrl: 'https://relay.example.com/v1',
+  referenceId: '',
+}
+
+test('按接口主机挑选能力描述，未知主机回退默认预设', () => {
+  const presets = normalizePresets(undefined)
+  assert.equal(resolvePreset(presets, 'openai-compatible', 'https://api.openai.com/v1').id, 'openai-images')
+  assert.equal(resolvePreset(presets, 'openai-compatible', 'https://relay.example.com/v1').id, 'openai-compatible')
+  assert.equal(resolvePreset(presets, 'openai-compatible', '不是地址').id, 'openai-compatible')
+  const openai = resolvePreset(presets, 'openai-compatible', 'https://api.openai.com/v1')
+  assert.equal(openai.negativePrompt, 'none')
+  assert.equal(presets[0].sizes[0].id, '512x512')
+})
+
+test('能力描述缺字段或越界时在加载阶段报错', () => {
+  assert.throws(() => normalizePresets([]), PresetError)
+  assert.throws(
+    () => normalizePresets([{ id: 'a', sizes: [{ size: '64x64' }] }, { id: 'a', sizes: [{ size: '64x64' }] }]),
+    /id 重复/,
+  )
+  assert.throws(() => normalizePresets([{ id: 'a', sizes: [{ size: '1024' }] }]), /宽x高/)
+  assert.throws(() => normalizePresets([{ id: 'a', sizes: [{ size: '8x8' }], maxCount: 0 }]), /maxCount/)
+  assert.throws(
+    () => normalizePresets([{ id: 'a', sizes: [{ size: '8x8' }], negativePrompt: 'native' }]),
+    /negativePrompt/,
+  )
+  const [preset] = normalizePresets([{ id: 'a', sizes: [{ size: '768x1024' }], supportsReference: true }])
+  assert.equal(preset.sizes[0].ratio, '768:1024')
+  assert.equal(preset.maxCount, 4)
+  assert.equal(preset.supportsReference, true)
+})
+
+test('反向提示词按能力拼接或忽略', () => {
+  const [generic, official] = normalizePresets(undefined)
+  assert.equal(mergeNegativePrompt(generic, '一只猫', '模糊'), '一只猫\n\nNegative prompt: 模糊')
+  assert.equal(mergeNegativePrompt(generic, '一只猫', '  '), '一只猫')
+  assert.equal(mergeNegativePrompt(official, '一只猫', '模糊'), '一只猫')
+})
+
+test('队列按顺序执行并把结果写回任务记录', async (t) => {
+  const store = withStore(t)
+  const queue = new StudioQueue(store, 1, async () => ['asset-a'])
+  t.after(() => queue.shutdown())
+  const job = store.insert(jobInput)
+  queue.enqueue(job)
+  const done = await waitFor(store, job.id, (row) => row.status === 'succeeded')
+  assert.deepEqual(done.assetIds, ['asset-a'])
+  assert.equal(done.error, '')
+})
+
+test('失败任务保留可读原因，取消排队任务不进入执行', async (t) => {
+  const store = withStore(t)
+  const started: string[] = []
+  const queue = new StudioQueue(store, 1, async (row) => {
+    started.push(row.id)
+    throw Object.assign(new Error('鉴权失败'), { code: 'auth' })
+  })
+  t.after(() => queue.shutdown())
+  const job = store.insert(jobInput)
+  queue.enqueue(job)
+  const failed = await waitFor(store, job.id, (row) => row.status === 'failed')
+  assert.equal(failed.errorCode, 'auth')
+  assert.equal(failed.error, '鉴权失败')
+
+  const canceled = store.insert({ ...jobInput, prompt: '第二张' })
+  queue.cancel(canceled.id)
+  assert.equal(store.get(canceled.id)?.status, 'canceled')
+  assert.equal(started.includes(canceled.id), false)
+})
+
+test('重启时把中断的运行中任务标记为失败', (t) => {
+  const store = withStore(t)
+  const job = store.insert(jobInput)
+  store.update(job.id, { status: 'running' })
+  assert.equal(store.markInterrupted(), 1)
+  const after = store.get(job.id)
+  assert.equal(after?.status, 'failed')
+  assert.equal(after?.errorCode, 'interrupted')
+  assert.equal(store.markInterrupted(), 0)
+})

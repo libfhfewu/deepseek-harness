@@ -1,0 +1,12 @@
+{
+  "name": "dsh-custom-assets",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "统一素材库：SQLite 元数据 + 内容寻址文件存储，供创作中心与后续视频/配音流程复用。",
+  "main": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./package.json": "./package.json"
+  }
+}

@@ -1,0 +1,804 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { JSDOM } from 'jsdom'
+import { renderCanvasHtml } from '../src/web-ui.ts'
+
+/** 画布页面在 jsdom 中的运行实例与请求记录。 */
+interface Harness {
+  dom: JSDOM
+  window: JSDOM['window']
+  requests: Array<{ path: string; method: string; body: string }>
+  errors: string[]
+  shots: Array<Record<string, unknown>>
+  blobs: Blob[]
+  waitFor(check: () => boolean): Promise<void>
+}
+
+/** 一张图片节点、一个引用它的空镜头，以及一个视频节点。 */
+const SHOTS: Array<Record<string, unknown>> = [
+  {
+    id: 'shot-1',
+    projectId: 'p1',
+    seq: 1,
+    type: 'image',
+    x: 100,
+    y: 100,
+    prompt: '雨夜霓虹街头',
+    negativePrompt: '',
+    text: '',
+    duration: 3,
+    size: '1024x1024',
+    params: { ratio: 'auto', resolution: '', count: 1, modelId: '', videoModelId: '', mentions: [] },
+    status: 'ready',
+    jobId: '',
+    assetIds: ['asset-a', 'asset-b'],
+    refShotId: '',
+    refAssetId: '',
+    refAssetIds: [],
+    error: '',
+    createdAt: 1,
+    updatedAt: 1,
+  },
+  {
+    id: 'shot-2',
+    projectId: 'p1',
+    seq: 2,
+    type: 'image',
+    x: 400,
+    y: 100,
+    prompt: '便利店门口',
+    negativePrompt: '',
+    text: '',
+    duration: 3,
+    size: '1024x1024',
+    params: { ratio: 'auto', resolution: '', count: 1, modelId: '', videoModelId: '', mentions: [] },
+    status: 'draft',
+    jobId: '',
+    assetIds: [],
+    refShotId: 'shot-1',
+    refAssetId: '',
+    refAssetIds: [],
+    error: '',
+    createdAt: 2,
+    updatedAt: 2,
+  },
+  {
+    id: 'shot-3',
+    projectId: 'p1',
+    seq: 3,
+    type: 'video',
+    x: 700,
+    y: 100,
+    prompt: '镜头推近',
+    negativePrompt: '',
+    text: '',
+    duration: 6,
+    size: '',
+    params: { ratio: '16:9', resolution: '1080P', count: 1, modelId: '', videoModelId: '', mentions: [] },
+    status: 'ready',
+    jobId: '',
+    assetIds: ['asset-v'],
+    refShotId: '',
+    refAssetId: '',
+    refAssetIds: [],
+    error: '',
+    createdAt: 3,
+    updatedAt: 3,
+  },
+]
+
+/** 建立运行真实页面脚本的 jsdom 环境，并把 fetch 换成可断言的桩。 */
+function boot(t: test.TestContext, extraShots: Array<Record<string, unknown>> = []): Harness {
+  const requests: Harness['requests'] = []
+  const errors: string[] = []
+  const blobs: Blob[] = []
+  const shots = [...SHOTS, ...extraShots].map((shot) => ({ ...shot, params: { ...(shot.params as object) } }))
+  const respond = (payload: unknown) => ({
+    ok: true,
+    status: 200,
+    text: async () => JSON.stringify(payload),
+    json: async () => JSON.parse(JSON.stringify(payload)),
+  })
+  const dom = new JSDOM(renderCanvasHtml(), {
+    runScripts: 'dangerously',
+    url: 'http://localhost/canvas',
+    beforeParse(window) {
+      window.addEventListener('error', (event) => {
+        errors.push(String((event as ErrorEvent).error ?? (event as ErrorEvent).message))
+      })
+      window.addEventListener('unhandledrejection', (event) => {
+        errors.push(String((event as PromiseRejectionEvent).reason))
+      })
+      window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} })
+      window.confirm = () => true
+      window.Element.prototype.getBoundingClientRect = function rect() {
+        return { x: 0, y: 0, left: 0, top: 0, right: 1200, bottom: 800, width: 1200, height: 800, toJSON() {} } as DOMRect
+      }
+      // jsdom 不做布局计算；固定卡片实测高度，验证页面按真实高度而不是估算常量计算。
+      Object.defineProperty(window.HTMLElement.prototype, 'offsetHeight', { configurable: true, get: () => 620 })
+      // 导出走 Blob 下载：拦住 URL 与链接点击，把生成的内容留在测试里断言。
+      Object.defineProperty(window.URL, 'createObjectURL', {
+        configurable: true,
+        value: (blob: Blob) => {
+          blobs.push(blob)
+          return 'blob:mock'
+        },
+      })
+      Object.defineProperty(window.URL, 'revokeObjectURL', { configurable: true, value: () => {} })
+      window.HTMLAnchorElement.prototype.click = function anchorClick() {}
+      window.fetch = (async (input: string, init: RequestInit = {}) => {
+        const path = String(input)
+        const method = (init.method ?? 'GET').toUpperCase()
+        const body = typeof init.body === 'string' ? init.body : ''
+        requests.push({ path, method, body })
+        if (path === '/canvas-api/projects' && method === 'GET') {
+          return respond({
+            items: [{ id: 'p1', title: 'demo', stats: { total: shots.length, ready: 2, generating: 0, failed: 0 } }],
+          })
+        }
+        if (path.startsWith('/canvas-api/project?')) {
+          return respond({
+            project: { id: 'p1', title: 'demo', ratio: '16:9', createdAt: 1, updatedAt: 1 },
+            shots,
+            stats: { total: shots.length, ready: 2, generating: 0, failed: 0 },
+            capability: {
+              configured: true,
+              id: 'profile-1',
+              profileId: 'profile-1',
+              model: 'fake-image',
+              presetLabel: 'OpenAI 兼容服务',
+              sizes: [{ id: '1024x1024', label: '1024 × 1024', ratio: '1:1', size: '1024x1024' }],
+              maxCount: 4,
+              supportsReference: true,
+              supportsReferenceLines: true,
+              profiles: [
+                {
+                  id: 'profile-1',
+                  model: 'fake-image',
+                  presetLabel: 'OpenAI 兼容服务',
+                  sizes: [
+                    { id: '1024x1024', label: '1024 × 1024', ratio: '1:1', size: '1024x1024' },
+                    { id: '1536x864', label: '1536 × 864', ratio: '16:9', size: '1536x864' },
+                  ],
+                  maxCount: 4,
+                  supportsReference: true,
+                },
+                {
+                  id: 'profile-2',
+                  model: 'second-image',
+                  presetLabel: '备用服务',
+                  sizes: [{ id: '768x1344', label: '768 × 1344', ratio: '9:16', size: '768x1344' }],
+                  maxCount: 1,
+                  supportsReference: false,
+                },
+              ],
+              video: {
+                configured: true,
+                profileId: 'video-1',
+                model: 'fake-video',
+                providerLabel: 'MiniMax 海螺视频',
+                durations: [6, 10],
+                resolutions: ['768P', '1080P'],
+                supportsFirstFrame: true,
+                profiles: [
+                  {
+                    id: 'video-1',
+                    model: 'fake-video',
+                    providerLabel: 'MiniMax 海螺视频',
+                    durations: [6, 10],
+                    resolutions: ['768P', '1080P'],
+                    supportsFirstFrame: true,
+                  },
+                  {
+                    id: 'video-2',
+                    model: 'second-video',
+                    providerLabel: '视频模型服务',
+                    durations: [5],
+                    resolutions: ['720P'],
+                    supportsFirstFrame: false,
+                  },
+                ],
+              },
+            },
+          })
+        }
+        if (path === '/canvas-api/shots' && method === 'POST') {
+          const payload = JSON.parse(body) as Record<string, unknown>
+          const shot = {
+            id: `shot-new-${shots.length + 1}`,
+            projectId: 'p1',
+            seq: shots.length + 1,
+            type: payload.type ?? 'image',
+            x: payload.x,
+            y: payload.y,
+            prompt: payload.prompt ?? '',
+            negativePrompt: '',
+            text: payload.text ?? '',
+            duration: payload.duration ?? 3,
+            size: payload.size ?? '',
+            params: payload.params ?? {},
+            status: 'draft',
+            jobId: '',
+            assetIds: [],
+            refShotId: payload.refShotId ?? '',
+            refAssetId: '',
+            refAssetIds: payload.refAssetIds ?? [],
+            error: '',
+            createdAt: 9,
+            updatedAt: 9,
+          }
+          shots.push(shot)
+          return respond({ shot })
+        }
+        if (path.startsWith('/canvas-api/shots/update')) {
+          const payload = JSON.parse(body) as Record<string, unknown>
+          const target = shots.find((shot) => shot.id === payload.id)
+          if (target) {
+            if (payload.params && target.params) {
+              payload.params = { ...(target.params as object), ...(payload.params as object) }
+            }
+            Object.assign(target, payload)
+          }
+          return respond({ shot: target })
+        }
+        if (path.startsWith('/canvas-api/shots/generate')) {
+          const payload = JSON.parse(body) as Record<string, unknown>
+          const target = shots.find((shot) => shot.id === payload.id)!
+          Object.assign(target, { status: 'generating', jobId: 'job-1' })
+          return respond({ shot: target })
+        }
+        if (path.startsWith('/canvas-api/shots/cancel')) {
+          const payload = JSON.parse(body) as Record<string, unknown>
+          const target = shots.find((shot) => shot.id === payload.id)!
+          Object.assign(target, { status: 'draft', jobId: '', error: '' })
+          return respond({ shot: target })
+        }
+        if (path.startsWith('/canvas-api/shots/duplicate')) {
+          const payload = JSON.parse(body) as Record<string, unknown>
+          const source = shots.find((shot) => shot.id === payload.id)!
+          const copy = { ...source, id: 'shot-copy', seq: shots.length + 1, x: (source.x as number) + 300 }
+          shots.push(copy)
+          return respond({ shot: copy })
+        }
+        if (path.startsWith('/canvas-api/shots/upload')) {
+          const payload = JSON.parse(body) as Record<string, unknown>
+          const shot = {
+            id: `shot-upload-${shots.length + 1}`,
+            projectId: 'p1',
+            seq: shots.length + 1,
+            type: 'image',
+            x: payload.x,
+            y: payload.y,
+            prompt: '本地素材',
+            negativePrompt: '',
+            text: '',
+            duration: 3,
+            size: '',
+            params: { ratio: 'auto', resolution: '', count: 1, modelId: '', videoModelId: '', mentions: [] },
+            status: 'ready',
+            jobId: '',
+            assetIds: ['asset-upload'],
+            refShotId: '',
+            refAssetId: '',
+            refAssetIds: [],
+            error: '',
+            createdAt: 10,
+            updatedAt: 10,
+          }
+          shots.push(shot)
+          return respond({ shot })
+        }
+        if (path.startsWith('/canvas-api/shots/positions')) {
+          const payload = JSON.parse(body) as { items: Array<{ id: string; x: number; y: number }> }
+          const updated = payload.items.map((item) => {
+            const target = shots.find((shot) => shot.id === item.id)!
+            Object.assign(target, { x: item.x, y: item.y })
+            return target
+          })
+          return respond({ shots: updated })
+        }
+        return respond({ ok: true })
+      }) as typeof fetch
+    },
+  })
+  const waitFor = async (check: () => boolean) => {
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      if (check()) return
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    throw new Error(`页面状态未在预期时间内就绪；页面错误：${errors.join(' | ') || '无'}`)
+  }
+  t.after(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    dom.window.close()
+  })
+  return { dom, window: dom.window, requests, errors, shots, blobs, waitFor }
+}
+
+/** 派发鼠标事件，补齐 jsdom 缺失的坐标属性。 */
+function mouse(window: JSDOM['window'], target: EventTarget, type: string, init: MouseEventInit): void {
+  target.dispatchEvent(new window.MouseEvent(type, { bubbles: true, cancelable: true, ...init }))
+}
+
+/** 派发键盘事件。 */
+function key(window: JSDOM['window'], target: EventTarget, keyName: string): void {
+  target.dispatchEvent(new window.KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: keyName }))
+}
+
+/** 按文本找按钮。 */
+function buttonByText(root: ParentNode, text: string): HTMLButtonElement {
+  const found = Array.from(root.querySelectorAll('button')).find((button) => button.textContent === text)
+  assert.ok(found, `没有找到按钮「${text}」`)
+  return found as HTMLButtonElement
+}
+
+/** 读取最后一次请求体。 */
+function lastBody(harness: Harness, pathPart: string): Record<string, unknown> {
+  const hits = harness.requests.filter((request) => request.path.includes(pathPart))
+  assert.ok(hits.length > 0, `没有命中接口 ${pathPart}`)
+  return JSON.parse(hits[hits.length - 1].body) as Record<string, unknown>
+}
+
+test('页面渲染多类型节点，遮罩不会覆盖有内容的画布', async (t) => {
+  const harness = boot(t)
+  await harness.waitFor(() => harness.dom.window.document.querySelectorAll('.node').length === 3)
+  const document = harness.dom.window.document
+  const empty = document.getElementById('emptyState')
+  assert.equal(empty?.hidden, true)
+  assert.equal(document.querySelectorAll('.node .dot.out').length, 3)
+  assert.equal(document.querySelectorAll('.node .node-media img').length, 1)
+  assert.equal(document.querySelectorAll('.node[data-type="video"] .node-media video').length, 1)
+  assert.equal(document.querySelector('.node[data-type="video"] .type-chip')?.textContent, '视')
+})
+
+test('多图镜头可以翻页，双击打开大图预览', async (t) => {
+  const harness = boot(t)
+  await harness.waitFor(() => harness.dom.window.document.querySelectorAll('.node img').length === 1)
+  const document = harness.dom.window.document
+  const image = document.querySelector('.node .node-media img') as HTMLImageElement
+  assert.match(image.src, /asset-a/)
+
+  const next = document.querySelector('.media-nav button:last-child') as HTMLButtonElement
+  mouse(harness.window, next, 'click', { button: 0 })
+  await harness.waitFor(() => /asset-b/.test((document.querySelector('.node img') as HTMLImageElement).src))
+
+  const preview = document.getElementById('previewModal')
+  assert.equal(preview?.hidden, true)
+  mouse(harness.window, document.querySelector('.node .node-media img') as Element, 'dblclick', { button: 0 })
+  await harness.waitFor(() => preview?.hidden === false)
+  assert.match((document.getElementById('previewImage') as HTMLImageElement).src, /asset-b/)
+})
+
+test('右键菜单可以复制节点', async (t) => {
+  const harness = boot(t)
+  await harness.waitFor(() => harness.dom.window.document.querySelectorAll('.node').length === 3)
+  const document = harness.dom.window.document
+  const node = document.querySelector('.node') as HTMLElement
+  mouse(harness.window, node, 'contextmenu', { button: 2, clientX: 120, clientY: 140 })
+
+  const menu = document.getElementById('menu') as HTMLElement
+  assert.equal(menu.hidden, false)
+  const items = Array.from(menu.querySelectorAll('button')).map((button) => button.textContent)
+  assert.ok(items.includes('复制节点'))
+  assert.ok(items.includes('以当前画面为参考重生一张'))
+
+  mouse(harness.window, buttonByText(menu, '复制节点'), 'click', { button: 0 })
+  await harness.waitFor(() => harness.requests.some((request) => request.path.startsWith('/canvas-api/shots/duplicate')))
+  await harness.waitFor(() => harness.dom.window.document.querySelectorAll('.node').length === 4)
+})
+
+test('按住 Shift 拖拽可以框选多个节点', async (t) => {
+  const harness = boot(t)
+  await harness.waitFor(() => harness.dom.window.document.querySelectorAll('.node').length === 3)
+  const document = harness.dom.window.document
+  const viewport = document.getElementById('viewport') as HTMLElement
+
+  mouse(harness.window, viewport, 'mousedown', { button: 0, shiftKey: true, clientX: 10, clientY: 10 })
+  mouse(harness.window, harness.window, 'mousemove', { clientX: 1150, clientY: 780 })
+  await harness.waitFor(() => document.querySelectorAll('.node.selected').length === 3)
+  mouse(harness.window, harness.window, 'mouseup', { clientX: 1150, clientY: 780 })
+  assert.equal(document.querySelectorAll('.node.selected').length, 3)
+
+  key(harness.window, harness.window, 'Escape')
+  assert.equal(document.querySelectorAll('.node.selected').length, 0)
+})
+
+test('从圆点拖到另一个节点即建立参考关系', async (t) => {
+  const harness = boot(t)
+  await harness.waitFor(() => harness.dom.window.document.querySelectorAll('.node').length === 3)
+  const document = harness.dom.window.document
+  const nodes = document.querySelectorAll('.node')
+  const dot = (nodes[1] as HTMLElement).querySelector('.dot.out') as HTMLElement
+  const target = nodes[0] as HTMLElement
+
+  mouse(harness.window, dot, 'mousedown', { button: 0, clientX: 300, clientY: 150 })
+  mouse(harness.window, harness.window, 'mousemove', { clientX: 260, clientY: 150 })
+  const temp = document.getElementById('tempLink') as SVGPathElement
+  assert.equal(temp.hidden, false)
+
+  mouse(harness.window, target, 'mouseup', { clientX: 260, clientY: 150 })
+  await harness.waitFor(() => harness.requests.some((request) => request.path.startsWith('/canvas-api/shots/update')
+    && request.body.includes('shot-1')))
+  assert.equal(temp.hidden, true)
+})
+
+test('新建节点菜单列出全部类型，待接入项只给提示不建节点', async (t) => {
+  const harness = boot(t)
+  await harness.waitFor(() => harness.dom.window.document.querySelectorAll('.node').length === 3)
+  const document = harness.dom.window.document
+  mouse(harness.window, document.getElementById('addShot') as HTMLElement, 'click', { button: 0 })
+
+  const menu = document.getElementById('newMenu') as HTMLElement
+  assert.equal(menu.hidden, false)
+  const labels = Array.from(menu.querySelectorAll('button')).map((button) => button.textContent)
+  for (const label of ['图片', '视频', '音频', '文本', '便签', '表格', '主体', '从资产库选择', '本地上传']) {
+    assert.ok(labels.some((text) => text?.startsWith(label)), `新建节点菜单缺少「${label}」`)
+  }
+  assert.ok(labels.some((text) => text?.startsWith('时间线')), '缺少待接入分组')
+  assert.ok(labels.some((text) => text?.startsWith('3D 模型')), '缺少 3D 模型项')
+
+  mouse(harness.window, buttonByText(menu, '时间线待接入'), 'click', { button: 0 })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(harness.requests.filter((request) => request.path === '/canvas-api/shots').length, 0)
+  assert.equal((document.getElementById('toast') as HTMLElement).hidden, false)
+})
+
+test('节点右侧加号新建下游节点并自动连线', async (t) => {
+  const harness = boot(t)
+  await harness.waitFor(() => harness.dom.window.document.querySelectorAll('.node').length === 3)
+  const document = harness.dom.window.document
+  const node = document.querySelector('.node[data-id="shot-1"]') as HTMLElement
+  mouse(harness.window, node.querySelector('.plus.right') as HTMLElement, 'click', { button: 0, clientX: 380, clientY: 200 })
+
+  const menu = document.getElementById('newMenu') as HTMLElement
+  assert.equal(menu.hidden, false)
+  mouse(harness.window, buttonByText(menu, '视频'), 'click', { button: 0 })
+
+  await harness.waitFor(() => harness.shots.some((shot) => shot.type === 'video' && shot.refShotId === 'shot-1'))
+  const created = harness.shots.find((shot) => shot.type === 'video' && shot.refShotId === 'shot-1')!
+  assert.equal(created.x, 100 + 280 + 80)
+  assert.equal(harness.shots.filter((shot) => shot.type === 'video').length, 2)
+})
+
+test('视频节点内联参数（视频模型、时长、清晰度）写入后端', async (t) => {
+  const harness = boot(t)
+  await harness.waitFor(() => harness.dom.window.document.querySelectorAll('.node').length === 3)
+  const document = harness.dom.window.document
+  const node = document.querySelector('.node[data-id="shot-3"]') as HTMLElement
+
+  const generate = buttonByText(node, '再生成一条')
+  assert.equal(generate.disabled, false, '已配置视频模型时「生成视频」应可点击')
+
+  const model = node.querySelector('select[data-field="videoModelId"]') as HTMLSelectElement
+  assert.equal(model.options.length, 2, '应列出系统设置里的两套视频模型')
+
+  mouse(harness.window, buttonByText(node, '10s'), 'click', { button: 0 })
+  await harness.waitFor(() => lastBody(harness, '/shots/update').duration === 10)
+
+  mouse(harness.window, buttonByText(node, '768P'), 'click', { button: 0 })
+  await harness.waitFor(() => (lastBody(harness, '/shots/update').params as Record<string, unknown>).resolution === '768P')
+
+  model.value = 'video-2'
+  model.dispatchEvent(new harness.window.Event('change', { bubbles: true }))
+  await harness.waitFor(() => (lastBody(harness, '/shots/update').params as Record<string, unknown>).videoModelId === 'video-2')
+
+  assert.equal(harness.errors.length, 0, `页面错误：${harness.errors.join(' | ')}`)
+})
+
+test('视频节点可以排队生成视频', async (t) => {
+  const harness = boot(t)
+  await harness.waitFor(() => harness.dom.window.document.querySelectorAll('.node').length === 3)
+  const document = harness.dom.window.document
+  const node = document.querySelector('.node[data-id="shot-3"]') as HTMLElement
+
+  mouse(harness.window, buttonByText(node, '再生成一条'), 'click', { button: 0 })
+  await harness.waitFor(() => harness.requests.some((request) => request.path.startsWith('/canvas-api/shots/generate')))
+  assert.equal(lastBody(harness, '/shots/generate').id, 'shot-3')
+  await harness.waitFor(() => !!document.querySelector('.node[data-id="shot-3"] .node-progress'))
+})
+
+test('底部提示词条可以用 @ 引用节点素材并提交生成', async (t) => {
+  const harness = boot(t)
+  await harness.waitFor(() => harness.dom.window.document.querySelectorAll('.node').length === 3)
+  const document = harness.dom.window.document
+
+  const input = document.getElementById('composerInput') as HTMLTextAreaElement
+  mouse(harness.window, document.getElementById('composerRef') as HTMLElement, 'click', { button: 0 })
+  const menu = document.getElementById('menu') as HTMLElement
+  mouse(harness.window, buttonByText(menu, '图片1'), 'click', { button: 0 })
+  assert.match(input.value, /@图片1/)
+  assert.equal(document.querySelectorAll('#composerChips .chip.on').length, 1)
+
+  input.value = '@图片1 的动作，换成雪夜场景'
+  input.dispatchEvent(new harness.window.Event('input', { bubbles: true }))
+  mouse(harness.window, document.getElementById('composerSend') as HTMLElement, 'click', { button: 0 })
+
+  await harness.waitFor(() => harness.shots.some((shot) => String(shot.prompt).includes('雪夜')))
+  const created = harness.shots.find((shot) => String(shot.prompt).includes('雪夜'))!
+  assert.deepEqual(created.refAssetIds, ['asset-b'])
+  assert.equal(created.refShotId, 'shot-1')
+  assert.deepEqual((created.params as Record<string, unknown>).mentions, ['shot-1'])
+  await harness.waitFor(() => harness.requests.some((request) => request.path.startsWith('/canvas-api/shots/generate')))
+})
+
+test('本地上传直接把文件变成已就绪节点', async (t) => {
+  const harness = boot(t)
+  await harness.waitFor(() => harness.dom.window.document.querySelectorAll('.node').length === 3)
+  const document = harness.dom.window.document
+  const input = document.getElementById('fileInput') as HTMLInputElement
+  const file = new harness.window.File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], '本地图.png', { type: 'image/png' })
+  Object.defineProperty(input, 'files', { value: [file], configurable: true })
+  input.dispatchEvent(new harness.window.Event('change', { bubbles: true }))
+
+  await harness.waitFor(() => harness.requests.some((request) => request.path.startsWith('/canvas-api/shots/upload')))
+  const body = lastBody(harness, '/shots/upload')
+  assert.equal(body.filename, '本地图.png')
+  assert.ok(String(body.contentBase64).length > 0)
+  await harness.waitFor(() => harness.dom.window.document.querySelectorAll('.node').length === 4)
+})
+
+test('改生成参数只原地更新控件，提示词输入框不丢焦点', async (t) => {
+  const harness = boot(t)
+  await harness.waitFor(() => harness.dom.window.document.querySelectorAll('.node').length === 3)
+  const document = harness.dom.window.document
+  const node = document.querySelector('.node[data-id="shot-1"]') as HTMLElement
+  mouse(harness.window, node, 'mousedown', { button: 0 })
+  const area = node.querySelector('textarea') as HTMLTextAreaElement
+  area.focus()
+  assert.equal(document.activeElement, area)
+
+  mouse(harness.window, buttonByText(node, '16:9'), 'click', { button: 0 })
+  await harness.waitFor(() => buttonByText(node, '16:9').classList.contains('on'))
+
+  assert.equal((lastBody(harness, '/shots/update').params as Record<string, unknown>).ratio, '16:9')
+  assert.equal(document.querySelector('.node[data-id="shot-1"]'), node, '参数变化不应重建节点 DOM')
+  assert.equal(document.activeElement, area, '提示词输入框应保持焦点')
+  assert.equal(area.value, '雨夜霓虹街头')
+  assert.ok(!buttonByText(node, '1:1').classList.contains('on'), '旧比例应取消高亮')
+})
+
+test('提示词里的 @ 引用与引用 chip 双向对齐', async (t) => {
+  const harness = boot(t)
+  await harness.waitFor(() => harness.dom.window.document.querySelectorAll('.node').length === 3)
+  const document = harness.dom.window.document
+  const input = document.getElementById('composerInput') as HTMLTextAreaElement
+  const chipCount = () => document.querySelectorAll('#composerChips .chip.on').length
+
+  input.value = '@图片1 的动作，参考 @视频3'
+  input.dispatchEvent(new harness.window.Event('input', { bubbles: true }))
+  await harness.waitFor(() => chipCount() === 2)
+
+  input.value = '@图片1 的动作'
+  input.dispatchEvent(new harness.window.Event('input', { bubbles: true }))
+  await harness.waitFor(() => chipCount() === 1)
+
+  input.value = '@图片1 和 @视频3'
+  input.dispatchEvent(new harness.window.Event('input', { bubbles: true }))
+  await harness.waitFor(() => chipCount() === 2)
+
+  mouse(harness.window, buttonByText(document.getElementById('composerChips') as HTMLElement, '@图片1'), 'click', { button: 0 })
+  await harness.waitFor(() => !input.value.includes('@图片1'))
+  assert.equal(chipCount(), 1, '移除 chip 应同时删掉文本里的引用')
+  assert.match(input.value, /@视频3/)
+})
+
+test('适应视图按节点实测高度缩放', async (t) => {
+  const harness = boot(t)
+  await harness.waitFor(() => harness.dom.window.document.querySelectorAll('.node').length === 3)
+  const document = harness.dom.window.document
+  const transform = (document.getElementById('world') as HTMLElement).style.transform
+  assert.ok(!/scale\(1\)/.test(transform), `高度 620 的节点不应按 520 估算缩放；实际 ${transform}`)
+})
+
+test('自动整理按节点实测高度留出行距', async (t) => {
+  const extra = [4, 5].map((seq) => ({
+    ...SHOTS[1]!,
+    id: `shot-${seq}`,
+    seq,
+    x: 1000,
+    y: 600,
+    prompt: '补充镜头',
+    status: 'draft',
+    assetIds: [],
+    refShotId: '',
+  }))
+  const harness = boot(t, extra)
+  await harness.waitFor(() => harness.dom.window.document.querySelectorAll('.node').length === 5)
+  const document = harness.dom.window.document
+
+  mouse(harness.window, document.getElementById('autoLayout') as HTMLElement, 'click', { button: 0 })
+  await harness.waitFor(() => harness.requests.some((request) => request.path.includes('/shots/positions')))
+  const items = lastBody(harness, '/shots/positions').items as Array<{ id: string; y: number }>
+  assert.equal(items[0]?.y, 60)
+  assert.equal(items[4]?.y, 60 + 620 + 48, '第二行应跳过实测高度 620 再加行距')
+})
+
+test('取消生成只给提示，不把节点标成失败', async (t) => {
+  const harness = boot(t)
+  const document = harness.dom.window.document
+  await harness.waitFor(() => document.querySelectorAll('.node').length === 3)
+
+  mouse(harness.window, buttonByText(document.querySelector('.node[data-id="shot-2"]') as HTMLElement, '生成画面'), 'click', { button: 0 })
+  await harness.waitFor(() => !!document.querySelector('.node[data-id="shot-2"] .node-progress'))
+
+  const running = document.querySelector('.node[data-id="shot-2"]') as HTMLElement
+  mouse(harness.window, buttonByText(running, '取消'), 'click', { button: 0 })
+  await harness.waitFor(() => !document.querySelector('.node[data-id="shot-2"] .node-progress'))
+
+  assert.equal(document.querySelector('.node-error'), null, '取消不是失败，不应出现红色错误文案')
+  const toast = document.getElementById('toast') as HTMLElement
+  assert.equal(toast.hidden, false)
+  assert.match(toast.textContent ?? '', /已取消/)
+})
+
+test('图片节点可以切换生成模型，尺寸与数量跟随所选模型', async (t) => {
+  const harness = boot(t)
+  await harness.waitFor(() => harness.dom.window.document.querySelectorAll('.node').length === 3)
+  const document = harness.dom.window.document
+  const node = document.querySelector('.node[data-id="shot-1"]') as HTMLElement
+  mouse(harness.window, node, 'mousedown', { button: 0 })
+
+  const model = node.querySelector('select[data-field="modelId"]') as HTMLSelectElement
+  assert.equal(model.options.length, 2, '应列出创作中心里的两套图片模型')
+
+  model.value = 'profile-2'
+  model.dispatchEvent(new harness.window.Event('change', { bubbles: true }))
+  await harness.waitFor(() => (lastBody(harness, '/shots/update').params as Record<string, unknown>).modelId === 'profile-2')
+
+  const params = lastBody(harness, '/shots/update').params as Record<string, unknown>
+  assert.equal(params.ratio, '', '换模型后比例回到自适应')
+  await harness.waitFor(() => node.querySelectorAll('.chips[data-field="ratio"] .chip').length === 2)
+  assert.ok(buttonByText(node, '9:16'), '比例 chips 应换成新模型的尺寸表')
+  assert.equal((node.querySelector('select[data-field="count"]') as HTMLSelectElement).options.length, 1)
+  assert.equal(harness.errors.length, 0, `页面错误：${harness.errors.join(' | ')}`)
+})
+
+test('拖动节点时吸附到其它节点的边并显示参考线', async (t) => {
+  const harness = boot(t)
+  await harness.waitFor(() => harness.dom.window.document.querySelectorAll('.node').length === 3)
+  const document = harness.dom.window.document
+  const node = document.querySelector('.node[data-id="shot-3"]') as HTMLElement
+
+  mouse(harness.window, node.querySelector('.node-cap') as HTMLElement, 'mousedown', { button: 0, clientX: 800, clientY: 120 })
+  // 先拖远（不吸附），再回到对齐位置附近：吸附必须以按下时的坐标为基准。
+  mouse(harness.window, harness.window, 'mousemove', { clientX: 800, clientY: 160 })
+  mouse(harness.window, harness.window, 'mousemove', { clientX: 800, clientY: 123 })
+
+  const guide = document.querySelector('#guides .guide-h') as HTMLElement | null
+  assert.ok(guide, '与其它节点顶边对齐时应显示水平参考线')
+  assert.equal(guide?.style.top, '100px')
+
+  mouse(harness.window, harness.window, 'mouseup', { clientX: 800, clientY: 123 })
+  await harness.waitFor(() => harness.requests.some((request) => request.path.includes('/shots/positions')))
+  const items = lastBody(harness, '/shots/positions').items as Array<{ id: string; y: number }>
+  assert.equal(items[0]?.y, 100, '3px 的偏移应被吸附回对齐位置')
+  assert.equal(document.querySelector('#guides .guide-h'), null, '松开后参考线应清除')
+})
+
+test('多选右键可对齐与等距分布', async (t) => {
+  const extra = { ...SHOTS[2]!, id: 'shot-4', seq: 4, x: 950, y: 300, prompt: '收尾', assetIds: [] }
+  const harness = boot(t, [extra])
+  await harness.waitFor(() => harness.dom.window.document.querySelectorAll('.node').length === 4)
+  const document = harness.dom.window.document
+
+  harness.window.dispatchEvent(new harness.window.KeyboardEvent('keydown', {
+    key: 'a',
+    ctrlKey: true,
+    bubbles: true,
+    cancelable: true,
+  }))
+  assert.equal(document.querySelectorAll('.node.selected').length, 4)
+  assert.ok(document.getElementById('menu') !== null)
+
+  const menu = document.getElementById('menu') as HTMLElement
+  mouse(harness.window, document.querySelector('.node[data-id="shot-1"]') as HTMLElement, 'contextmenu', { button: 2, clientX: 200, clientY: 200 })
+  const labels = Array.from(menu.querySelectorAll('button')).map((button) => button.textContent)
+  for (const label of ['左对齐', '水平居中', '右对齐', '顶对齐', '垂直居中', '底对齐', '水平等距', '垂直等距']) {
+    assert.ok(labels.includes(label), `节点菜单缺少「${label}」`)
+  }
+
+  mouse(harness.window, buttonByText(menu, '顶对齐'), 'click', { button: 0 })
+  await harness.waitFor(() => harness.shots.every((shot) => shot.y === 100))
+
+  mouse(harness.window, document.querySelector('.node[data-id="shot-1"]') as HTMLElement, 'contextmenu', { button: 2, clientX: 200, clientY: 200 })
+  mouse(harness.window, buttonByText(menu, '水平等距'), 'click', { button: 0 })
+  await harness.waitFor(() => harness.shots.map((shot) => shot.x).join(',') === '100,383,667,950')
+})
+
+test('空白处菜单可以导出 Markdown 分镜表', async (t) => {
+  const harness = boot(t)
+  await harness.waitFor(() => harness.dom.window.document.querySelectorAll('.node').length === 3)
+  const document = harness.dom.window.document
+
+  mouse(harness.window, document.getElementById('viewport') as HTMLElement, 'contextmenu', { button: 2, clientX: 900, clientY: 600 })
+  const menu = document.getElementById('menu') as HTMLElement
+  mouse(harness.window, buttonByText(menu, '导出分镜清单'), 'click', { button: 0 })
+  await harness.waitFor(() => harness.blobs.length === 1)
+
+  const text = await new Promise<string>((resolve, reject) => {
+    const reader = new harness.window.FileReader()
+    reader.onload = () => resolve(String(reader.result))
+    reader.onerror = () => reject(new Error('读取导出的分镜表失败'))
+    reader.readAsText(harness.blobs[0] as Blob)
+  })
+  assert.match(text, /^# demo/)
+  assert.match(text, /\| 1 \| 图片 \| 雨夜霓虹街头 \|/)
+  assert.match(text, /\| 3 \| 视频 \| 镜头推近 \|/)
+  assert.match(text, /\| 6s \|/, '视频节点导出带时长')
+  assert.match(text, /参考 图片1/, '参考关系写进表格')
+})
+
+test('生成期间有输入焦点时，状态变化仍会撤掉进度遮罩', async (t) => {
+  const harness = boot(t)
+  await harness.waitFor(() => harness.dom.window.document.querySelectorAll('.node').length === 3)
+  const document = harness.dom.window.document
+  const typing = document.getElementById('composerInput') as HTMLTextAreaElement
+  typing.focus()
+
+  const running = harness.shots[1]!
+  running.status = 'generating'
+  running.jobId = 'job-2'
+  mouse(harness.window, document.getElementById('refreshStatus') as HTMLElement, 'click', { button: 0 })
+  await harness.waitFor(() => !!document.querySelector('.node[data-id="shot-2"] .node-progress'))
+
+  running.status = 'failed'
+  running.jobId = ''
+  running.error = '额度不足，请充值后重试'
+  mouse(harness.window, document.getElementById('refreshStatus') as HTMLElement, 'click', { button: 0 })
+  await harness.waitFor(() => !document.querySelector('.node[data-id="shot-2"] .node-progress'))
+
+  const node = document.querySelector('.node[data-id="shot-2"]') as HTMLElement
+  assert.equal(node.querySelector('.badge')?.textContent, '失败')
+  assert.match(node.querySelector('.node-error')?.textContent ?? '', /额度不足/)
+  assert.equal(document.activeElement, typing, '状态回流不应打断正在输入的提示词')
+  assert.equal(node.querySelector('.node-actions button')?.textContent, '生成画面')
+})
+
+test('生成中的轮询不会把正在拖动的节点弹回原位', async (t) => {
+  const harness = boot(t)
+  await harness.waitFor(() => harness.dom.window.document.querySelectorAll('.node').length === 3)
+  const document = harness.dom.window.document
+
+  mouse(harness.window, buttonByText(document.querySelector('.node[data-id="shot-2"]') as HTMLElement, '生成画面'), 'click', { button: 0 })
+  await harness.waitFor(() => !!document.querySelector('.node[data-id="shot-2"] .node-progress'))
+
+  const node = document.querySelector('.node[data-id="shot-3"]') as HTMLElement
+  mouse(harness.window, node.querySelector('.node-cap') as HTMLElement, 'mousedown', { button: 0, clientX: 800, clientY: 400 })
+  mouse(harness.window, harness.window, 'mousemove', { clientX: 900, clientY: 500 })
+  const left = node.style.left
+  assert.notEqual(left, '700px', '拖动应立即改变节点位置')
+
+  // 等一轮轮询（1.8s）跑完，确认它没有用服务端坐标覆盖拖动中的节点。
+  await new Promise((resolve) => setTimeout(resolve, 2400))
+  assert.equal((document.querySelector('.node[data-id="shot-3"]') as HTMLElement).style.left, left, '轮询不应把拖动中的节点弹回')
+
+  mouse(harness.window, harness.window, 'mouseup', { clientX: 900, clientY: 500 })
+  await harness.waitFor(() => harness.requests.some((request) => request.path.includes('/shots/positions')))
+  const items = lastBody(harness, '/shots/positions').items as Array<{ id: string; x: number }>
+  assert.equal(items[0]?.x, Math.round((Number(left.replace('px', '')))))
+})
+
+test('未选中只展示图片，点击后浮出操作条并能预览大图', async (t) => {
+  const harness = boot(t)
+  await harness.waitFor(() => harness.dom.window.document.querySelectorAll('.node').length === 3)
+  const document = harness.dom.window.document
+  const node = document.querySelector('.node[data-id="shot-1"]') as HTMLElement
+
+  assert.ok(node.classList.contains('collapsed'), '未选中时应收起参数区，只展示画面')
+  assert.ok(!node.classList.contains('selected'))
+
+  const tools = node.querySelector('.node-tools') as HTMLElement
+  const labels = Array.from(tools.querySelectorAll('button')).map((button) => button.getAttribute('aria-label'))
+  for (const label of ['预览', '下载', '变体', '转视频', 'AI 修图', '复制', '删除']) {
+    assert.ok(labels.includes(label), `操作条缺少「${label}」`)
+  }
+
+  mouse(harness.window, node, 'mousedown', { button: 0 })
+  assert.ok(node.classList.contains('selected'), '点击后应选中')
+  assert.ok(!node.classList.contains('collapsed'), '选中后应展开参数与操作区')
+
+  const preview = tools.querySelector('button[aria-label="预览"]') as HTMLButtonElement
+  mouse(harness.window, preview, 'click', { button: 0 })
+  await harness.waitFor(() => !(document.getElementById('previewModal') as HTMLElement).hidden)
+  assert.equal((document.getElementById('previewHint') as HTMLElement).textContent, '图片1')
+})

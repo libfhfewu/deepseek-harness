@@ -1,0 +1,22 @@
+{
+  "name": "dsh-custom-canvas",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "视频创作画布：无限画布分镜编排与逐镜生图，复用创作中心与统一素材库。",
+  "main": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./client": "./src/client.js",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar"
+      ]
+    }
+  }
+}

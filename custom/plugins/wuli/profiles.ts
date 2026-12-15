@@ -8,6 +8,33 @@ export interface Profile {
   key: string
 }
 
+/** Stored credential record of one model family; only `grant` records carry switchable profiles. */
+interface StoredRecord {
+  kind?: string
+  payload?: unknown
+  env?: { BASE_URL?: string; MODEL?: string }
+  key?: string
+}
+
+/** Keep only rows that carry the fields a request needs. */
+function validRows(rows: unknown): Profile[] {
+  if (!Array.isArray(rows)) return []
+  return rows.filter((row): row is Profile =>
+    Boolean(row) &&
+    typeof row.id === 'string' &&
+    typeof row.model === 'string' &&
+    typeof row.baseUrl === 'string' &&
+    typeof row.key === 'string',
+  )
+}
+
+/** Read a family's profiles, keeping the pre-`grant` single-profile record readable. */
+export function recordProfiles(record: StoredRecord | undefined | null): Profile[] {
+  if (!record) return []
+  if (record.kind === 'grant') return validRows((record.payload as { models?: unknown } | undefined)?.models)
+  return [{ id: 'legacy', baseUrl: record.env?.BASE_URL ?? '', model: record.env?.MODEL ?? '', key: record.key ?? '' }]
+}
+
 /** Return the currently selected model and all switchable choices without credentials. */
 export function profileView(rows: Profile[]) {
   const models = rows.map(({ id, model, baseUrl, key }) => ({ id, model, baseUrl, hasKey: Boolean(key) }))

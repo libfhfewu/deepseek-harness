@@ -1,14 +1,8 @@
 import { registerStudioSkills } from './studio-skills.js'
-import { changeProfiles, profileView, ProfileError } from './profiles.ts'
+import { changeProfiles, profileView, recordProfiles, ProfileError } from './profiles.ts'
 
 /** Local creation defaults. Store the endpoint and its credential in one atomic record. */
 const kinds = ['image', 'video', 'speech']
-
-function profiles(record) {
-  if (!record) return []
-  if (record.kind === 'grant') return record.payload.models
-  return [{ id: 'legacy', baseUrl: record.env.BASE_URL, model: record.env.MODEL, key: record.key ?? '' }]
-}
 
 function validAddress(value) {
   if (!URL.canParse(value)) return false
@@ -17,12 +11,29 @@ function validAddress(value) {
   return url.protocol === 'https:' || (url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))
 }
 
-async function probe(record) {
+/** 从用户填写的完整端点或根地址推导出 /models 探测地址，避免拼出 /video_generation/models 等无效路径。 */
+function modelsProbeUrl(baseUrl) {
+  const clean = baseUrl.replace(/\/+$/, '')
+  const stripped = clean
+    .replace(/\/images\/(?:generations|edits)$/i, '')
+    .replace(/\/image_generation$/i, '')
+    .replace(/\/video_generation$/i, '')
+    .replace(/\/videos$/i, '')
+    .replace(/\/audio\/speech$/i, '')
+    .replace(/\/t2a_v2$/i, '')
+  if (/minimax/i.test(stripped)) {
+    const base = stripped.replace(/\/v[12]$/i, '')
+    return `${base}/v1/models`
+  }
+  return `${stripped}/models`
+}
+
+async function probe(record, kind) {
   if (!record) return { status: 'missing' }
   const { baseUrl, model } = record
   if (!validAddress(baseUrl) || !model) return { status: 'missing' }
   try {
-    const response = await fetch(`${baseUrl.replace(/\/+$/, '')}/models`, {
+    const response = await fetch(modelsProbeUrl(baseUrl), {
       headers: record.key ? { Authorization: `Bearer ${record.key}` } : {},
       redirect: 'error', signal: AbortSignal.timeout(10000),
     })
@@ -32,6 +43,10 @@ async function probe(record) {
     }
     const { data } = await response.json()
     if (!Array.isArray(data)) return { status: 'unsupported' }
+    // MiniMax 的 /v1/models 仅返回文本模型，不包含图片/视频/语音模型；200 OK 即代表鉴权与网络均通过
+    if (/minimax/i.test(baseUrl) && (kind === 'image' || kind === 'video' || kind === 'speech')) {
+      return { status: 'listed' }
+    }
     return { status: data.some(item => item?.id === model) ? 'listed' : 'unlisted' }
   } catch (error) {
     return { status: error instanceof SyntaxError ? 'unsupported' : 'offline' }
@@ -91,7 +106,7 @@ export function apply(ctx, config = {}) {
             res.end(JSON.stringify(result))
           }
           try {
-            if (req.method === 'GET') return send(200, profileView(profiles(await host.credentials.readRecord(id))))
+            if (req.method === 'GET') return send(200, profileView(recordProfiles(await host.credentials.readRecord(id))))
             if (req.method !== 'POST' || req.headers['content-type'] !== 'application/json') return send(400)
             const chunks = []
             let size = 0
@@ -102,13 +117,13 @@ export function apply(ctx, config = {}) {
             }
             const body = JSON.parse(Buffer.concat(chunks).toString())
             if (body?.action === 'test') {
-              const rows = profiles(await host.credentials.readRecord(id))
-              return send(200, await probe(body.id ? rows.find(row => row.id === body.id) : rows[0]))
+              const rows = recordProfiles(await host.credentials.readRecord(id))
+              return send(200, await probe(body.id ? rows.find(row => row.id === body.id) : rows[0], kind))
             }
             const saved = await host.credentials.modifyRecord(id, async current => ({
-              kind: 'grant', payload: { models: changeProfiles(profiles(current), body) },
+              kind: 'grant', payload: { models: changeProfiles(recordProfiles(current), body) },
             }))
-            send(200, profileView(profiles(saved)))
+            send(200, profileView(recordProfiles(saved)))
           } catch (error) {
             send(error instanceof SyntaxError || error instanceof ProfileError ? 400 : 500)
           }

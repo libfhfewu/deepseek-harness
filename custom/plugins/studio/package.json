@@ -1,0 +1,22 @@
+{
+  "name": "dsh-custom-studio",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "创作中心：图片生成任务队列与 /studio 工作台，复用统一素材库。",
+  "main": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./client": "./src/client.js",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar"
+      ]
+    }
+  }
+}

@@ -76,3 +76,25 @@
         rerankBaseUrl: !!js process.env.KB_RERANK_BASE_URL || ''
         rerankApiKey: !!js process.env.KB_RERANK_API_KEY || ''
         rerankModel: !!js process.env.KB_RERANK_MODEL || ''
+
+    # 7. 自研统一素材库（SQLite 元数据 + 内容寻址文件存储，图片/视频/音频/文档共用）
+    - id: custom-assets
+      name: '__REPO_ROOT__/custom/plugins/assets/src/index.ts'
+      config:
+        dbPath: '__REPO_ROOT__/custom/.dsh-dev/assets/assets.sqlite'
+        rootDir: '__REPO_ROOT__/custom/.dsh-dev/assets/files'
+
+    # 8. 自研创作中心（图片生成任务队列 + /studio 工作台）
+    - id: custom-studio
+      name: '__REPO_ROOT__/custom/plugins/studio/src/index.ts'
+      config:
+        dbPath: '__REPO_ROOT__/custom/.dsh-dev/studio/studio.sqlite'
+        concurrency: 2
+        requestTimeoutMs: 180000
+        defaultPreset: openai-compatible
+
+    # 9. 自研视频创作画布（无限画布分镜编排，逐镜复用图片生成队列与素材库）
+    - id: custom-canvas
+      name: '__REPO_ROOT__/custom/plugins/canvas/src/index.ts'
+      config:
+        dbPath: '__REPO_ROOT__/custom/.dsh-dev/canvas/canvas.sqlite'
