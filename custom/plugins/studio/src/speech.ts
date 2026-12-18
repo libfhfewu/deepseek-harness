@@ -1,0 +1,81 @@
+/**
+ * 语音合成的请求构造与响应解码。
+ *
+ * 系统设置里的「语音合成」模型有两类协议：MiniMax 的 `t2a_v2` 返回十六进制编码的
+ * 音频，OpenAI 兼容服务直接返回二进制。这里只处理协议差异，不持有密钥。
+ */
+
+/** MiniMax 默认音色，用户没有单独选择音色时使用。 */
+export const DEFAULT_MINIMAX_VOICE = 'male-qn-qingse'
+
+/** MiniMax 返回体里音频的编码方式。 */
+interface SpeechResponse {
+  /** 服务商返回体是否为十六进制音频。 */
+  encoding: 'hex' | 'binary'
+}
+
+/** 一次语音合成请求：地址、请求参数与响应编码。 */
+export interface SpeechRequest extends SpeechResponse {
+  url: string
+  init: { method: 'POST'; headers: Record<string, string>; body: string }
+}
+
+/** 判断服务地址是否为 MiniMax 的语音合成协议。 */
+export function isMiniMaxHost(baseUrl: string): boolean {
+  return /minimax/i.test(baseUrl)
+}
+
+/**
+ * 构造语音合成请求。
+ * @param baseUrl - 模型配置里的服务地址，末尾斜杠会被去掉。
+ * @param model - 模型名。
+ * @param apiKey - 服务密钥，只放进请求头。
+ * @param text - 要合成的台词。
+ * @returns 请求地址、初始化参数与响应编码。
+ */
+export function buildSpeechRequest(baseUrl: string, model: string, apiKey: string, text: string): SpeechRequest {
+  const base = baseUrl.replace(/\/+$/, '')
+  const headers = { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' }
+  if (isMiniMaxHost(base)) {
+    return {
+      url: `${base}/t2a_v2`,
+      encoding: 'hex',
+      init: {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          model,
+          text,
+          stream: false,
+          voice_setting: { voice_id: DEFAULT_MINIMAX_VOICE, speed: 1, vol: 1, pitch: 0 },
+          audio_setting: { sample_rate: 32000, bitrate: 128000, format: 'mp3', channel: 1 },
+        }),
+      },
+    }
+  }
+  return {
+    url: `${base}/audio/speech`,
+    encoding: 'binary',
+    init: {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ model, input: text, voice: 'alloy', response_format: 'mp3' }),
+    },
+  }
+}
+
+/**
+ * 从 MiniMax 返回体里取出音频字节。
+ * @param payload - 解析后的 JSON 返回体。
+ * @returns 音频字节；服务商没有返回音频时给出原因。
+ */
+export function decodeMiniMaxSpeech(payload: unknown): { bytes: Uint8Array } | { error: string } {
+  const body = (payload ?? {}) as Record<string, unknown>
+  const data = body.data as Record<string, unknown> | undefined
+  const hex = typeof data?.audio === 'string' ? data.audio : ''
+  if (!hex) {
+    const base = body.base_resp as Record<string, unknown> | undefined
+    return { error: String(base?.status_msg ?? '服务商没有返回音频') }
+  }
+  return { bytes: new Uint8Array(Buffer.from(hex, 'hex')) }
+}

@@ -1,13 +1,39 @@
 import { Service, type Context } from '@deepseek-ai/cordis'
+import { readFileSync } from 'node:fs'
 import type {} from '@deepseek-ai/dsh-host-webserver'
+import type AttachmentStore from '../../../../packages/attachment/attachment/src/index.ts'
+import type { ImageAttachmentRef, ImageMediaType } from '../../../../packages/attachment/attachment/src/index.ts'
 import type { AssetsService } from '../../assets/src/index.ts'
+import type { AssetMeta } from '../../assets/src/types.ts'
 import type { StudioService } from '../../studio/src/index.ts'
+import { collectRenderShots, extractVideoFrame, locateFfmpeg, renderSegments, type RenderSegment } from './render.ts'
+import { parsePlan, PLAN_SYSTEM_PROMPT, type PlanResult } from './plan.ts'
+import { CRITIQUE_SYSTEM_PROMPT, parseCritique, type CritiqueResult } from './critique.ts'
 import { StoryboardStore } from './store.ts'
 import { isShotType, type CanvasConfig, type Project, type Shot, type ShotInput, type ShotPatch, type ShotType } from './types.ts'
 import { handleCanvasApiRequest, handleCanvasPageRequest, CanvasRequestError } from './web-api.ts'
 
 /** 本地上传单个文件的体积上限。 */
 const MAX_UPLOAD_BYTES = 24 * 1024 * 1024
+
+/** 对话模型的最小接口：只用到默认路由、调用配置与流式补全。 */
+interface ChatRuntime {
+  controller: { catalog(): Promise<{ default?: { provider?: string; model?: string } }> }
+  llm: {
+    resolveCallConfig(input: { provider: string; model: string }): Promise<{ provider: string; model: string }>
+    stream(input: {
+      provider: string
+      model: string
+      system: string
+      messages: Array<{
+        role: 'user'
+        content: Array<{ type: 'text'; text: string } | { type: 'image'; attachment: ImageAttachmentRef }>
+      }>
+      maxTokens: number
+      signal: AbortSignal
+    }): AsyncIterable<{ type: string; text?: string }>
+  }
+}
 
 /** 一套可用的图片模型配置，来自创作中心。 */
 export interface CanvasProfileCapability {
@@ -30,6 +56,21 @@ export interface CanvasCapability extends CanvasProfileCapability {
   profiles: CanvasProfileCapability[]
   /** 视频生成能力，来自系统设置里的「视频生成」模型配置。 */
   video: CanvasVideoCapability
+  /** 语音合成能力，来自系统设置里的「语音合成」模型配置。 */
+  speech: CanvasSpeechCapability
+}
+
+/** 一套可用的语音合成模型配置，来自创造中心。 */
+export interface CanvasSpeechProfileCapability {
+  id: string
+  model: string
+  providerLabel: string
+}
+
+/** 画布音频节点依赖的语音合成能力；没有配置时为 `configured: false`。 */
+export interface CanvasSpeechCapability {
+  configured: boolean
+  profiles: CanvasSpeechProfileCapability[]
 }
 
 /** 一套可用的视频模型配置，来自创作中心。 */
@@ -70,6 +111,10 @@ export class StoryboardService extends Service<CanvasConfig> {
   private readonly assets: AssetsService
   private readonly studio: StudioService
   readonly store: StoryboardStore
+  /** ffmpeg 路径；空字符串表示从 PATH 与常见安装目录查找。 */
+  private readonly ffmpegPath: string
+  private chat?: ChatRuntime
+  private attachments?: AttachmentStore
 
   constructor(ctx: Context, config: CanvasConfig) {
     super(ctx, 'storyboard')
@@ -77,6 +122,7 @@ export class StoryboardService extends Service<CanvasConfig> {
     this.assets = ctx.assets as AssetsService
     this.studio = ctx.studio as StudioService
     this.store = new StoryboardStore(config.dbPath)
+    this.ffmpegPath = config.ffmpegPath?.trim() ?? ''
 
     ctx.effect(() => {
       console.log(`[canvas] 视频创作画布已就绪 | ${config.dbPath}`)
@@ -86,6 +132,21 @@ export class StoryboardService extends Service<CanvasConfig> {
       }
     })
     ctx.inject(['webServer'], (host) => this.registerWeb(host))
+    ctx.inject(['modelController', 'llm'], (host) => {
+      this.chat = {
+        controller: host.modelController as ChatRuntime['controller'],
+        llm: host.llm as ChatRuntime['llm'],
+      }
+      host.effect(() => () => {
+        this.chat = undefined
+      })
+    })
+    ctx.inject(['attachments'], (host) => {
+      this.attachments = host.attachments as AttachmentStore
+      host.effect(() => () => {
+        this.attachments = undefined
+      })
+    })
   }
 
   /** 挂载 `/canvas` 页面与 `/canvas-api` 接口。 */
@@ -123,6 +184,9 @@ export class StoryboardService extends Service<CanvasConfig> {
       deleteShot: (id: string) => this.store.deleteShot(id),
       generateShot: (id: string, count?: number) => this.generateShot(id, count),
       generateProject: (id: string) => this.generateProject(id),
+      renderFilm: (id: string) => this.renderFilm(id),
+      planStoryboard: (idea: string, count?: number) => this.planStoryboard(idea, count),
+      critiqueShot: (id: string) => this.critiqueShot(id),
       duplicateShot: (id: string, x?: number, y?: number) => this.duplicateShot(id, x, y),
       cancelShot: (id: string) => this.cancelShot(id),
       shotFromAsset: (projectId: string, assetId: string, x: number, y: number) =>
@@ -177,6 +241,7 @@ export class StoryboardService extends Service<CanvasConfig> {
       supportsReference: row.supportsReference === true,
     }))
     const video = videoCapabilityOf(overview.videoProfiles)
+    const speech = speechCapabilityOf(overview.speechProfiles)
     const active = profiles[0]
     if (!active) {
       return {
@@ -191,6 +256,7 @@ export class StoryboardService extends Service<CanvasConfig> {
         supportsReferenceLines: false,
         profiles: [],
         video,
+        speech,
       }
     }
     return {
@@ -200,6 +266,7 @@ export class StoryboardService extends Service<CanvasConfig> {
       supportsReferenceLines: active.supportsReference,
       profiles,
       video,
+      speech,
     }
   }
 
@@ -279,6 +346,7 @@ export class StoryboardService extends Service<CanvasConfig> {
     const shot = this.store.getShot(id)
     if (!shot) throw new CanvasRequestError(404, '镜头不存在，请刷新画布')
     if (shot.type === 'video') return this.generateVideoShot(shot)
+    if (shot.type === 'audio') return this.generateAudioShot(shot)
     if (shot.type !== 'image') {
       throw new CanvasRequestError(
         409,
@@ -303,6 +371,46 @@ export class StoryboardService extends Service<CanvasConfig> {
       profileId: profile.id,
     })
     return this.store.updateShot(id, { status: 'generating', jobId: job.id, size: sizeId, error: '' }) ?? shot
+  }
+
+  /**
+   * 把音频节点的台词读成配音并写回素材库。
+   * @param shot - 目标音频节点。
+   * @returns 更新后的镜头。
+   */
+  private async generateAudioShot(shot: Shot): Promise<Shot> {
+    const text = (shot.text || shot.prompt).trim()
+    if (!text) throw new CanvasRequestError(400, '音频节点需要先在正文写台词')
+    const speech = (await this.capability()).speech
+    if (!speech.configured) {
+      throw new CanvasRequestError(409, '尚未配置语音合成模型，请先在「系统设置 → 模型 → 语音合成」中添加')
+    }
+    this.store.updateShot(shot.id, { status: 'generating', error: '' })
+    try {
+      const audio = await this.studio.synthesizeSpeech({ text, profileId: shot.params.speechModelId })
+      const asset = this.assets.put({
+        bytes: audio.bytes,
+        kind: 'audio',
+        mime: audio.mediaType,
+        ext: audio.ext,
+        title: `${text.slice(0, 16)}${text.length > 16 ? '…' : ''}`,
+        provider: 'canvas',
+        model: audio.model,
+        source: 'generated',
+        params: { projectId: shot.projectId },
+      })
+      return (
+        this.store.updateShot(shot.id, {
+          status: 'ready',
+          assetIds: [...shot.assetIds, asset.id],
+          error: '',
+        }) ?? shot
+      )
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      this.store.updateShot(shot.id, { status: 'failed', error: message })
+      throw error instanceof CanvasRequestError ? error : new CanvasRequestError(502, message)
+    }
   }
 
   /**
@@ -494,6 +602,197 @@ export class StoryboardService extends Service<CanvasConfig> {
     }
     return { queued, skipped }
   }
+
+  /**
+   * 把画布上的图片与视频镜头按序号拼成一条成片，并写入素材库。
+   *
+   * 每段素材先统一到 1280×720、30fps；图片镜头按自身时长生成静帧。
+   * 没有可用素材时明确报错，ffmpeg 缺失时返回带安装提示的 503。
+   * @param projectId - 项目标识。
+   * @returns 成片素材与拼接的镜头数。
+   */
+  async renderFilm(projectId: string): Promise<{ asset: AssetMeta; segments: number }> {
+    const project = this.store.getProject(projectId)
+    if (!project) throw new CanvasRequestError(404, '项目不存在')
+    const picks = collectRenderShots(this.reconcile(this.store.listShots(projectId)))
+    if (picks.length === 0) throw new CanvasRequestError(409, '还没有可用的镜头素材，先生成图片或视频')
+
+    const segments: RenderSegment[] = []
+    for (const pick of picks) {
+      const location = this.assets.locate(pick.assetId)
+      if (!location) continue
+      const audio = pick.audioAssetId ? this.assets.locate(pick.audioAssetId) : undefined
+      segments.push({
+        shotId: pick.shot.id,
+        kind: pick.shot.type === 'video' ? 'video' : 'image',
+        path: location.path,
+        duration: pick.shot.duration,
+        audioPath: audio?.path,
+      })
+    }
+    if (segments.length === 0) throw new CanvasRequestError(409, '镜头引用的素材文件已丢失，请重新生成')
+
+    let bin: string
+    try {
+      bin = locateFfmpeg(this.ffmpegPath)
+    } catch (error) {
+      throw new CanvasRequestError(503, error instanceof Error ? error.message : String(error))
+    }
+
+    const result = await renderSegments(bin, segments)
+    const asset = this.assets.put({
+      bytes: result.bytes,
+      kind: 'video',
+      mime: 'video/mp4',
+      ext: 'mp4',
+      title: `${project.title} · 成片`,
+      provider: 'canvas',
+      model: 'ffmpeg',
+      source: 'derived',
+      params: { projectId, shots: segments.map((segment) => segment.shotId) },
+    })
+    return { asset, segments: result.segments }
+  }
+
+  /**
+   * 用当前对话模型把一句话想法拆成镜头草稿，只返回草稿，不改动画布。
+   *
+   * 模型输出经 {@link parsePlan} 校验：提示词为空的镜头丢弃，引用越界清为 0，
+   * 视频时长收敛到 6 或 10 秒。模型不可用或未选模型时给出可读错误。
+   * @param idea - 一句话想法。
+   * @param count - 期望的镜头数，按上限收敛。
+   * @returns 可直接创建节点的分镜草稿。
+   */
+  async planStoryboard(idea: string, count?: number): Promise<PlanResult> {
+    const text = idea.trim()
+    if (!text) throw new CanvasRequestError(400, '先写一句想法再生成分镜')
+    if (text.length > 600) throw new CanvasRequestError(400, '想法太长了，请控制在 600 字以内')
+    if (!this.chat) throw new CanvasRequestError(503, '对话模型不可用，暂时无法生成分镜')
+    const catalog = await this.chat.controller.catalog()
+    const route = catalog.default
+    if (!route?.provider || !route.model) {
+      throw new CanvasRequestError(409, '尚未选择对话模型，请先在会话里选好模型再回来生成分镜')
+    }
+    const resolved = await this.chat.llm.resolveCallConfig({ provider: route.provider, model: route.model })
+    const limit = Math.min(Math.max(Math.trunc(count ?? 5), 1), 10)
+    let output = ''
+    try {
+      for await (const chunk of this.chat.llm.stream({
+        provider: resolved.provider,
+        model: resolved.model,
+        system: PLAN_SYSTEM_PROMPT,
+        messages: [{ role: 'user', content: [{ type: 'text', text: `想法：${text}\n请输出 ${limit} 个镜头。` }] }],
+        maxTokens: 1600,
+        signal: AbortSignal.timeout(90_000),
+      })) {
+        if (chunk.type === 'text-delta' && typeof chunk.text === 'string') output += chunk.text
+      }
+    } catch (error) {
+      throw new CanvasRequestError(502, `生成分镜失败：${error instanceof Error ? error.message : String(error)}`)
+    }
+    try {
+      return parsePlan(output, limit)
+    } catch (error) {
+      throw new CanvasRequestError(502, error instanceof Error ? error.message : String(error))
+    }
+  }
+
+  /**
+   * 用当前对话模型评审一个镜头的提示词与参数，不改动镜头本身。
+   *
+   * 评审只覆盖文字与参数层面：画面描述、运镜、光线、与参考镜头的连贯性；
+   * 不会假装查看过生成的画面。
+   * @param shotId - 镜头标识。
+   * @returns 评分、结论、优点、问题与改写建议。
+   */
+  async critiqueShot(shotId: string): Promise<CritiqueResult> {
+    const shot = this.store.getShot(shotId)
+    if (!shot) throw new CanvasRequestError(404, '镜头不存在')
+    const prompt = (shot.prompt || shot.text).trim()
+    if (!prompt) throw new CanvasRequestError(409, '这个镜头还没有提示词，没有可评审的内容')
+    if (!this.chat) throw new CanvasRequestError(503, '对话模型不可用，暂时无法评审')
+    const catalog = await this.chat.controller.catalog()
+    const route = catalog.default
+    if (!route?.provider || !route.model) {
+      throw new CanvasRequestError(409, '尚未选择对话模型，请先在会话里选好模型再回来评审')
+    }
+    const resolved = await this.chat.llm.resolveCallConfig({ provider: route.provider, model: route.model })
+    const reference = shot.refShotId ? this.store.getShot(shot.refShotId) : undefined
+    const lines = [
+      `镜头类型：${shot.type}`,
+      `时长：${shot.duration} 秒`,
+      `提示词：${prompt}`,
+      shot.negativePrompt ? `反向提示词：${shot.negativePrompt}` : '',
+      reference ? `参考镜头：${(reference.prompt || reference.text || '').trim() || '（无提示词）'}` : '',
+      shot.assetIds.length > 0 ? '这个镜头已经生成过画面。' : '这个镜头还没有画面。',
+    ].filter(Boolean)
+    const content: Array<{ type: 'text'; text: string } | { type: 'image'; attachment: ImageAttachmentRef }> = [
+      { type: 'text', text: lines.join('\n') },
+    ]
+    let withImage = false
+    const assetId = shot.assetIds[shot.assetIds.length - 1]
+    if (assetId && this.attachments) {
+      const preview = await this.shotPreviewImage(shot, assetId)
+      if (preview) {
+        try {
+          const [ref] = await this.attachments.saveImages([
+            { data: preview.bytes, mediaType: preview.mediaType, name: `shot-${shot.seq}` },
+          ])
+          content.push({ type: 'image', attachment: ref })
+          withImage = true
+        } catch {
+          // 素材超过附件服务的字节或像素上限时跳过图片，评审退回纯文本。
+        }
+      }
+    }
+    let output = ''
+    try {
+      for await (const chunk of this.chat.llm.stream({
+        provider: resolved.provider,
+        model: resolved.model,
+        system: CRITIQUE_SYSTEM_PROMPT,
+        messages: [{ role: 'user', content }],
+        maxTokens: 900,
+        signal: AbortSignal.timeout(60_000),
+      })) {
+        if (chunk.type === 'text-delta' && typeof chunk.text === 'string') output += chunk.text
+      }
+    } catch (error) {
+      throw new CanvasRequestError(502, `评审失败：${error instanceof Error ? error.message : String(error)}`)
+    }
+    try {
+      return { ...parseCritique(output), withImage }
+    } catch (error) {
+      throw new CanvasRequestError(502, error instanceof Error ? error.message : String(error))
+    }
+  }
+
+  /**
+   * 取镜头最近一张素材的图像字节：图片直接读文件，视频抽一帧。
+   * @param shot - 镜头。
+   * @param assetId - 素材标识。
+   * @returns 图像字节与媒体类型；素材缺失、格式不支持或抽帧失败时为 undefined。
+   */
+  private async shotPreviewImage(
+    shot: Shot,
+    assetId: string,
+  ): Promise<{ bytes: Uint8Array; mediaType: ImageMediaType } | undefined> {
+    const location = this.assets.locate(assetId)
+    if (!location) return undefined
+    if (shot.type === 'video') {
+      let bin: string
+      try {
+        bin = locateFfmpeg(this.ffmpegPath)
+      } catch {
+        return undefined
+      }
+      const frame = await extractVideoFrame(bin, location.path)
+      return frame ? { bytes: frame, mediaType: 'image/png' } : undefined
+    }
+    const mime = location.mime
+    if (mime !== 'image/png' && mime !== 'image/jpeg' && mime !== 'image/webp' && mime !== 'image/gif') return undefined
+    return { bytes: new Uint8Array(readFileSync(location.path)), mediaType: mime }
+  }
 }
 
 /** 视频模型没有声明档位时的兜底时长。 */
@@ -527,6 +826,23 @@ export function videoCapabilityOf(value: unknown): CanvasVideoCapability {
     resolutions: active?.resolutions ?? DEFAULT_VIDEO_RESOLUTIONS,
     supportsFirstFrame: active?.supportsFirstFrame ?? false,
     profiles,
+  }
+}
+
+/**
+ * 把创作中心返回的语音合成模型配置收敛为画布能力。
+ * @param value - `studio.overview().speechProfiles`。
+ * @returns 语音合成能力；没有配置时为 `configured: false`。
+ */
+export function speechCapabilityOf(value: unknown): CanvasSpeechCapability {
+  const rows = Array.isArray(value) ? (value as Array<Record<string, unknown>>) : []
+  return {
+    configured: rows.length > 0,
+    profiles: rows.map((row) => ({
+      id: String(row.id),
+      model: String(row.model ?? ''),
+      providerLabel: String(row.providerLabel ?? '语音合成服务'),
+    })),
   }
 }
 

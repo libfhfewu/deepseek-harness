@@ -31,6 +31,9 @@ export interface CanvasApi {
   deleteShot(id: string): boolean
   generateShot(id: string, count?: number): Promise<unknown>
   generateProject(id: string): Promise<{ queued: number; skipped: number }>
+  renderFilm(id: string): Promise<unknown>
+  planStoryboard(idea: string, count?: number): Promise<unknown>
+  critiqueShot(id: string): Promise<unknown>
   duplicateShot(id: string, x?: number, y?: number): unknown
   cancelShot(id: string): unknown
   shotFromAsset(projectId: string, assetId: string, x: number, y: number): unknown
@@ -283,6 +286,22 @@ export async function handleCanvasApiRequest(api: CanvasApi, req: IncomingMessag
       }
       if (items.length === 0) throw new CanvasRequestError(400, 'items 不能为空')
       return sendJson(res, 200, { shots: api.updatePositions(items) })
+    }
+
+    if (pathname === '/canvas-api/critique' && method === 'POST') {
+      const body = await readJsonBody(req)
+      return sendJson(res, 200, { critique: await api.critiqueShot(required(body.id, 'id')) })
+    }
+
+    if (pathname === '/canvas-api/plan' && method === 'POST') {
+      const body = await readJsonBody(req)
+      const idea = required(body.idea, 'idea')
+      return sendJson(res, 200, { plan: await api.planStoryboard(idea, optionalNumber(body.count)) })
+    }
+
+    if (pathname === '/canvas-api/render' && method === 'POST') {
+      const body = await readJsonBody(req)
+      return sendJson(res, 200, await api.renderFilm(required(body.id, 'id')))
     }
 
     if (pathname === '/canvas-api/capability' && method === 'GET') {

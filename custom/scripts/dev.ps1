@@ -75,6 +75,8 @@ $resolvedPatch = $patchContent.Replace('__REPO_ROOT__', $RepoRootPosix)
 # 2. 注入隔离环境变量
 $env:DSH_HOME = $DevHome
 $env:DSH_DESKTOP_USER_DATA_DIR = $DevElectronUserData
+# 关闭桌面端自动检查更新（仅保留菜单/账户行的手动“检查更新”）
+$env:DSH_DESKTOP_UPDATE_AUTO_CHECK = 'off'
 
 Write-Host "[dev] DSH_HOME                  = $env:DSH_HOME" -ForegroundColor DarkCyan
 Write-Host "[dev] DSH_DESKTOP_USER_DATA_DIR = $env:DSH_DESKTOP_USER_DATA_DIR" -ForegroundColor DarkCyan

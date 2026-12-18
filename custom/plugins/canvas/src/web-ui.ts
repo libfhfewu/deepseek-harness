@@ -533,6 +533,131 @@ export function renderCanvasHtml(): string {
     .composer-foot select { width: auto; font-size: 11px; padding: 3px 6px; border-radius: 8px; }
     .composer-foot .spacer { margin-left: auto; }
     .composer-foot .summary { color: var(--muted); font-size: 11px; }
+    .drawer {
+      position: absolute;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      width: 320px;
+      display: flex;
+      flex-direction: column;
+      background: var(--panel);
+      border-left: 1px solid var(--border);
+      box-shadow: var(--shadow-lg);
+      z-index: 8;
+    }
+    .drawer-head {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border);
+    }
+    .drawer-tabs {
+      display: inline-flex;
+      gap: 2px;
+      padding: 2px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg-soft);
+    }
+    .drawer-tabs button {
+      border: 0;
+      background: transparent;
+      border-radius: 999px;
+      padding: 3px 11px;
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+    .drawer-tabs button:hover:not(:disabled) { color: var(--text); }
+    .drawer-tabs button.on { background: var(--primary-soft); color: var(--primary); font-weight: 650; }
+    .drawer-head .close { margin-left: auto; font-size: 11.5px; padding: 3px 8px; }
+    .drawer-pane {
+      flex: 1;
+      overflow: auto;
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      cursor: default;
+    }
+    .drawer-note { margin: 2px 2px 6px; color: var(--muted); font-size: 11.5px; }
+    .strip-card {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: var(--panel-2);
+      cursor: pointer;
+      transition: border-color 0.14s ease, background 0.14s ease;
+    }
+    .strip-card:hover { border-color: var(--border-strong); }
+    .strip-card.on { border-color: var(--primary); background: var(--primary-soft); }
+    .strip-card.drop { border-style: dashed; border-color: var(--primary); }
+    .strip-card.dragging { opacity: 0.45; }
+    .strip-seq {
+      width: 20px;
+      flex: none;
+      text-align: center;
+      font-family: "SFMono-Regular", Consolas, monospace;
+      font-size: 10px;
+      color: var(--muted);
+    }
+    .strip-thumb {
+      width: 46px;
+      height: 32px;
+      flex: none;
+      border-radius: 7px;
+      overflow: hidden;
+      background: var(--bg-soft);
+      display: grid;
+      place-items: center;
+    }
+    .strip-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .strip-thumb .type-chip { width: 18px; height: 18px; }
+    .strip-main { flex: 1; min-width: 0; }
+    .strip-title { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .strip-sub { color: var(--muted); font-size: 10px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .strip-sub.errored { color: var(--danger); white-space: normal; }
+    .strip-actions { display: flex; gap: 1px; flex: none; }
+    .strip-actions button {
+      border: 0;
+      background: transparent;
+      padding: 2px 5px;
+      border-radius: 6px;
+      color: var(--muted);
+      font-size: 11px;
+    }
+    .strip-actions button:hover:not(:disabled) { background: var(--panel-3); color: var(--text); }
+    .task-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--panel-2);
+    }
+    .task-row .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      flex: none;
+      background: var(--muted);
+    }
+    .task-row .dot.generating { background: var(--primary); box-shadow: 0 0 0 4px var(--primary-soft); }
+    .task-row .dot.failed { background: var(--danger); box-shadow: 0 0 0 4px var(--danger-soft); }
+    .drawer .empty-note {
+      padding: 26px 14px;
+      border: 1px dashed var(--border-strong);
+      border-radius: 12px;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.7;
+      text-align: center;
+    }
     .round {
       width: 26px;
       height: 26px;
@@ -642,6 +767,67 @@ export function renderCanvasHtml(): string {
     .modal-actions { display: flex; justify-content: flex-end; gap: 8px; align-items: center; }
     .modal-actions .status { margin-right: auto; color: var(--muted); font-size: 11px; }
     .picker { width: min(760px, 90vw); max-height: 78vh; }
+    .modal-card.plan { width: min(620px, 92vw); max-height: 84vh; }
+    .plan-row { display: flex; align-items: center; gap: 8px; }
+    .plan-label { color: var(--muted); font-size: 11.5px; flex: none; }
+    .plan-row .chips { flex: 1; }
+    .plan-row .chips button { padding: 3px 10px; font-size: 11px; border-radius: 999px; }
+    .plan-row .chips button.on { border-color: var(--primary); color: var(--primary); background: var(--primary-soft); }
+    .plan-list { display: flex; flex-direction: column; gap: 6px; overflow: auto; max-height: 44vh; min-height: 92px; }
+    .plan-empty {
+      margin: 0;
+      padding: 20px 12px;
+      border: 1px dashed var(--border-strong);
+      border-radius: 10px;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.7;
+      text-align: center;
+    }
+    .plan-shot {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--panel-2);
+    }
+    .plan-shot .seq {
+      width: 18px;
+      flex: none;
+      text-align: center;
+      font-family: "SFMono-Regular", Consolas, monospace;
+      font-size: 10px;
+      color: var(--muted);
+    }
+    .plan-shot input { flex: 1; min-width: 0; }
+    .plan-shot .meta { flex: none; font-size: 10px; color: var(--muted); }
+    .plan-shot .drop { border: 0; background: transparent; color: var(--muted); padding: 2px 6px; border-radius: 6px; }
+    .plan-shot .drop:hover:not(:disabled) { background: var(--panel-3); color: var(--danger); }
+    .plan-check { display: inline-flex; align-items: center; gap: 5px; margin-right: auto; color: var(--muted); font-size: 11.5px; }
+    .plan-check input { width: auto; }
+    .modal-card.critique { width: min(520px, 92vw); max-height: 82vh; }
+    .critique-body { display: flex; flex-direction: column; gap: 10px; overflow: auto; max-height: 58vh; }
+    .critique-score { display: flex; align-items: baseline; gap: 4px; }
+    .critique-score b { font-size: 30px; font-family: Georgia, "Songti SC", serif; line-height: 1; color: var(--primary); }
+    .critique-score span { color: var(--muted); font-size: 12px; }
+    .critique-score .critique-badge {
+      margin-left: 8px;
+      padding: 1px 7px;
+      border-radius: 999px;
+      border: 1px solid var(--primary);
+      color: var(--primary);
+      font-size: 10px;
+    }
+    .critique-summary { margin: 0; font-size: 12.5px; line-height: 1.7; }
+    .critique-block { display: flex; flex-direction: column; gap: 4px; }
+    .critique-block h4 { margin: 0; font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+    .critique-block ul { margin: 0; padding-left: 16px; display: flex; flex-direction: column; gap: 3px; }
+    .critique-block li { font-size: 12px; line-height: 1.65; }
+    .critique-block.ok li { color: var(--ok-text); }
+    .critique-block.warn li { color: var(--warn-text); }
+    .critique-block.hint p { margin: 0; font-size: 12px; line-height: 1.7; padding: 8px; border-radius: 8px; background: var(--bg-soft); border: 1px solid var(--border); }
     .picker .tabs { display: flex; gap: 6px; }
     .picker .grid {
       display: grid;
@@ -683,6 +869,8 @@ export function renderCanvasHtml(): string {
         <button type="button" id="generateAll">生成全部</button>
         <button type="button" id="autoLayout">自动整理</button>
       </span>
+      <button type="button" id="aiPlan" title="用一句话生成镜头序列">AI 分镜</button>
+      <button type="button" id="toggleDrawer" title="按镜头顺序查看分镜与生成任务">分镜</button>
       <button type="button" id="refreshStatus" class="ghost" title="立即拉取生成结果，不会改动节点">刷新状态</button>
       <button type="button" id="deleteSelected" class="ghost danger">删除选中</button>
       <span class="spacer"></span>
@@ -736,6 +924,23 @@ export function renderCanvasHtml(): string {
           <button type="button" id="composerSend" class="primary">生成</button>
         </div>
       </div>
+      <div class="drawer" id="drawer" hidden>
+        <div class="drawer-head">
+          <div class="drawer-tabs" id="drawerTabs">
+            <button type="button" data-pane="storyboard" class="on">分镜</button>
+            <button type="button" data-pane="tasks">任务</button>
+          </div>
+          <button type="button" id="drawerClose" class="ghost close">收起</button>
+        </div>
+        <div class="drawer-pane" id="storyboardPane">
+          <div id="storyboardStrip" style="display:flex;flex-direction:column;gap:6px"></div>
+        </div>
+        <div class="drawer-pane" id="tasksPane" hidden>
+          <p class="drawer-note" id="taskSummary"></p>
+          <div id="taskList" style="display:flex;flex-direction:column;gap:6px"></div>
+        </div>
+      </div>
+
       <div class="toast" id="toast" hidden></div>
     </div>
 
@@ -767,6 +972,39 @@ export function renderCanvasHtml(): string {
       </div>
     </div>
 
+    <div class="modal" id="planModal" hidden>
+      <div class="modal-card plan">
+        <h3>AI 分镜</h3>
+        <textarea id="planIdea" rows="3" placeholder="一句话描述想拍的内容，例如：雨夜霓虹街头，女孩追着一只发光的猫跑进巷子"></textarea>
+        <div class="plan-row">
+          <span class="plan-label">镜头数</span>
+          <div class="chips" id="planCount">
+            <button type="button" data-count="3">3</button>
+            <button type="button" data-count="5" class="on">5</button>
+            <button type="button" data-count="8">8</button>
+          </div>
+          <button type="button" id="planRun" class="primary">生成分镜</button>
+        </div>
+        <div class="plan-list" id="planList">
+          <p class="plan-empty">填一句想法，生成后先列成草稿，确认后再创建节点。</p>
+        </div>
+        <div class="modal-actions">
+          <label class="plan-check"><input type="checkbox" id="planGenerate" checked /> 创建后立即生成</label>
+          <button type="button" id="planClose" class="ghost">关闭</button>
+          <button type="button" id="planCreate" class="primary" disabled>创建镜头</button>
+        </div>
+      </div>
+    </div>
+    <div class="modal" id="critiqueModal" hidden>
+      <div class="modal-card critique">
+        <h3>镜头评审</h3>
+        <div class="critique-body" id="critiqueBody"></div>
+        <div class="modal-actions">
+          <button type="button" id="critiqueApply" class="ghost" disabled>用建议改写提示词</button>
+          <button type="button" id="critiqueClose" class="ghost">关闭</button>
+        </div>
+      </div>
+    </div>
     <div class="modal" id="previewModal" hidden>
       <div class="modal-card preview">
         <img id="previewImage" alt="作品预览" />
@@ -784,6 +1022,8 @@ export function renderCanvasHtml(): string {
       'use strict'
       var NODE_WIDTH = ${NODE_WIDTH}
       var NODE_HEIGHT = ${NODE_HEIGHT}
+      /** 右侧分镜抽屉宽度，与样式表里的 .drawer 保持一致。 */
+      var DRAWER_WIDTH = 320
       var state = {
         projects: [],
         project: null,
@@ -803,7 +1043,11 @@ export function renderCanvasHtml(): string {
         mediaIndex: {},
         nodeSizes: {},
         composer: { type: 'image', ratio: 'auto', count: 1, mentions: [] },
-        pickerKind: 'image'
+        pickerKind: 'image',
+        drawerPane: 'storyboard',
+        dragShotId: '',
+        rendering: false,
+        plan: { count: 5, shots: [], loading: false }
       }
 
       function q(id) { return document.getElementById(id) }
@@ -1208,6 +1452,7 @@ export function renderCanvasHtml(): string {
         measureNodes()
         renderLinks()
         renderSelection()
+        renderDrawer()
       }
 
       /** 界面用到的线性图标：统一 24 格视图，颜色跟随文字。 */
@@ -1223,6 +1468,7 @@ export function renderCanvasHtml(): string {
         download: ['M12 3v11', 'M8 10.2 12 14.2l4-4', 'M4 20h16'],
         layers: ['M12 3.2 3 8l9 4.8L21 8l-9-4.8Z', 'M3 12.4 12 17.2l9-4.8'],
         wand: ['M15 3.4l1 2.6 2.6 1-2.6 1-1 2.6-1-2.6-2.6-1 2.6-1 1-2.6Z', 'M3.4 20.6 12 12'],
+        spark: ['M12 3.2l1.9 5.1 5.1 1.9-5.1 1.9L12 17.2l-1.9-5.1L5 10.2l5.1-1.9L12 3.2Z'],
         copy: ['M9 9h11v11H9z', 'M4 15H3V4h11v1'],
         trash: ['M4 7h16', 'M10 7V4h4v3', 'M6.6 7 7.5 20h9l.9-13']
       }
@@ -1354,6 +1600,7 @@ export function renderCanvasHtml(): string {
         }
         if (type === 'image' || type === 'video') {
           tools.appendChild(toolButton('AI 修图', 'wand', function (event) { openRetouchMenu(event) }))
+          tools.appendChild(toolButton('评审', 'spark', function () { openCritique(shot.id) }))
         }
         tools.appendChild(toolButton('复制', 'copy', function () { duplicateShot(shot.id) }))
         tools.appendChild(toolButton('删除', 'trash', function () { deleteShots([shot.id]) }, 'danger'))
@@ -1428,7 +1675,7 @@ export function renderCanvasHtml(): string {
       function buildAudioMedia(media, shot) {
         var assetId = mediaAsset(shot)
         if (!assetId) {
-          mediaPlaceholder(media, 'audio', '还没有配音 · 可先上传本地音频')
+          mediaPlaceholder(media, 'audio', '还没有配音 · 在正文写台词后生成，或上传本地音频')
           return
         }
         var audio = el('audio')
@@ -1798,10 +2045,28 @@ export function renderCanvasHtml(): string {
         var modelBox = el('div')
         modelBox.appendChild(el('label', '', '音色模型'))
         var model = el('select')
-        model.disabled = true
-        model.appendChild(el('option', '', '未配置音频模型'))
+        model.setAttribute('data-field', 'speechModelId')
+        var speech = state.capability && state.capability.speech
+        var rows = speech && speech.profiles ? speech.profiles : []
+        rows.forEach(function (row) {
+          var option = el('option', '', row.providerLabel + ' · ' + row.model)
+          option.value = row.id
+          if ((shot.params.speechModelId || '') === row.id) option.selected = true
+          model.appendChild(option)
+        })
+        if (!rows.length) {
+          model.disabled = true
+          model.appendChild(el('option', '', '未配置语音合成模型'))
+        } else {
+          model.addEventListener('change', function () {
+            patchParams(shot, { speechModelId: model.value }).then(function () {
+              refreshNodeParams(shot)
+            })
+          })
+        }
         modelBox.appendChild(model)
         parent.appendChild(modelBox)
+        parent.appendChild(el('p', 'node-hint', '台词写在节点正文，点「生成配音」朗读；导出成片时会一起混音。'))
       }
 
       /** 展示参考关系与 @ 引用素材；没有参考时不占位。 */
@@ -1854,11 +2119,14 @@ export function renderCanvasHtml(): string {
           })
           actions.appendChild(makeVideo)
         } else if (type === 'audio') {
-          var pending = el('button', '', '生成配音')
-          pending.type = 'button'
-          pending.disabled = true
-          pending.title = '配音服务尚未接入'
-          actions.appendChild(pending)
+          var speak = el('button', 'primary', shot.assetIds.length ? '重新配音' : '生成配音')
+          speak.type = 'button'
+          speak.disabled = generating
+          speak.addEventListener('click', function (event) {
+            event.stopPropagation()
+            generateShot(shot.id)
+          })
+          actions.appendChild(speak)
         }
         var more = el('button', 'ghost', '更多')
         more.type = 'button'
@@ -1918,6 +2186,12 @@ export function renderCanvasHtml(): string {
         if (!node) return
         var viewRect = q('viewport').getBoundingClientRect()
         var rect = node.getBoundingClientRect()
+        var safeRight = viewRect.right - (q('drawer').hidden ? 0 : DRAWER_WIDTH) - 24
+        if (rect.right > safeRight) {
+          state.panX -= rect.right - safeRight
+          applyTransform()
+          rect = node.getBoundingClientRect()
+        }
         if (rect.height >= viewRect.height) return
         var safeTop = viewRect.top + 24
         var safeBottom = viewRect.bottom - 160
@@ -2096,6 +2370,7 @@ export function renderCanvasHtml(): string {
           window.addEventListener('mouseup', up)
         })
         viewport.addEventListener('wheel', function (event) {
+          if (event.target.closest && event.target.closest('.drawer')) return
           event.preventDefault()
           zoomAt(event.clientX, event.clientY, event.deltaY < 0 ? 1.08 : 1 / 1.08)
         }, { passive: false })
@@ -2322,6 +2597,7 @@ export function renderCanvasHtml(): string {
           menuItem(menu, '本地上传', function () { pickFile() })
           menuItem(menu, '自动整理', autoLayout)
           menuItem(menu, '导出分镜清单', exportStoryboard)
+          menuItem(menu, '导出成片（mp4）', exportFilm)
           menuItem(menu, '适应画布', fitView)
           menuItem(menu, '全选节点', function () {
             state.selected = state.shots.map(function (row) { return row.id })
@@ -2516,7 +2792,7 @@ export function renderCanvasHtml(): string {
               prompt: opts.prompt || '',
               text: opts.text || '',
               size: type === 'image' ? firstSizeId() : '',
-              duration: type === 'video' ? 6 : type === 'audio' ? 5 : 3,
+              duration: opts.duration || (type === 'video' ? 6 : type === 'audio' ? 5 : 3),
               params: initialParams(type, opts.params),
               refShotId: opts.refShotId || '',
               refAssetIds: opts.refAssetIds || [],
@@ -2924,6 +3200,229 @@ export function renderCanvasHtml(): string {
         }
       }
 
+      /* ---------- AI 分镜 ---------- */
+
+      function openPlan() {
+        if (!state.project) {
+          toast('请先新建画布', true)
+          return
+        }
+        q('planModal').hidden = false
+        renderPlan()
+        window.setTimeout(function () { q('planIdea').focus() }, 0)
+      }
+
+      function closePlan() {
+        q('planModal').hidden = true
+      }
+
+      /** 渲染草稿列表；为空时展示引导或生成中的文案。 */
+      function renderPlan() {
+        var host = q('planList')
+        host.textContent = ''
+        q('planCreate').disabled = state.plan.loading || state.plan.shots.length === 0
+        if (state.plan.shots.length === 0) {
+          host.appendChild(el('p', 'plan-empty', state.plan.loading
+            ? '正在把想法拆成镜头…'
+            : '填一句想法，生成后先列成草稿，确认后再创建节点。'))
+          return
+        }
+        state.plan.shots.forEach(function (shot, index) {
+          var row = el('div', 'plan-shot')
+          row.appendChild(el('span', 'seq', ('0' + (index + 1)).slice(-2)))
+          row.appendChild(el('span', 'type-chip ' + shot.type, TYPE_INFO[shot.type].short))
+          var input = el('input')
+          input.value = shot.prompt
+          input.addEventListener('input', function () { shot.prompt = input.value })
+          row.appendChild(input)
+          row.appendChild(el('span', 'meta', shot.type === 'video' ? shot.duration + 's · 视频' : '图片'))
+          var drop = el('button', 'drop', '×')
+          drop.type = 'button'
+          drop.title = '移除这一镜'
+          drop.addEventListener('click', function () {
+            state.plan.shots.splice(index, 1)
+            renderPlan()
+          })
+          row.appendChild(drop)
+          host.appendChild(row)
+        })
+      }
+
+      /** 请求模型把一句话拆成镜头草稿，只填列表，不建节点。 */
+      async function runPlan() {
+        var idea = q('planIdea').value.trim()
+        if (!idea) {
+          toast('先写一句想法', true)
+          return
+        }
+        if (state.plan.loading) return
+        state.plan.loading = true
+        q('planRun').disabled = true
+        renderPlan()
+        try {
+          var payload = await api('/canvas-api/plan', {
+            method: 'POST',
+            body: JSON.stringify({ idea: idea, count: state.plan.count }),
+          })
+          state.plan.shots = payload.plan.shots
+        } catch (error) {
+          toast(error.message, true)
+        } finally {
+          state.plan.loading = false
+          q('planRun').disabled = false
+          renderPlan()
+        }
+      }
+
+      /** 按草稿顺序创建节点，ref 指向已创建节点；可选立即排队生成。 */
+      async function createPlanShots() {
+        if (!state.project || state.plan.shots.length === 0) return
+        var rect = q('viewport').getBoundingClientRect()
+        var origin = toWorld(rect.left + rect.width / 2, rect.top + rect.height / 2)
+        var created = []
+        q('planCreate').disabled = true
+        try {
+          for (var index = 0; index < state.plan.shots.length; index += 1) {
+            var shot = state.plan.shots[index]
+            var node = await createNodeAt(shot.type, origin.x + index * (NODE_WIDTH + 80), origin.y, {
+              prompt: shot.prompt,
+              duration: shot.duration,
+              refShotId: shot.ref ? created[shot.ref - 1] : '',
+            })
+            if (node) created.push(node.id)
+          }
+          if (created.length === 0) {
+            toast('没有创建出节点', true)
+            return
+          }
+          closePlan()
+          state.plan.shots = []
+          toast('已创建 ' + created.length + ' 个镜头')
+          if (q('planGenerate').checked) {
+            await api('/canvas-api/projects/generate', {
+              method: 'POST',
+              body: JSON.stringify({ id: state.project.id }),
+            })
+            toast('已排队生成')
+          }
+          await openProject(state.project.id)
+        } catch (error) {
+          toast(error.message, true)
+        } finally {
+          q('planCreate').disabled = state.plan.shots.length === 0
+        }
+      }
+
+      /* ---------- 镜头评审 ---------- */
+
+      var critiqueView = { shotId: '', result: null }
+
+      /** 打开评审面板并请求模型；结果只展示，是否改写提示词由用户决定。 */
+      async function openCritique(shotId) {
+        critiqueView.shotId = shotId
+        critiqueView.result = null
+        q('critiqueModal').hidden = false
+        renderCritique()
+        try {
+          var payload = await api('/canvas-api/critique', {
+            method: 'POST',
+            body: JSON.stringify({ id: shotId }),
+          })
+          if (critiqueView.shotId !== shotId) return
+          critiqueView.result = payload.critique
+        } catch (error) {
+          toast(error.message, true)
+          if (critiqueView.shotId === shotId) q('critiqueModal').hidden = true
+          return
+        }
+        renderCritique()
+      }
+
+      function closeCritique() {
+        critiqueView.shotId = ''
+        critiqueView.result = null
+        q('critiqueModal').hidden = true
+      }
+
+      function renderCritique() {
+        var host = q('critiqueBody')
+        host.textContent = ''
+        q('critiqueApply').disabled = true
+        if (!critiqueView.result) {
+          host.appendChild(el('p', 'plan-empty', '正在评审这个镜头…'))
+          return
+        }
+        var result = critiqueView.result
+        var score = el('div', 'critique-score')
+        score.appendChild(el('b', '', String(result.score)))
+        score.appendChild(el('span', '', '/ 10'))
+        if (result.withImage) score.appendChild(el('span', 'critique-badge', '已结合画面'))
+        host.appendChild(score)
+        host.appendChild(el('p', 'critique-summary', result.summary))
+        host.appendChild(critiqueBlock('做得好的地方', result.strengths, 'ok'))
+        host.appendChild(critiqueBlock('建议调整', result.issues, 'warn'))
+        if (result.suggestion) {
+          host.appendChild(critiqueBlock('改写后的提示词', [result.suggestion], 'hint'))
+          q('critiqueApply').disabled = false
+        }
+      }
+
+      /** 一组评审要点；没有条目时返回空节点，不占位。 */
+      function critiqueBlock(title, items, tone) {
+        var block = el('div', 'critique-block ' + tone)
+        if (!items || !items.length) return block
+        block.appendChild(el('h4', '', title))
+        if (tone === 'hint') {
+          block.appendChild(el('p', '', items[0]))
+          return block
+        }
+        var list = el('ul')
+        items.forEach(function (item) { list.appendChild(el('li', '', item)) })
+        block.appendChild(list)
+        return block
+      }
+
+      /** 把建议写回镜头提示词；不改时长、参考与已生成的画面。 */
+      async function applyCritique() {
+        if (!critiqueView.result || !critiqueView.result.suggestion) return
+        var shotId = critiqueView.shotId
+        var suggestion = critiqueView.result.suggestion
+        closeCritique()
+        await patchShot(shotId, { prompt: suggestion })
+        toast('已用建议改写提示词')
+      }
+
+      /* ---------- 成片导出 ---------- */
+
+      /**
+       * 把有素材的图片与视频镜头按序号拼成一条成片，完成后直接预览。
+       * 拼接在服务端进行，期间只发一次请求，避免重复触发。
+       */
+      async function exportFilm() {
+        if (!state.project) {
+          toast('请先新建画布', true)
+          return
+        }
+        if (state.rendering) {
+          toast('成片正在拼接，请稍候')
+          return
+        }
+        state.rendering = true
+        toast('正在拼接成片，镜头多时需要几分钟…')
+        try {
+          var payload = await api('/canvas-api/render', {
+            method: 'POST',
+            body: JSON.stringify({ id: state.project.id }),
+          })
+          toast('成片已存入素材库')
+          openPreview(payload.asset.id, '成片', 'video')
+        } catch (error) {
+          toast(error.message, true)
+        } finally {
+          state.rendering = false
+        }
+      }
+
       function openPreview(assetId, label, kind) {
         var image = q('previewImage')
         var video = q('previewVideo')
@@ -3037,7 +3536,223 @@ export function renderCanvasHtml(): string {
         state.shots.forEach(syncNode)
         measureNodes()
         renderLinks()
+        renderDrawer()
       }
+
+      /* ---------- 分镜条与任务面板 ---------- */
+
+      /** 按镜头序号排序的镜头副本，序号相同时保持创建顺序。 */
+      function orderedShots() {
+        return state.shots.slice().sort(function (left, right) {
+          if (left.seq !== right.seq) return left.seq - right.seq
+          return left.createdAt - right.createdAt
+        })
+      }
+
+      /** 分镜卡上的一句话说明：优先台词，其次提示词。 */
+      function shotLine(shot) {
+        var line = String(shot.text || shot.prompt || '').split('\\n')[0].trim()
+        return line || '未填写内容'
+      }
+
+      function setDrawer(open) {
+        q('drawer').hidden = !open
+        q('toggleDrawer').classList.toggle('on', open)
+        if (open) renderDrawer()
+      }
+
+      function setDrawerPane(pane) {
+        state.drawerPane = pane === 'tasks' ? 'tasks' : 'storyboard'
+        q('storyboardPane').hidden = state.drawerPane !== 'storyboard'
+        q('tasksPane').hidden = state.drawerPane !== 'tasks'
+        Array.prototype.forEach.call(q('drawerTabs').querySelectorAll('button'), function (button) {
+          button.classList.toggle('on', button.dataset.pane === state.drawerPane)
+        })
+        renderDrawer()
+      }
+
+      function renderDrawer() {
+        if (q('drawer').hidden) return
+        if (state.drawerPane === 'tasks') renderTasks()
+        else renderStoryboard()
+      }
+
+      /** 按 seq 排列镜头卡：点击定位，上下箭头或拖拽调整镜头顺序。 */
+      function renderStoryboard() {
+        var host = q('storyboardStrip')
+        host.textContent = ''
+        var items = orderedShots()
+        if (!items.length) {
+          host.appendChild(el('div', 'empty-note', '还没有镜头。在画布上双击或点「＋ 新建节点」开始第一个镜头。'))
+          return
+        }
+        items.forEach(function (shot, index) {
+          var type = typeOf(shot)
+          var info = TYPE_INFO[type] || TYPE_INFO.image
+          var card = el('div', 'strip-card' + (isSelected(shot.id) ? ' on' : ''))
+          card.dataset.id = shot.id
+          card.draggable = true
+          card.appendChild(el('span', 'strip-seq', ('0' + (index + 1)).slice(-2)))
+          var thumb = el('div', 'strip-thumb')
+          var assetId = mediaAsset(shot)
+          if (assetId && type !== 'audio') {
+            var image = el('img')
+            image.src = assetUrl(assetId)
+            image.alt = shotLine(shot)
+            image.loading = 'lazy'
+            thumb.appendChild(image)
+          } else {
+            thumb.appendChild(el('span', 'type-chip ' + type, info.short))
+          }
+          card.appendChild(thumb)
+          var main = el('div', 'strip-main')
+          main.appendChild(el('div', 'strip-title', shotLine(shot)))
+          var bits = [info.label]
+          if (type === 'video') bits.push((shot.duration || 6) + 's')
+          bits.push(STATUS_TEXT[shot.status] || shot.status)
+          main.appendChild(el('div', 'strip-sub', bits.join(' · ')))
+          card.appendChild(main)
+          var actions = el('div', 'strip-actions')
+          actions.appendChild(orderButton(shot.id, index, items.length, -1, '↑', '上移'))
+          actions.appendChild(orderButton(shot.id, index, items.length, 1, '↓', '下移'))
+          card.appendChild(actions)
+          card.addEventListener('click', function () {
+            selectOnly(shot.id)
+            renderDrawer()
+          })
+          card.addEventListener('dragstart', function (event) {
+            state.dragShotId = shot.id
+            card.classList.add('dragging')
+            if (event.dataTransfer) {
+              event.dataTransfer.effectAllowed = 'move'
+              event.dataTransfer.setData('text/plain', shot.id)
+            }
+          })
+          card.addEventListener('dragend', function () {
+            state.dragShotId = ''
+            card.classList.remove('dragging')
+          })
+          card.addEventListener('dragover', function (event) {
+            if (!state.dragShotId || state.dragShotId === shot.id) return
+            event.preventDefault()
+            card.classList.add('drop')
+          })
+          card.addEventListener('dragleave', function () { card.classList.remove('drop') })
+          card.addEventListener('drop', function (event) {
+            event.preventDefault()
+            card.classList.remove('drop')
+            moveShotBefore(state.dragShotId, shot.id)
+          })
+          host.appendChild(card)
+        })
+      }
+
+      function orderButton(id, index, total, delta, label, title) {
+        var button = el('button', '', label)
+        button.type = 'button'
+        button.title = title
+        button.disabled = delta < 0 ? index === 0 : index === total - 1
+        button.addEventListener('click', function (event) {
+          event.stopPropagation()
+          moveShotBy(id, delta)
+        })
+        return button
+      }
+
+      /** 把 movedId 插到 targetId 之前，再提交新的镜头顺序。 */
+      function moveShotBefore(movedId, targetId) {
+        if (!movedId || movedId === targetId) return
+        var items = orderedShots()
+        var from = -1
+        var to = -1
+        items.forEach(function (shot, index) {
+          if (shot.id === movedId) from = index
+          if (shot.id === targetId) to = index
+        })
+        if (from < 0 || to < 0) return
+        var moved = items.splice(from, 1)[0]
+        items.splice(to, 0, moved)
+        commitOrder(items)
+      }
+
+      function moveShotBy(id, delta) {
+        var items = orderedShots()
+        var index = -1
+        items.forEach(function (shot, position) { if (shot.id === id) index = position })
+        var next = index + delta
+        if (index < 0 || next < 0 || next >= items.length) return
+        var moved = items.splice(index, 1)[0]
+        items.splice(next, 0, moved)
+        commitOrder(items)
+      }
+
+      /**
+       * 本地先按新顺序改写 seq 并重绘，再逐个提交；失败时重新拉取服务端顺序。
+       * @param items - 已按目标顺序排好的镜头。
+       */
+      async function commitOrder(items) {
+        items.forEach(function (shot, index) { shot.seq = index + 1 })
+        renderDrawer()
+        try {
+          for (var index = 0; index < items.length; index += 1) {
+            await api('/canvas-api/shots/update', {
+              method: 'POST',
+              body: JSON.stringify({ id: items[index].id, seq: items[index].seq }),
+            })
+          }
+          toast('已更新镜头顺序')
+        } catch (error) {
+          toast(error.message, true)
+          if (state.project) await openProject(state.project.id)
+        }
+      }
+
+      /** 任务面板只列进行中与失败的任务，其他状态留在节点上看。 */
+      function renderTasks() {
+        var host = q('taskList')
+        host.textContent = ''
+        var generating = state.shots.filter(function (shot) { return shot.status === 'generating' })
+        var failed = state.shots.filter(function (shot) { return shot.status === 'failed' })
+        q('taskSummary').textContent = generating.length || failed.length
+          ? generating.length + ' 个生成中 · ' + failed.length + ' 个失败'
+          : '当前没有进行中的生成任务'
+        var items = generating.concat(failed).sort(function (left, right) { return left.seq - right.seq })
+        if (!items.length) {
+          host.appendChild(el('div', 'empty-note', '生成任务会出现在这里，可以取消或重试。'))
+          return
+        }
+        items.forEach(function (shot) {
+          var row = el('div', 'task-row')
+          row.dataset.id = shot.id
+          row.appendChild(el('span', 'dot ' + shot.status))
+          var main = el('div', 'strip-main')
+          main.appendChild(el('div', 'strip-title', nodeName(shot) + ' · ' + shotLine(shot)))
+          main.appendChild(el('div', 'strip-sub' + (shot.error ? ' errored' : ''), shot.error || (STATUS_TEXT[shot.status] || shot.status)))
+          row.appendChild(main)
+          var actions = el('div', 'strip-actions')
+          var locate = el('button', '', '定位')
+          locate.type = 'button'
+          locate.addEventListener('click', function () {
+            selectOnly(shot.id)
+            renderDrawer()
+          })
+          actions.appendChild(locate)
+          if (shot.status === 'generating') {
+            var cancel = el('button', '', '取消')
+            cancel.type = 'button'
+            cancel.addEventListener('click', function () { cancelShot(shot.id) })
+            actions.appendChild(cancel)
+          } else {
+            var retry = el('button', '', '重试')
+            retry.type = 'button'
+            retry.addEventListener('click', function () { generateShot(shot.id) })
+            actions.appendChild(retry)
+          }
+          row.appendChild(actions)
+          host.appendChild(row)
+        })
+      }
+
       /* ---------- 底部提示词条 ---------- */
 
       function composerSummary() {
@@ -3249,6 +3964,25 @@ export function renderCanvasHtml(): string {
         })
         q('deleteSelected').addEventListener('click', function () { deleteShots(state.selected.slice()) })
         q('fitView').addEventListener('click', fitView)
+        q('toggleDrawer').addEventListener('click', function () { setDrawer(q('drawer').hidden) })
+        q('aiPlan').addEventListener('click', openPlan)
+        q('planClose').addEventListener('click', closePlan)
+        q('planRun').addEventListener('click', runPlan)
+        q('planCreate').addEventListener('click', createPlanShots)
+        q('critiqueClose').addEventListener('click', closeCritique)
+        q('critiqueApply').addEventListener('click', applyCritique)
+        Array.prototype.forEach.call(q('planCount').querySelectorAll('button'), function (button) {
+          button.addEventListener('click', function () {
+            state.plan.count = Number(button.getAttribute('data-count')) || 5
+            Array.prototype.forEach.call(q('planCount').querySelectorAll('button'), function (other) {
+              other.classList.toggle('on', other === button)
+            })
+          })
+        })
+        q('drawerClose').addEventListener('click', function () { setDrawer(false) })
+        Array.prototype.forEach.call(q('drawerTabs').querySelectorAll('button'), function (button) {
+          button.addEventListener('click', function () { setDrawerPane(button.dataset.pane) })
+        })
         q('zoomIn').addEventListener('click', function () {
           var rect = q('viewport').getBoundingClientRect()
           zoomAt(rect.left + rect.width / 2, rect.top + rect.height / 2, 1.15)
@@ -3320,6 +4054,18 @@ export function renderCanvasHtml(): string {
           if (!q('titleModal').hidden || !q('pickerModal').hidden || !q('previewModal').hidden) return
           if (event.key === 'Escape') {
             closeMenu()
+            if (!q('critiqueModal').hidden) {
+              closeCritique()
+              return
+            }
+            if (!q('planModal').hidden) {
+              closePlan()
+              return
+            }
+            if (!q('drawer').hidden) {
+              setDrawer(false)
+              return
+            }
             clearSelection()
             return
           }

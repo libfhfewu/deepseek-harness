@@ -87,6 +87,31 @@ const SHOTS: Array<Record<string, unknown>> = [
   },
 ]
 
+/** 一个音频节点，用于验证配音生成入口。 */
+const AUDIO_SHOT: Record<string, unknown> = {
+  id: 'shot-audio',
+  projectId: 'p1',
+  seq: 4,
+  type: 'audio',
+  x: 100,
+  y: 700,
+  prompt: '',
+  negativePrompt: '',
+  text: '欢迎收看本期节目',
+  duration: 3,
+  size: '',
+  params: { ratio: '16:9', resolution: '', count: 1, modelId: '', videoModelId: '', speechModelId: '', mentions: [] },
+  status: 'draft',
+  jobId: '',
+  assetIds: [],
+  refShotId: '',
+  refAssetId: '',
+  refAssetIds: [],
+  error: '',
+  createdAt: 4,
+  updatedAt: 4,
+}
+
 /** 建立运行真实页面脚本的 jsdom 环境，并把 fetch 换成可断言的桩。 */
 function boot(t: test.TestContext, extraShots: Array<Record<string, unknown>> = []): Harness {
   const requests: Harness['requests'] = []
@@ -199,8 +224,41 @@ function boot(t: test.TestContext, extraShots: Array<Record<string, unknown>> = 
                   },
                 ],
               },
+              speech: {
+                configured: true,
+                profiles: [
+                  { id: 'speech-1', model: 'fake-speech', providerLabel: 'MiniMax 语音合成' },
+                  { id: 'speech-2', model: 'second-speech', providerLabel: '语音合成服务' },
+                ],
+              },
             },
           })
+        }
+        if (path === '/canvas-api/critique' && method === 'POST') {
+          return respond({
+            critique: {
+              score: 8,
+              summary: '画面信息完整，运镜可执行。',
+              strengths: ['光线描述具体'],
+              issues: ['缺少主体动作'],
+              suggestion: '雨夜霓虹街头，女孩抱起发光的猫，镜头缓慢推近',
+              withImage: true,
+            },
+          })
+        }
+        if (path === '/canvas-api/plan' && method === 'POST') {
+          return respond({
+            plan: {
+              title: '测试分镜',
+              shots: [
+                { type: 'image', prompt: '雨夜街头', duration: 3, ref: 0 },
+                { type: 'video', prompt: '推近镜头', duration: 6, ref: 1 },
+              ],
+            },
+          })
+        }
+        if (path === '/canvas-api/projects/generate' && method === 'POST') {
+          return respond({ queued: 2, skipped: 0 })
         }
         if (path === '/canvas-api/shots' && method === 'POST') {
           const payload = JSON.parse(body) as Record<string, unknown>
@@ -801,4 +859,145 @@ test('未选中只展示图片，点击后浮出操作条并能预览大图', as
   mouse(harness.window, preview, 'click', { button: 0 })
   await harness.waitFor(() => !(document.getElementById('previewModal') as HTMLElement).hidden)
   assert.equal((document.getElementById('previewHint') as HTMLElement).textContent, '图片1')
+})
+
+test('分镜条按序号排列镜头，点击定位并可用箭头调整顺序', async (t) => {
+  const harness = boot(t)
+  await harness.waitFor(() => harness.dom.window.document.querySelectorAll('.node').length === 3)
+  const document = harness.dom.window.document
+
+  mouse(harness.window, document.getElementById('toggleDrawer') as HTMLElement, 'click', { button: 0 })
+  await harness.waitFor(() => document.querySelectorAll('.strip-card').length === 3)
+  assert.equal((document.getElementById('drawer') as HTMLElement).hidden, false)
+
+  const cards = Array.from(document.querySelectorAll('.strip-card')) as HTMLElement[]
+  assert.deepEqual(cards.map((card) => card.getAttribute('data-id')), ['shot-1', 'shot-2', 'shot-3'])
+  assert.equal(cards[0].querySelector('.strip-seq')?.textContent, '01')
+  assert.match(cards[2].textContent || '', /视频/)
+
+  mouse(harness.window, cards[1], 'click', { button: 0 })
+  assert.ok(
+    document.querySelector('.node[data-id="shot-2"]')?.classList.contains('selected'),
+    '点击分镜卡应选中对应节点',
+  )
+
+  const firstCard = document.querySelector('.strip-card') as HTMLElement
+  mouse(harness.window, buttonByText(firstCard, '↓'), 'click', { button: 0 })
+  await harness.waitFor(() => harness.shots.find((shot) => shot.id === 'shot-1')?.seq === 2)
+  const updates = harness.requests
+    .filter((request) => request.path.includes('/canvas-api/shots/update'))
+    .map((request) => JSON.parse(request.body) as Record<string, unknown>)
+  assert.ok(
+    updates.some((body) => body.id === 'shot-1' && body.seq === 2),
+    '下移后应把新序号提交给后端',
+  )
+  await harness.waitFor(() => {
+    const order = Array.from(document.querySelectorAll('.strip-card')).map((card) => card.getAttribute('data-id'))
+    return order[0] === 'shot-2'
+  })
+
+  // 收起后不再占用画布右侧空间。
+  mouse(harness.window, document.getElementById('drawerClose') as HTMLElement, 'click', { button: 0 })
+  assert.equal((document.getElementById('drawer') as HTMLElement).hidden, true)
+})
+
+test('任务面板只列生成中与失败节点，可取消与重试', async (t) => {
+  const harness = boot(t, [
+    { ...SHOTS[0], id: 'shot-4', seq: 4, prompt: '正在生成的镜头', status: 'generating' },
+    { ...SHOTS[0], id: 'shot-5', seq: 5, prompt: '失败的镜头', status: 'failed', error: '模型超时' },
+  ])
+  await harness.waitFor(() => harness.dom.window.document.querySelectorAll('.node').length === 5)
+  const document = harness.dom.window.document
+
+  mouse(harness.window, document.getElementById('toggleDrawer') as HTMLElement, 'click', { button: 0 })
+  mouse(harness.window, document.querySelectorAll('#drawerTabs button')[1] as HTMLElement, 'click', { button: 0 })
+  await harness.waitFor(() => document.querySelectorAll('.task-row').length === 2)
+  assert.equal((document.getElementById('taskSummary') as HTMLElement).textContent, '1 个生成中 · 1 个失败')
+
+  const rows = Array.from(document.querySelectorAll('.task-row')) as HTMLElement[]
+  assert.deepEqual(rows.map((row) => row.getAttribute('data-id')), ['shot-4', 'shot-5'])
+  assert.match(rows[1].textContent || '', /模型超时/)
+
+  mouse(harness.window, buttonByText(rows[0], '取消'), 'click', { button: 0 })
+  await harness.waitFor(() => harness.requests.some((request) => request.path.includes('/canvas-api/shots/cancel')))
+  await harness.waitFor(() => document.querySelectorAll('.task-row').length === 1)
+
+  const retryRow = document.querySelector('.task-row') as HTMLElement
+  mouse(harness.window, buttonByText(retryRow, '重试'), 'click', { button: 0 })
+  await harness.waitFor(() => harness.requests.some((request) => request.path.includes('/canvas-api/shots/generate')))
+})
+
+test('AI 分镜先出草稿，确认后按顺序建节点并带上引用', async (t) => {
+  const harness = boot(t)
+  await harness.waitFor(() => harness.dom.window.document.querySelectorAll('.node').length === 3)
+  const document = harness.dom.window.document
+
+  mouse(harness.window, document.getElementById('aiPlan') as HTMLElement, 'click', { button: 0 })
+  await harness.waitFor(() => !(document.getElementById('planModal') as HTMLElement).hidden)
+  assert.match(document.querySelector('.plan-list')?.textContent || '', /确认后再创建节点/)
+
+  const idea = document.getElementById('planIdea') as HTMLTextAreaElement
+  idea.value = '雨夜街头，女孩追着发光的猫'
+  mouse(harness.window, document.getElementById('planRun') as HTMLElement, 'click', { button: 0 })
+  await harness.waitFor(() => document.querySelectorAll('.plan-shot').length === 2)
+  const planRows = document.querySelectorAll('.plan-shot')
+  assert.equal((planRows[0].querySelector('input') as HTMLInputElement).value, '雨夜街头')
+  assert.match(planRows[1].textContent || '', /6s · 视频/)
+
+  mouse(harness.window, document.getElementById('planCreate') as HTMLElement, 'click', { button: 0 })
+  await harness.waitFor(() => document.querySelectorAll('.node').length === 5)
+  assert.equal((document.getElementById('planModal') as HTMLElement).hidden, true)
+
+  const creates = harness.requests
+    .filter((request) => request.path === '/canvas-api/shots' && request.method === 'POST')
+    .map((request) => JSON.parse(request.body) as Record<string, unknown>)
+  assert.equal(creates.length, 2)
+  assert.equal(creates[0].type, 'image')
+  assert.equal(creates[1].type, 'video')
+  assert.ok(String(creates[1].refShotId ?? '').length > 0, '第二个镜头应引用第一个镜头')
+  assert.ok(harness.requests.some((request) => request.path === '/canvas-api/projects/generate'))
+})
+
+test('节点评审给出评分与建议，可一键改写提示词', async (t) => {
+  const harness = boot(t)
+  await harness.waitFor(() => harness.dom.window.document.querySelectorAll('.node').length === 3)
+  const document = harness.dom.window.document
+
+  const review = document.querySelector('.node[data-id="shot-1"] .node-tools button[aria-label="评审"]')
+  assert.ok(review, '图片节点应有评审按钮')
+  mouse(harness.window, review as HTMLElement, 'click', { button: 0 })
+  await harness.waitFor(() => Boolean(document.querySelector('.critique-score')))
+  assert.match(document.getElementById('critiqueBody')?.textContent || '', /缺少主体动作/)
+  assert.match(document.querySelector('.critique-badge')?.textContent || '', /已结合画面/)
+  assert.equal((document.getElementById('critiqueApply') as HTMLButtonElement).disabled, false)
+
+  mouse(harness.window, document.getElementById('critiqueApply') as HTMLElement, 'click', { button: 0 })
+  await harness.waitFor(() =>
+    harness.requests.some((request) => {
+      if (!request.path.includes('/canvas-api/shots/update')) return false
+      const body = JSON.parse(request.body) as Record<string, unknown>
+      return typeof body.prompt === 'string' && body.prompt.includes('抱起发光的猫')
+    }),
+  )
+  assert.equal((document.getElementById('critiqueModal') as HTMLElement).hidden, true)
+})
+
+test('音频节点可以生成配音', async (t) => {
+  const harness = boot(t, [AUDIO_SHOT])
+  await harness.waitFor(() => harness.dom.window.document.querySelectorAll('.node').length === 4)
+  const document = harness.dom.window.document
+  const node = document.querySelector('.node[data-id="shot-audio"]') as HTMLElement
+  assert.match(node.querySelector('.node-media')?.textContent || '', /还没有配音/)
+
+  mouse(harness.window, node, 'mousedown', { button: 0 })
+  const speak = node.querySelector('.node-actions button') as HTMLButtonElement
+  assert.equal(speak.textContent, '生成配音')
+
+  const before = harness.requests.filter((row) => row.path === '/canvas-api/shots/generate').length
+  mouse(harness.window, speak, 'click', { button: 0 })
+  await harness.waitFor(
+    () => harness.requests.filter((row) => row.path === '/canvas-api/shots/generate').length > before,
+  )
+  const sent = harness.requests.filter((row) => row.path === '/canvas-api/shots/generate').pop()
+  assert.deepEqual(JSON.parse(sent?.body || '{}'), { id: 'shot-audio' })
 })

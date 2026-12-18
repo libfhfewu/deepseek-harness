@@ -39,6 +39,8 @@ export interface ShotParams {
   modelId: string
   /** 指定的视频模型标识；空字符串表示跟随系统设置。 */
   videoModelId: string
+  /** 指定的语音合成模型标识；空字符串表示跟随系统设置。 */
+  speechModelId?: string
   /** 提示词里 @ 引用的节点 id，按出现顺序去重。 */
   mentions: string[]
 }
@@ -51,6 +53,7 @@ export function defaultShotParams(type: ShotType): ShotParams {
     count: 1,
     modelId: '',
     videoModelId: '',
+    speechModelId: '',
     mentions: [],
   }
 }
@@ -119,6 +122,8 @@ export interface ShotInput {
 
 /** 镜头可更新字段。 */
 export interface ShotPatch {
+  /** 镜头序号，供分镜条调整镜头顺序。 */
+  seq?: number
   type?: ShotType
   x?: number
   y?: number
@@ -141,4 +146,6 @@ export interface ShotPatch {
 export interface CanvasConfig {
   /** 项目与分镜的 SQLite 路径。 */
   dbPath: string
+  /** ffmpeg 可执行文件路径；留空时从 PATH 与 winget 安装目录查找。 */
+  ffmpegPath?: string
 }

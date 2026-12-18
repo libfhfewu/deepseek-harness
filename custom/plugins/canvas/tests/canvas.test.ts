@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
-import { closestDuration, closestResolution, videoCapabilityOf } from '../src/index.ts'
+import { closestDuration, closestResolution, speechCapabilityOf, videoCapabilityOf } from '../src/index.ts'
+import { collectRenderShots } from '../src/render.ts'
 import { StoryboardStore } from '../src/store.ts'
 
 /** 建立临时画布库，用例结束后关闭连接并清理目录。 */
@@ -63,6 +64,39 @@ test('镜头序号自增、坐标与文本可更新，删除时清理参考关�
   assert.equal(store.deleteShot(one.id), true)
   assert.equal(store.getShot(two.id)?.refShotId, '')
   assert.equal(store.updateShot('missing', { x: 1 }), undefined)
+})
+
+test('镜头序号可按分镜条重排，列表按新顺序返回', (t) => {
+  const store = withStore(t)
+  const project = store.createProject('排序')
+  const one = store.createShot({ projectId: project.id, x: 0, y: 0 })
+  const two = store.createShot({ projectId: project.id, x: 300, y: 0 })
+  const three = store.createShot({ projectId: project.id, x: 600, y: 0 })
+
+  // 把第三个镜头挪到最前：先换到不冲突的序号，再依次落位。
+  store.updateShot(three.id, { seq: 4 })
+  store.updateShot(one.id, { seq: 2 })
+  store.updateShot(two.id, { seq: 3 })
+  store.updateShot(three.id, { seq: 1 })
+
+  assert.deepEqual(store.listShots(project.id).map((shot) => shot.id), [three.id, one.id, two.id])
+  assert.equal(store.getShot(three.id)?.x, 600, '重排只改序号，不动画布坐标')
+})
+
+test('成片只收有素材的图片与视频镜头，按序号排序并取最近一张素材', () => {
+  const shots = [
+    { id: 'text', type: 'text', seq: 0, duration: 3, assetIds: [] },
+    { id: 'image', type: 'image', seq: 2, duration: 3, assetIds: ['old', 'latest'] },
+    { id: 'video', type: 'video', seq: 1, duration: 6, assetIds: ['clip'] },
+    { id: 'audio', type: 'audio', seq: 3, duration: 3, assetIds: ['sound'], refShotId: 'video' },
+    { id: 'empty', type: 'image', seq: 4, duration: 3, assetIds: [] },
+  ]
+
+  const picks = collectRenderShots(shots)
+  assert.deepEqual(picks.map((pick) => pick.shot.id), ['video', 'image'])
+  assert.equal(picks[1].assetId, 'latest', '一个镜头有多张素材时取最后生成的一张')
+  assert.equal(picks[0].audioAssetId, 'sound', '连线指向镜头的音频节点参与该段配音')
+  assert.equal(picks[1].audioAssetId, '', '没有连线的音频节点不参与合片')
 })
 
 test('镜头统计区分就绪、生成中与失败', (t) => {
@@ -127,6 +161,7 @@ test('节点按类型带默认参数，参数补丁只覆盖提交的字段', (t
     count: 1,
     modelId: '',
     videoModelId: '',
+    speechModelId: '',
     mentions: [],
   })
   assert.equal(image.duration, 3)
@@ -240,6 +275,20 @@ test('视频模型配置收敛为画布能力，缺档位时用服务商默认�
   assert.deepEqual(capability.profiles[1]?.resolutions, ['768P', '1080P'])
 
   const empty = videoCapabilityOf(undefined)
+  assert.equal(empty.configured, false)
+  assert.deepEqual(empty.profiles, [])
+})
+
+test('语音合成能力按配置收敛为画布可用的模型列表', () => {
+  const capability = speechCapabilityOf([
+    { id: 'speech-1', model: 'speech-2.6-hd', providerLabel: 'MiniMax 语音合成' },
+    { id: 'speech-2', model: 'tts-1' },
+  ])
+  assert.equal(capability.configured, true)
+  assert.equal(capability.profiles.length, 2)
+  assert.equal(capability.profiles[1]?.providerLabel, '语音合成服务')
+
+  const empty = speechCapabilityOf(undefined)
   assert.equal(empty.configured, false)
   assert.deepEqual(empty.profiles, [])
 })

@@ -16,7 +16,7 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-function fixture(jitter = 0, random = () => 0.5) {
+function fixture(jitter = 0, random = () => 0.5, automatic = true) {
   const checkForUpdates = vi.fn(async () => ({ isUpdateAvailable: false, updateInfo: { version: '1.0.0' } }))
   const events = new EventEmitter()
   const downloadUpdate = vi.fn(async () => {
@@ -27,7 +27,7 @@ function fixture(jitter = 0, random = () => 0.5) {
   const states: DesktopUpdateState[] = []
   const coordinator = new DesktopUpdateCoordinator((state) => { states.push(state); return state }, async () => true,
     updater, () => true, () => '1.0.0')
-  const schedule = new DesktopUpdateSchedule(coordinator, { intervalMs: 10_000, maxBackoffMs: 40_000, jitter }, random)
+  const schedule = new DesktopUpdateSchedule(coordinator, { intervalMs: 10_000, maxBackoffMs: 40_000, jitter, automatic }, random)
   cleanup.push(() => { schedule.dispose(); coordinator.dispose() })
   return { schedule, coordinator, states, checkForUpdates, downloadUpdate }
 }
@@ -156,6 +156,19 @@ describe('ordinary update polling', () => {
     await vi.advanceTimersByTimeAsync(100_000)
     expect(f.checkForUpdates).toHaveBeenCalledTimes(2)
   })
+
+  it('runs no automatic checks when polling is off while manual checks still work', async () => {
+    const f = fixture(0, () => 0.5, false)
+    await f.schedule.check()
+    await f.schedule.check(false, true)
+    expect(f.checkForUpdates).not.toHaveBeenCalled()
+    expect(vi.getTimerCount()).toBe(0)
+    await f.schedule.check(true)
+    expect(f.checkForUpdates).toHaveBeenCalledOnce()
+    expect(vi.getTimerCount()).toBe(0)
+    await vi.advanceTimersByTimeAsync(100_000)
+    expect(f.checkForUpdates).toHaveBeenCalledOnce()
+  })
 })
 
 describe('ordinary update polling disposal', () => {
@@ -171,9 +184,15 @@ describe('ordinary update polling disposal', () => {
 
 describe('ordinary update polling configuration', () => {
   it('resolves defaults and supports an explicit interval longer than the default backoff cap', () => {
-    expect(resolveDesktopUpdateScheduleConfig({})).toEqual({ intervalMs: 600_000, maxBackoffMs: 3_600_000, jitter: 0.2 })
+    expect(resolveDesktopUpdateScheduleConfig({}))
+      .toEqual({ intervalMs: 600_000, maxBackoffMs: 3_600_000, jitter: 0.2, automatic: true })
     expect(resolveDesktopUpdateScheduleConfig({ DSH_DESKTOP_UPDATE_CHECK_INTERVAL_MS: '7200000' }))
-      .toEqual({ intervalMs: 7_200_000, maxBackoffMs: 7_200_000, jitter: 0.2 })
+      .toEqual({ intervalMs: 7_200_000, maxBackoffMs: 7_200_000, jitter: 0.2, automatic: true })
+  })
+
+  it('disables automatic checks only for the explicit off setting', () => {
+    expect(resolveDesktopUpdateScheduleConfig({ DSH_DESKTOP_UPDATE_AUTO_CHECK: 'off' }).automatic).toBe(false)
+    expect(resolveDesktopUpdateScheduleConfig({ DSH_DESKTOP_UPDATE_AUTO_CHECK: 'on' }).automatic).toBe(true)
   })
 
   it.each([
@@ -182,5 +201,9 @@ describe('ordinary update polling configuration', () => {
     ['JITTER', '-0.1'], ['JITTER', '1.1'], ['JITTER', 'NaN'],
   ])('rejects invalid %s=%s at configuration load', (suffix, value) => {
     expect(() => resolveDesktopUpdateScheduleConfig({ [`DSH_DESKTOP_UPDATE_CHECK_${suffix}`]: value })).toThrow()
+  })
+
+  it('rejects an unrecognized automatic-check setting at configuration load', () => {
+    expect(() => resolveDesktopUpdateScheduleConfig({ DSH_DESKTOP_UPDATE_AUTO_CHECK: 'false' })).toThrow()
   })
 })

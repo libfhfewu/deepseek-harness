@@ -319,12 +319,13 @@ export class StoryboardStore {
     const params = mergeParams(type === current.type ? current.params : defaultShotParams(type), patch.params)
     this.db
       .prepare(`
-        UPDATE canvas_shots SET type = ?, x = ?, y = ?, prompt = ?, negative_prompt = ?, text = ?, duration = ?, size = ?,
+        UPDATE canvas_shots SET seq = ?, type = ?, x = ?, y = ?, prompt = ?, negative_prompt = ?, text = ?, duration = ?, size = ?,
           params = ?, status = ?, job_id = ?, asset_ids = ?, ref_shot_id = ?, ref_asset_id = ?, ref_asset_ids = ?,
           error = ?, updated_at = ?
         WHERE id = ?
       `)
       .run(
+        patch.seq ?? current.seq,
         type,
         patch.x ?? current.x,
         patch.y ?? current.y,

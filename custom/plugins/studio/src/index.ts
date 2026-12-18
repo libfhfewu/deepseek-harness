@@ -7,6 +7,7 @@ import { profileView, recordProfiles } from '../../wuli/profiles.ts'
 import { generateImages, isMiniMaxUrl, type ReferenceImage } from './image-client.ts'
 import { JobStore, StudioQueue, type JobRecord } from './jobs.ts'
 import { normalizePresets, resolvePreset } from './presets.ts'
+import { buildSpeechRequest, decodeMiniMaxSpeech } from './speech.ts'
 import type { ImagePreset, StudioConfig } from './types.ts'
 import { generateVideo } from './video-client.ts'
 import { handleStudioApiRequest, handleStudioPageRequest, StudioRequestError } from './web-api.ts'
@@ -15,6 +16,8 @@ import { handleStudioApiRequest, handleStudioPageRequest, StudioRequestError } f
 const IMAGE_KEY = 'wuli/image' as CredentialKey
 /** 视频模型配置在凭据服务中的记录地址，与系统设置里的「视频生成」共用。 */
 const VIDEO_KEY = 'wuli/video' as CredentialKey
+/** 语音合成模型配置在凭据服务中的记录地址，与系统设置里的「语音合成」共用。 */
+const SPEECH_KEY = 'wuli/speech' as CredentialKey
 
 /** 提示词优化使用的默认系统提示词；可通过插件配置替换。 */
 const DEFAULT_OPTIMIZE_SYSTEM = [
@@ -184,9 +187,64 @@ export class StudioService extends Service<StudioConfig> {
     return profileView(recordProfiles(record)).models
   }
 
+  /** 读取系统设置里已保存的语音合成模型配置，密钥不出宿主。 */
+  private async speechProfiles(): Promise<Array<{ id: string; model: string; baseUrl: string; hasKey: boolean }>> {
+    if (!this.readRecord) return []
+    const record = await this.readRecord(SPEECH_KEY)
+    return profileView(recordProfiles(record)).models
+  }
+
+  /**
+   * 用已配置的语音合成模型把台词读成音频。
+   * @param input - 台词与可选的模型标识。
+   * @returns 音频字节、媒体类型、扩展名与实际使用的模型。
+   */
+  async synthesizeSpeech(input: unknown): Promise<{ bytes: Uint8Array; mediaType: string; ext: string; model: string }> {
+    const body = (input ?? {}) as Record<string, unknown>
+    const text = typeof body.text === 'string' ? body.text.trim() : ''
+    if (!text) throw new StudioRequestError(400, '请填写要合成的台词')
+    if (text.length > 2000) throw new StudioRequestError(400, '台词超过 2000 字符')
+    const models = await this.speechProfiles()
+    const wanted = typeof body.profileId === 'string' ? body.profileId : ''
+    const profile = models.find((row) => row.id === wanted) ?? models[0]
+    if (!profile) {
+      throw new StudioRequestError(409, '尚未配置语音合成模型，请先在「系统设置 → 模型 → 语音合成」中添加')
+    }
+    const apiKey = await this.profileKey(SPEECH_KEY, profile.id)
+    if (!apiKey) throw new StudioRequestError(409, '语音合成模型缺少密钥，请在系统设置里补全')
+    const request = buildSpeechRequest(profile.baseUrl, profile.model, apiKey, text)
+    let response: Response
+    try {
+      response = await fetch(request.url, { ...request.init, signal: AbortSignal.timeout(60_000) })
+    } catch (error) {
+      throw new StudioRequestError(502, `语音合成请求失败：${error instanceof Error ? error.message : String(error)}`)
+    }
+    if (!response.ok) {
+      let detail = ''
+      try {
+        detail = (await response.text()).slice(0, 300)
+      } catch {
+        // 服务商错误响应不是文本时只报告状态码。
+      }
+      throw new StudioRequestError(502, `语音合成失败（${response.status}）${detail ? `：${detail}` : ''}`)
+    }
+    if (request.encoding === 'hex') {
+      const decoded = decodeMiniMaxSpeech(await response.json())
+      if ('error' in decoded) throw new StudioRequestError(502, `语音合成失败：${decoded.error}`)
+      return { bytes: decoded.bytes, mediaType: 'audio/mpeg', ext: 'mp3', model: profile.model }
+    }
+    const bytes = new Uint8Array(await response.arrayBuffer())
+    if (bytes.length === 0) throw new StudioRequestError(502, '语音合成返回空音频')
+    return { bytes, mediaType: 'audio/mpeg', ext: 'mp3', model: profile.model }
+  }
+
   /** 界面概览：可用模型、各自能力、队列与素材统计。 */
   async overview(): Promise<Record<string, unknown>> {
-    const [models, videoModels] = await Promise.all([this.imageProfiles(), this.videoProfiles()])
+    const [models, videoModels, speechModels] = await Promise.all([
+      this.imageProfiles(),
+      this.videoProfiles(),
+      this.speechProfiles(),
+    ])
     const profiles = models.map((row, index) => {
       const preset = resolvePreset(this.presetsConfig, this.defaultPresetId, row.baseUrl)
       return {
@@ -214,11 +272,21 @@ export class StudioService extends Service<StudioConfig> {
       resolutions: ['768P', '1080P'],
       supportsFirstFrame: true,
     }))
+    const speechProfiles = speechModels.map((row, index) => ({
+      id: row.id,
+      model: row.model,
+      baseUrl: row.baseUrl,
+      hasKey: row.hasKey,
+      active: index === 0,
+      providerLabel: isMiniMaxUrl(row.baseUrl) ? 'MiniMax 语音合成' : '语音合成服务',
+    }))
     return {
       profiles,
       activeProfileId: profiles[0]?.id ?? '',
       videoProfiles,
       activeVideoProfileId: videoProfiles[0]?.id ?? '',
+      speechProfiles,
+      activeSpeechProfileId: speechProfiles[0]?.id ?? '',
       jobs: this.store.counts(),
       assets: this.assets.stats(),
       concurrency: this.concurrency,
