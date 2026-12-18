@@ -23,6 +23,12 @@ export interface VideoRequest {
   timeoutMs: number
   /** 轮询间隔毫秒数，默认 3000ms（测试可注入更短值）。 */
   pollIntervalMs?: number
+  /** 轮询阶段允许的连续瞬时失败重试次数，默认 5 次。 */
+  maxPollRetries?: number
+  /** 已存在的远端任务 ID；传入时跳过提交直接进入轮询（用于重启后断点续查）。 */
+  existingTaskId?: string
+  /** 远端任务创建成功后立即回调，便于持久化 taskId。 */
+  onTaskCreated?: (taskId: string) => void
   signal?: AbortSignal
 }
 
@@ -67,6 +73,15 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
     }
     signal.addEventListener('abort', onAbort, { once: true })
   })
+}
+
+/** 判断轮询/下载阶段捕获的错误是否属于可重试的瞬时故障。 */
+function isRetryableTransientError(error: unknown, signal: AbortSignal): boolean {
+  if (signal.aborted) return false
+  if (!(error instanceof ImageProviderError)) return false
+  if (error.code === 'offline' || error.code === 'rate-limit') return true
+  if (error.code === 'provider' && /\b5\d\d\b/.test(error.message)) return true
+  return false
 }
 
 /** 截断错误响应体。 */
@@ -149,85 +164,104 @@ export async function generateVideo(request: VideoRequest): Promise<VideoResult>
     ? { Authorization: `Bearer ${request.apiKey}` }
     : {}
 
-  // 1. 提交视频生成任务
-  const createUrl = useV2 ? `${v2Base}/video_generation` : `${v1Base}/video_generation`
-  let createBody: Record<string, unknown>
-  if (useV2) {
-    const content: Array<Record<string, unknown>> = [{ type: 'text', text: request.prompt }]
-    if (request.firstFrame) {
-      const b64 = Buffer.from(request.firstFrame.bytes).toString('base64')
-      content.push({
-        type: 'image_url',
-        image_url: { url: `data:${request.firstFrame.mime || 'image/png'};base64,${b64}` },
-        role: 'first_frame',
-      })
-    }
-    createBody = {
-      model: request.model,
-      content,
-      duration: request.duration,
-      resolution: request.resolution,
-      ratio: request.ratio || '16:9',
-    }
-  } else {
-    createBody = {
-      model: request.model,
-      prompt: request.prompt,
-      duration: request.duration,
-      resolution: request.resolution,
-      prompt_optimizer: true,
-    }
-    if (request.firstFrame) {
-      const b64 = Buffer.from(request.firstFrame.bytes).toString('base64')
-      createBody.first_frame_image = `data:${request.firstFrame.mime || 'image/png'};base64,${b64}`
-    }
-  }
-
-  const created = await fetchJson(
-    createUrl,
-    {
-      method: 'POST',
-      headers: { ...authHeaders, 'Content-Type': 'application/json' },
-      body: JSON.stringify(createBody),
-      signal,
-    },
-    '提交任务',
-  )
-
-  const createResp = created.base_resp as { status_code?: number; status_msg?: string } | undefined
-  if (createResp && typeof createResp.status_code === 'number' && createResp.status_code !== 0) {
-    throw miniMaxVideoError(createResp.status_code, createResp.status_msg ?? '')
-  }
-  const createdTaskObj = created.task as { id?: string } | undefined
-  const taskId = String(created.task_id ?? created.id ?? createdTaskObj?.id ?? '').trim()
+  // 1. 提交视频生成任务（若已有远端 taskId 则直接续查，避免重复提交与扣费）
+  let taskId = request.existingTaskId?.trim() ?? ''
   if (!taskId) {
-    throw new ImageProviderError('MiniMax 未返回有效 task_id', 'provider')
+    const createUrl = useV2 ? `${v2Base}/video_generation` : `${v1Base}/video_generation`
+    let createBody: Record<string, unknown>
+    if (useV2) {
+      const content: Array<Record<string, unknown>> = [{ type: 'text', text: request.prompt }]
+      if (request.firstFrame) {
+        const b64 = Buffer.from(request.firstFrame.bytes).toString('base64')
+        content.push({
+          type: 'image_url',
+          image_url: { url: `data:${request.firstFrame.mime || 'image/png'};base64,${b64}` },
+          role: 'first_frame',
+        })
+      }
+      createBody = {
+        model: request.model,
+        content,
+        duration: request.duration,
+        resolution: request.resolution,
+        ratio: request.ratio || '16:9',
+      }
+    } else {
+      createBody = {
+        model: request.model,
+        prompt: request.prompt,
+        duration: request.duration,
+        resolution: request.resolution,
+        prompt_optimizer: true,
+      }
+      if (request.firstFrame) {
+        const b64 = Buffer.from(request.firstFrame.bytes).toString('base64')
+        createBody.first_frame_image = `data:${request.firstFrame.mime || 'image/png'};base64,${b64}`
+      }
+    }
+
+    const created = await fetchJson(
+      createUrl,
+      {
+        method: 'POST',
+        headers: { ...authHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify(createBody),
+        signal,
+      },
+      '提交任务',
+    )
+
+    const createResp = created.base_resp as { status_code?: number; status_msg?: string } | undefined
+    if (createResp && typeof createResp.status_code === 'number' && createResp.status_code !== 0) {
+      throw miniMaxVideoError(createResp.status_code, createResp.status_msg ?? '')
+    }
+    const createdTaskObj = created.task as { id?: string } | undefined
+    taskId = String(created.task_id ?? created.id ?? createdTaskObj?.id ?? '').trim()
+    if (!taskId) {
+      throw new ImageProviderError('MiniMax 未返回有效 task_id', 'provider')
+    }
+    request.onTaskCreated?.(taskId)
   }
 
-  // 2. 轮询任务状态
-  const pollInterval = Math.max(200, request.pollIntervalMs ?? 3_000)
+  // 2. 轮询任务状态（对偶发网络抖动、限流与 5xx 做有限次连续重试，避免丢失已提交任务）
+  const pollInterval = Math.max(50, request.pollIntervalMs ?? 3_000)
+  const maxPollRetries = Math.max(0, Math.trunc(request.maxPollRetries ?? 5))
   const queryUrl = useV2
     ? `${v2Base}/query/video_generation/${encodeURIComponent(taskId)}`
     : `${v1Base}/query/video_generation?task_id=${encodeURIComponent(taskId)}`
 
   let fileId = ''
   let directVideoUrl = ''
+  let consecutivePollErrors = 0
 
   while (true) {
-    await sleep(pollInterval, signal)
-    const queried = await fetchJson(
-      queryUrl,
-      {
-        method: 'GET',
-        headers: authHeaders,
-        signal,
-      },
-      '查询进度',
-    )
+    const waitMs = consecutivePollErrors > 0
+      ? Math.min(pollInterval * (2 ** (consecutivePollErrors - 1)), 15_000)
+      : pollInterval
+    await sleep(waitMs, signal)
 
-    const queryResp = queried.base_resp as { status_code?: number; status_msg?: string } | undefined
-    if (queryResp && typeof queryResp.status_code === 'number' && queryResp.status_code !== 0) {
-      throw miniMaxVideoError(queryResp.status_code, queryResp.status_msg ?? '')
+    let queried: Record<string, unknown>
+    try {
+      queried = await fetchJson(
+        queryUrl,
+        {
+          method: 'GET',
+          headers: authHeaders,
+          signal,
+        },
+        '查询进度',
+      )
+      const queryResp = queried.base_resp as { status_code?: number; status_msg?: string } | undefined
+      if (queryResp && typeof queryResp.status_code === 'number' && queryResp.status_code !== 0) {
+        throw miniMaxVideoError(queryResp.status_code, queryResp.status_msg ?? '')
+      }
+      consecutivePollErrors = 0
+    } catch (error) {
+      if (isRetryableTransientError(error, signal) && consecutivePollErrors < maxPollRetries) {
+        consecutivePollErrors += 1
+        continue
+      }
+      throw error
     }
 
     const nestedTask = queried.task as Record<string, unknown> | undefined
@@ -244,6 +278,7 @@ export async function generateVideo(request: VideoRequest): Promise<VideoResult>
     }
 
     if (rawStatus === 'fail' || rawStatus === 'failed') {
+      const queryResp = queried.base_resp as { status_code?: number; status_msg?: string } | undefined
       const reason = String(
         queried.error_message
           ?? nestedTask?.error_message

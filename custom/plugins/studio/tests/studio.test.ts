@@ -116,3 +116,20 @@ test('重启时把中断的运行中任务标记为失败', (t) => {
   assert.equal(after?.errorCode, 'interrupted')
   assert.equal(store.markInterrupted(), 0)
 })
+
+test('重启时仅将已拿到远端 task_id 的视频任务重新放回队列续查', (t) => {
+  const store = withStore(t)
+  const resumable = store.insert({ ...jobInput, kind: 'video', prompt: '续查视频' })
+  store.update(resumable.id, { status: 'running', externalTaskId: 'remote-123' })
+  const unsubmitted = store.insert({ ...jobInput, kind: 'video', prompt: '未提交视频' })
+  store.update(unsubmitted.id, { status: 'running' })
+  const imageJob = store.insert({ ...jobInput, kind: 'image', prompt: '图片任务' })
+  store.update(imageJob.id, { status: 'running' })
+
+  assert.equal(store.requeueExternalVideoJobs(), 1)
+  assert.equal(store.markInterrupted(), 2)
+  assert.equal(store.get(resumable.id)?.status, 'queued')
+  assert.equal(store.get(resumable.id)?.externalTaskId, 'remote-123')
+  assert.equal(store.get(unsubmitted.id)?.status, 'failed')
+  assert.equal(store.get(imageJob.id)?.status, 'failed')
+})

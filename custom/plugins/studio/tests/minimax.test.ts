@@ -203,3 +203,83 @@ test('MiniMax V2 视频生成（api.minimax.cn/v2/video_generation + MiniMax-H3�
     globalThis.fetch = originalFetch
   }
 })
+
+test('MiniMax 视频轮询遇到瞬时 502 后自动重试并回调 onTaskCreated', async () => {
+  const originalFetch = globalThis.fetch
+  let queryCount = 0
+  const createdIds: string[] = []
+
+  globalThis.fetch = (async (input) => {
+    const url = String(input)
+    if (url.endsWith('/v2/video_generation')) {
+      return new Response(JSON.stringify({ task_id: 'v2-retry-1' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
+    if (url.includes('/v2/query/video_generation/v2-retry-1')) {
+      queryCount += 1
+      if (queryCount === 1) return new Response('bad gateway', { status: 502 })
+      return new Response(
+        JSON.stringify({ task: { status: 'succeeded', content: { url: 'https://cdn.hailuoai.com/ok.mp4' } } }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )
+    }
+    return new Response(new Uint8Array([9, 9]), { status: 200, headers: { 'Content-Type': 'video/mp4' } })
+  }) as typeof fetch
+
+  try {
+    const result = await generateVideo({
+      baseUrl: 'https://api.minimax.cn/v2',
+      apiKey: 'sk-test',
+      model: 'MiniMax-H3',
+      prompt: '海边日落',
+      duration: 6,
+      resolution: '768P',
+      timeoutMs: 15_000,
+      pollIntervalMs: 50,
+      maxPollRetries: 2,
+      onTaskCreated: (id) => createdIds.push(id),
+    })
+    assert.deepEqual(createdIds, ['v2-retry-1'])
+    assert.equal(queryCount, 2)
+    assert.equal(result.bytes.length, 2)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('传入 existingTaskId 时跳过视频提交直接轮询续查', async () => {
+  const originalFetch = globalThis.fetch
+  const urls: string[] = []
+
+  globalThis.fetch = (async (input) => {
+    const url = String(input)
+    urls.push(url)
+    if (url.includes('/v2/query/video_generation/existing-99')) {
+      return new Response(
+        JSON.stringify({ task: { status: 'succeeded', content: { url: 'https://cdn.hailuoai.com/resumed.mp4' } } }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )
+    }
+    return new Response(new Uint8Array([5]), { status: 200, headers: { 'Content-Type': 'video/mp4' } })
+  }) as typeof fetch
+
+  try {
+    const result = await generateVideo({
+      baseUrl: 'https://api.minimax.cn/v2',
+      apiKey: 'sk-test',
+      model: 'MiniMax-H3',
+      prompt: '续查镜头',
+      duration: 6,
+      resolution: '768P',
+      timeoutMs: 15_000,
+      pollIntervalMs: 50,
+      existingTaskId: 'existing-99',
+    })
+    assert.equal(urls.some((u) => u.endsWith('/v2/video_generation')), false)
+    assert.equal(result.taskId, 'existing-99')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})

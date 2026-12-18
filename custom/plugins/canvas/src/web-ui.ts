@@ -2850,7 +2850,8 @@ export function renderCanvasHtml(): string {
             method: 'POST',
             body: JSON.stringify({ id: state.project.id }),
           })
-          toast('已排队 ' + payload.result.queued + ' 个节点，跳过 ' + payload.result.skipped + ' 个')
+          var extra = payload.result.deferred ? '（含 ' + payload.result.deferred + ' 个等待参考镜头完成）' : ''
+          toast('已排队 ' + payload.result.queued + ' 个节点，跳过 ' + payload.result.skipped + ' 个' + extra)
           await openProject(state.project.id)
         } catch (error) {
           toast(error.message, true)
@@ -3299,11 +3300,12 @@ export function renderCanvasHtml(): string {
           state.plan.shots = []
           toast('已创建 ' + created.length + ' 个镜头')
           if (q('planGenerate').checked) {
-            await api('/canvas-api/projects/generate', {
+            var gen = await api('/canvas-api/projects/generate', {
               method: 'POST',
               body: JSON.stringify({ id: state.project.id }),
             })
-            toast('已排队生成')
+            var waitTip = gen.result && gen.result.deferred ? '，另有 ' + gen.result.deferred + ' 个等待参考镜头完成' : ''
+            toast('已排队生成 ' + ((gen.result && gen.result.queued) || 0) + ' 个镜头' + waitTip)
           }
           await openProject(state.project.id)
         } catch (error) {

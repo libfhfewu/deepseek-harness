@@ -115,6 +115,8 @@ export class StoryboardService extends Service<CanvasConfig> {
   private readonly ffmpegPath: string
   private chat?: ChatRuntime
   private attachments?: AttachmentStore
+  /** 正在进行的同步配音请求，用于支持取消与卸载清理。 */
+  private readonly activeAudio = new Map<string, AbortController>()
 
   constructor(ctx: Context, config: CanvasConfig) {
     super(ctx, 'storyboard')
@@ -122,11 +124,14 @@ export class StoryboardService extends Service<CanvasConfig> {
     this.assets = ctx.assets as AssetsService
     this.studio = ctx.studio as StudioService
     this.store = new StoryboardStore(config.dbPath)
+    const interrupted = this.store.markInterruptedSyncShots()
     this.ffmpegPath = config.ffmpegPath?.trim() ?? ''
 
     ctx.effect(() => {
-      console.log(`[canvas] 视频创作画布已就绪 | ${config.dbPath}`)
+      console.log(`[canvas] 视频创作画布已就绪 | ${config.dbPath}${interrupted ? ` | 清理中断节点 ${interrupted} 个` : ''}`)
       return () => {
+        for (const controller of this.activeAudio.values()) controller.abort()
+        this.activeAudio.clear()
         this.store.close()
         console.log('[canvas] 视频创作画布已关闭')
       }
@@ -385,9 +390,19 @@ export class StoryboardService extends Service<CanvasConfig> {
     if (!speech.configured) {
       throw new CanvasRequestError(409, '尚未配置语音合成模型，请先在「系统设置 → 模型 → 语音合成」中添加')
     }
+    this.activeAudio.get(shot.id)?.abort()
+    const controller = new AbortController()
+    this.activeAudio.set(shot.id, controller)
     this.store.updateShot(shot.id, { status: 'generating', error: '' })
     try {
-      const audio = await this.studio.synthesizeSpeech({ text, profileId: shot.params.speechModelId })
+      const audio = await this.studio.synthesizeSpeech({
+        text,
+        profileId: shot.params.speechModelId,
+        signal: controller.signal,
+      })
+      if (controller.signal.aborted) {
+        return this.store.updateShot(shot.id, { status: 'draft', error: '' }) ?? shot
+      }
       const asset = this.assets.put({
         bytes: audio.bytes,
         kind: 'audio',
@@ -407,9 +422,14 @@ export class StoryboardService extends Service<CanvasConfig> {
         }) ?? shot
       )
     } catch (error) {
+      if (controller.signal.aborted) {
+        return this.store.updateShot(shot.id, { status: 'draft', error: '' }) ?? shot
+      }
       const message = error instanceof Error ? error.message : String(error)
       this.store.updateShot(shot.id, { status: 'failed', error: message })
       throw error instanceof CanvasRequestError ? error : new CanvasRequestError(502, message)
+    } finally {
+      if (this.activeAudio.get(shot.id) === controller) this.activeAudio.delete(shot.id)
     }
   }
 
@@ -520,6 +540,11 @@ export class StoryboardService extends Service<CanvasConfig> {
   cancelShot(id: string): Shot | undefined {
     const shot = this.store.getShot(id)
     if (!shot) return undefined
+    const audioController = this.activeAudio.get(id)
+    if (audioController) {
+      audioController.abort()
+      this.activeAudio.delete(id)
+    }
     if (shot.jobId) this.studio.cancelJob(shot.jobId)
     return this.store.updateShot(id, { status: 'draft', jobId: '', error: '' })
   }
@@ -580,13 +605,17 @@ export class StoryboardService extends Service<CanvasConfig> {
 
   /**
    * 为整张画布中还没有画面或生成失败的图片、视频节点排队。
+   * 依赖参考镜头尚未产出素材的节点会被顺延跳过，不中断其余独立镜头的排队。
    * @param projectId - 项目标识。
-   * @returns 已排队与跳过的镜头数。
+   * @returns 已排队、跳过与因依赖未就绪顺延的镜头数。
    */
-  async generateProject(projectId: string): Promise<{ queued: number; skipped: number }> {
+  async generateProject(projectId: string): Promise<{ queued: number; skipped: number; deferred: number }> {
     const shots = this.store.listShots(projectId)
+    const byId = new Map(shots.map((row) => [row.id, row]))
     let queued = 0
     let skipped = 0
+    let deferred = 0
+    let firstError: unknown
     for (const shot of shots) {
       if (
         (shot.type !== 'image' && shot.type !== 'video') ||
@@ -597,10 +626,24 @@ export class StoryboardService extends Service<CanvasConfig> {
         skipped += 1
         continue
       }
-      await this.generateShot(shot.id, 1)
-      queued += 1
+      if (shot.refShotId) {
+        const refShot = byId.get(shot.refShotId)
+        if (refShot && refShot.assetIds.length === 0) {
+          skipped += 1
+          deferred += 1
+          continue
+        }
+      }
+      try {
+        await this.generateShot(shot.id, 1)
+        queued += 1
+      } catch (error) {
+        if (!firstError) firstError = error
+        skipped += 1
+      }
     }
-    return { queued, skipped }
+    if (queued === 0 && deferred === 0 && firstError) throw firstError
+    return { queued, skipped, deferred }
   }
 
   /**

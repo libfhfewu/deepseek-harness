@@ -25,6 +25,8 @@ export interface JobRecord {
   model: string
   baseUrl: string
   referenceId: string
+  /** 远端异步服务返回的 task_id（如 MiniMax 视频），用于重启后断点续查。 */
+  externalTaskId: string
   assetIds: string[]
   errorCode: string
   error: string
@@ -51,6 +53,7 @@ export interface JobInput {
 /** 任务更新字段。 */
 export interface JobPatch {
   status?: JobStatus
+  externalTaskId?: string
   assetIds?: string[]
   errorCode?: string
   error?: string
@@ -80,6 +83,7 @@ function toJob(row: Record<string, unknown>): JobRecord {
     model: String(row.model),
     baseUrl: String(row.base_url),
     referenceId: String(row.reference_id),
+    externalTaskId: String(row.external_task_id ?? ''),
     assetIds,
     errorCode: String(row.error_code),
     error: String(row.error),
@@ -112,6 +116,7 @@ export class JobStore {
         model TEXT NOT NULL,
         base_url TEXT NOT NULL,
         reference_id TEXT NOT NULL DEFAULT '',
+        external_task_id TEXT NOT NULL DEFAULT '',
         asset_ids TEXT NOT NULL DEFAULT '[]',
         error_code TEXT NOT NULL DEFAULT '',
         error TEXT NOT NULL DEFAULT '',
@@ -131,6 +136,7 @@ export class JobStore {
     if (!names.has('kind')) this.db.exec("ALTER TABLE studio_jobs ADD COLUMN kind TEXT NOT NULL DEFAULT 'image'")
     if (!names.has('duration')) this.db.exec('ALTER TABLE studio_jobs ADD COLUMN duration INTEGER NOT NULL DEFAULT 6')
     if (!names.has('resolution')) this.db.exec("ALTER TABLE studio_jobs ADD COLUMN resolution TEXT NOT NULL DEFAULT '768P'")
+    if (!names.has('external_task_id')) this.db.exec("ALTER TABLE studio_jobs ADD COLUMN external_task_id TEXT NOT NULL DEFAULT ''")
   }
 
   /** 写入一条排队中的任务。 */
@@ -146,6 +152,7 @@ export class JobStore {
       duration,
       resolution,
       referenceId: input.referenceId,
+      externalTaskId: '',
       assetIds: [],
       errorCode: '',
       error: '',
@@ -187,9 +194,10 @@ export class JobStore {
     const current = this.get(id)
     if (!current) return
     this.db
-      .prepare('UPDATE studio_jobs SET status = ?, asset_ids = ?, error_code = ?, error = ?, updated_at = ? WHERE id = ?')
+      .prepare('UPDATE studio_jobs SET status = ?, external_task_id = ?, asset_ids = ?, error_code = ?, error = ?, updated_at = ? WHERE id = ?')
       .run(
         patch.status ?? current.status,
+        patch.externalTaskId ?? current.externalTaskId,
         JSON.stringify(patch.assetIds ?? current.assetIds),
         patch.errorCode ?? current.errorCode,
         patch.error ?? current.error,
@@ -218,6 +226,20 @@ export class JobStore {
       .prepare("SELECT * FROM studio_jobs WHERE status = 'queued' ORDER BY created_at ASC")
       .all() as Array<Record<string, unknown>>
     return rows.map(toJob)
+  }
+
+  /** 启动时把已拿到远端 task_id 但因重启中断的视频任务重新放回队列，避免重复提交或丢单。 */
+  requeueExternalVideoJobs(): number {
+    const row = this.db
+      .prepare("SELECT COUNT(*) AS total FROM studio_jobs WHERE status = 'running' AND kind = 'video' AND external_task_id != ''")
+      .get() as { total: number }
+    const total = Number(row.total)
+    if (total > 0) {
+      this.db
+        .prepare("UPDATE studio_jobs SET status = 'queued', error_code = '', error = '', updated_at = ? WHERE status = 'running' AND kind = 'video' AND external_task_id != ''")
+        .run(Date.now())
+    }
+    return total
   }
 
   /** 启动时把上次中断的运行中任务标记为失败，避免界面永远转圈。 */

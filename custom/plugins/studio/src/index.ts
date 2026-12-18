@@ -95,12 +95,17 @@ export class StudioService extends Service<StudioConfig> {
     this.assets = ctx.assets as AssetsService
 
     this.store = new JobStore(config.dbPath)
+    const resumed = this.store.requeueExternalVideoJobs()
     const interrupted = this.store.markInterrupted()
     this.queue = new StudioQueue(this.store, this.concurrency, (job, signal) => this.runJob(job, signal))
     this.queue.resume()
 
     ctx.effect(() => {
-      console.log(`[studio] 创作中心已就绪 | ${config.dbPath}${interrupted ? ` | 清理中断任务 ${interrupted} 个` : ''}`)
+      console.log(
+        `[studio] 创作中心已就绪 | ${config.dbPath}`
+        + `${resumed ? ` | 续查视频任务 ${resumed} 个` : ''}`
+        + `${interrupted ? ` | 清理中断任务 ${interrupted} 个` : ''}`,
+      )
       return () => {
         this.queue.shutdown()
         this.store.close()
@@ -212,11 +217,16 @@ export class StudioService extends Service<StudioConfig> {
     }
     const apiKey = await this.profileKey(SPEECH_KEY, profile.id)
     if (!apiKey) throw new StudioRequestError(409, '语音合成模型缺少密钥，请在系统设置里补全')
-    const request = buildSpeechRequest(profile.baseUrl, profile.model, apiKey, text)
+    const voice = typeof body.voice === 'string' ? body.voice : undefined
+    const callerSignal = body.signal instanceof AbortSignal ? body.signal : undefined
+    const timeout = AbortSignal.timeout(60_000)
+    const signal = callerSignal ? AbortSignal.any([callerSignal, timeout]) : timeout
+    const request = buildSpeechRequest(profile.baseUrl, profile.model, apiKey, text, voice)
     let response: Response
     try {
-      response = await fetch(request.url, { ...request.init, signal: AbortSignal.timeout(60_000) })
+      response = await fetch(request.url, { ...request.init, signal })
     } catch (error) {
+      if (callerSignal?.aborted) throw new StudioRequestError(499, '已取消语音合成')
       throw new StudioRequestError(502, `语音合成请求失败：${error instanceof Error ? error.message : String(error)}`)
     }
     if (!response.ok) {
@@ -406,6 +416,10 @@ export class StudioService extends Service<StudioConfig> {
         resolution: job.resolution || '768P',
         firstFrame,
         timeoutMs: Math.max(this.timeoutMs, 600_000),
+        existingTaskId: job.externalTaskId || undefined,
+        onTaskCreated: (taskId) => {
+          this.store.update(job.id, { externalTaskId: taskId })
+        },
         signal,
       })
 

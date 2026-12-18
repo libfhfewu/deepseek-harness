@@ -34,3 +34,15 @@ test('只把 minimax 域名当作 MiniMax 协议', () => {
   assert.equal(isMiniMaxHost('https://api.minimax.chat/v1'), true)
   assert.equal(isMiniMaxHost('https://api.openai.com/v1'), false)
 })
+
+test('填入完整语音接口路径时不重复拼接，并支持自定义音色', () => {
+  const mm = buildSpeechRequest('https://api.minimaxi.com/v1/t2a_v2/', 'speech-2.6-hd', 'sk-1', '你好', 'female-yujie')
+  assert.equal(mm.url, 'https://api.minimaxi.com/v1/t2a_v2')
+  const mmBody = JSON.parse(mm.init.body) as { voice_setting: { voice_id: string } }
+  assert.equal(mmBody.voice_setting.voice_id, 'female-yujie')
+
+  const oa = buildSpeechRequest('https://api.example.com/v1/audio/speech', 'tts-1', 'sk-2', 'hi', 'nova')
+  assert.equal(oa.url, 'https://api.example.com/v1/audio/speech')
+  const oaBody = JSON.parse(oa.init.body) as { voice: string }
+  assert.equal(oaBody.voice, 'nova')
+})

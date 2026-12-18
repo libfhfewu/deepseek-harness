@@ -4,9 +4,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
+import { ServerResponse, type IncomingMessage } from 'node:http'
+import { Readable } from 'node:stream'
 import { closestDuration, closestResolution, speechCapabilityOf, videoCapabilityOf } from '../src/index.ts'
 import { collectRenderShots } from '../src/render.ts'
 import { StoryboardStore } from '../src/store.ts'
+import { handleCanvasApiRequest, type CanvasApi } from '../src/web-api.ts'
 
 /** 建立临时画布库，用例结束后关闭连接并清理目录。 */
 function withStore(t: test.TestContext): StoryboardStore {
@@ -300,4 +303,53 @@ test('视频时长与清晰度收敛到模型支持的档位', () => {
   assert.equal(closestResolution(['768P', '1080P'], '1080P'), '1080P')
   assert.equal(closestResolution(['768P', '1080P'], '4k'), '1080P', '不认识的档位取最高档')
   assert.equal(closestResolution([], '1080p'), '1080P')
+})
+
+test('HTTP 更新接口透传 seq 与 speechModelId，并持久化到画布库', async (t) => {
+  const store = withStore(t)
+  const project = store.createProject('测试顺序与音色')
+  const shot = store.createShot({ projectId: project.id, x: 0, y: 0, type: 'audio', text: '开场白' })
+  const req = Readable.from([
+    JSON.stringify({ id: shot.id, seq: 3, params: { speechModelId: 'speech-2' } }),
+  ]) as IncomingMessage
+  req.url = '/canvas-api/shots/update'
+  req.method = 'POST'
+
+  let statusCode = 0
+  let rawBody = ''
+  const res = new ServerResponse(req)
+  res.writeHead = ((status: number) => {
+    statusCode = status
+    return res
+  }) as ServerResponse['writeHead']
+  res.end = ((chunk?: string) => {
+    rawBody = typeof chunk === 'string' ? chunk : ''
+    return res
+  }) as ServerResponse['end']
+
+  const api = {
+    updateShot: (id, patch) => store.updateShot(id, patch),
+  } as CanvasApi
+  await handleCanvasApiRequest(api, req, res)
+
+  assert.equal(statusCode, 200)
+  const parsed = JSON.parse(rawBody) as { shot: { seq: number; params: { speechModelId?: string } } }
+  assert.equal(parsed.shot.seq, 3)
+  assert.equal(parsed.shot.params.speechModelId, 'speech-2')
+  const reloaded = store.getShot(shot.id)
+  assert.equal(reloaded?.seq, 3)
+  assert.equal(reloaded?.params.speechModelId, 'speech-2')
+})
+
+test('启动清理仅标记无 jobId 的中断生成节点，不影响队列任务', (t) => {
+  const store = withStore(t)
+  const project = store.createProject('中断恢复')
+  const syncAudio = store.createShot({ projectId: project.id, x: 0, y: 0, type: 'audio', text: '旁白' })
+  const queuedImage = store.createShot({ projectId: project.id, x: 200, y: 0, type: 'image', prompt: '画面' })
+  store.updateShot(syncAudio.id, { status: 'generating', jobId: '' })
+  store.updateShot(queuedImage.id, { status: 'generating', jobId: 'job-1' })
+
+  assert.equal(store.markInterruptedSyncShots(), 1)
+  assert.equal(store.getShot(syncAudio.id)?.status, 'failed')
+  assert.equal(store.getShot(queuedImage.id)?.status, 'generating')
 })

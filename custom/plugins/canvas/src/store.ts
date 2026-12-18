@@ -59,6 +59,7 @@ function parseParams(value: unknown, type: ShotType): ShotParams {
     count: Number.isFinite(raw.count) ? Number(raw.count) : base.count,
     modelId: typeof raw.modelId === 'string' ? raw.modelId : base.modelId,
     videoModelId: typeof raw.videoModelId === 'string' ? raw.videoModelId : base.videoModelId,
+    speechModelId: typeof raw.speechModelId === 'string' ? raw.speechModelId : base.speechModelId,
     mentions: Array.isArray(raw.mentions)
       ? raw.mentions.filter((id): id is string => typeof id === 'string')
       : base.mentions,
@@ -79,6 +80,7 @@ export function mergeParams(base: ShotParams, patch: Partial<ShotParams> | undef
     count: Number.isFinite(patch.count) ? Number(patch.count) : base.count,
     modelId: typeof patch.modelId === 'string' ? patch.modelId : base.modelId,
     videoModelId: typeof patch.videoModelId === 'string' ? patch.videoModelId : base.videoModelId,
+    speechModelId: typeof patch.speechModelId === 'string' ? patch.speechModelId : base.speechModelId,
     mentions: Array.isArray(patch.mentions)
       ? patch.mentions.filter((id): id is string => typeof id === 'string')
       : base.mentions,
@@ -411,6 +413,20 @@ export class StoryboardStore {
       if (row.status === 'failed') result.failed = count
     }
     return result
+  }
+
+  /** 启动时把没有关联队列任务但停留在「生成中」的节点（如同步配音）标记为失败，避免永久转圈。 */
+  markInterruptedSyncShots(): number {
+    const row = this.db
+      .prepare("SELECT COUNT(*) AS total FROM canvas_shots WHERE status = 'generating' AND job_id = ''")
+      .get() as { total: number }
+    const total = Number(row.total)
+    if (total > 0) {
+      this.db
+        .prepare("UPDATE canvas_shots SET status = 'failed', error = ?, updated_at = ? WHERE status = 'generating' AND job_id = ''")
+        .run('服务重启导致生成中断，请重新生成', Date.now())
+    }
+    return total
   }
 
   /** 关闭数据库连接。 */

@@ -30,7 +30,7 @@ export interface CanvasApi {
   updateShot(id: string, patch: ShotPatch): unknown
   deleteShot(id: string): boolean
   generateShot(id: string, count?: number): Promise<unknown>
-  generateProject(id: string): Promise<{ queued: number; skipped: number }>
+  generateProject(id: string): Promise<{ queued: number; skipped: number; deferred?: number }>
   renderFilm(id: string): Promise<unknown>
   planStoryboard(idea: string, count?: number): Promise<unknown>
   critiqueShot(id: string): Promise<unknown>
@@ -113,6 +113,7 @@ function paramsPatch(value: unknown): Partial<ShotParams> | undefined {
   if (count !== undefined) patch.count = Math.min(Math.max(Math.trunc(count), 1), 4)
   if (typeof body.modelId === 'string') patch.modelId = body.modelId.slice(0, 120)
   if (typeof body.videoModelId === 'string') patch.videoModelId = body.videoModelId.slice(0, 120)
+  if (typeof body.speechModelId === 'string') patch.speechModelId = body.speechModelId.slice(0, 120)
   const mentions = idList(body.mentions)
   if (mentions !== undefined) patch.mentions = mentions
   return patch
@@ -121,6 +122,8 @@ function paramsPatch(value: unknown): Partial<ShotParams> | undefined {
 /** 把界面提交的字段收敛成镜头更新补丁，忽略未知键。 */
 function shotPatch(body: Record<string, unknown>): ShotPatch {
   const patch: ShotPatch = {}
+  const seq = optionalNumber(body.seq)
+  if (seq !== undefined) patch.seq = Math.min(Math.max(Math.trunc(seq), 1), 100_000)
   const type = optionalType(body.type)
   if (type !== undefined) patch.type = type
   if (typeof body.x === 'number') patch.x = body.x

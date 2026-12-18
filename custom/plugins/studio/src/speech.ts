@@ -33,12 +33,19 @@ export function isMiniMaxHost(baseUrl: string): boolean {
  * @param text - 要合成的台词。
  * @returns 请求地址、初始化参数与响应编码。
  */
-export function buildSpeechRequest(baseUrl: string, model: string, apiKey: string, text: string): SpeechRequest {
-  const base = baseUrl.replace(/\/+$/, '')
+export function buildSpeechRequest(
+  baseUrl: string,
+  model: string,
+  apiKey: string,
+  text: string,
+  voice?: string,
+): SpeechRequest {
+  const base = baseUrl.trim().replace(/\/+$/, '')
   const headers = { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' }
   if (isMiniMaxHost(base)) {
+    const root = base.replace(/\/t2a_v2$/i, '')
     return {
-      url: `${base}/t2a_v2`,
+      url: `${root}/t2a_v2`,
       encoding: 'hex',
       init: {
         method: 'POST',
@@ -47,19 +54,20 @@ export function buildSpeechRequest(baseUrl: string, model: string, apiKey: strin
           model,
           text,
           stream: false,
-          voice_setting: { voice_id: DEFAULT_MINIMAX_VOICE, speed: 1, vol: 1, pitch: 0 },
+          voice_setting: { voice_id: voice?.trim() || DEFAULT_MINIMAX_VOICE, speed: 1, vol: 1, pitch: 0 },
           audio_setting: { sample_rate: 32000, bitrate: 128000, format: 'mp3', channel: 1 },
         }),
       },
     }
   }
+  const root = base.replace(/\/audio\/speech$/i, '')
   return {
-    url: `${base}/audio/speech`,
+    url: `${root}/audio/speech`,
     encoding: 'binary',
     init: {
       method: 'POST',
       headers,
-      body: JSON.stringify({ model, input: text, voice: 'alloy', response_format: 'mp3' }),
+      body: JSON.stringify({ model, input: text, voice: voice?.trim() || 'alloy', response_format: 'mp3' }),
     },
   }
 }
