@@ -16,8 +16,8 @@ WORKDIR /app
 # 配置 npm 镜像源（国内腾讯云服务器加速）
 RUN npm config set registry "${NPM_REGISTRY}"
 
-# 1. 全局安装官方预构建的 @deepseek-ai/dsh（无需在 4G 服务器上全仓编译）
-RUN npm install -g @deepseek-ai/dsh
+# 1. 全局安装官方预构建的 @deepseek-ai/dsh 与 tsx（确保容器内可无缝加载含 TS 参数属性的自研 .ts 插件）
+RUN npm install -g @deepseek-ai/dsh tsx
 
 # 2. 预装自研插件与 MCP 依赖（后续仅修改 custom/ 代码时无需重建镜像）
 COPY custom/plugins/kb/package.json /app/custom/plugins/kb/package.json

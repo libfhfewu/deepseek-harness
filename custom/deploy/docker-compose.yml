@@ -21,8 +21,12 @@ services:
       # 挂载自研代码（排除容器内已安装的 node_modules，git pull 后直接 restart 即可生效）
       - ../../custom/cordis.patch.yml:/app/custom/cordis.patch.yml:ro
       - ../../custom/skills:/app/custom/skills:ro
+      - ../../custom/plugins/wuli:/app/custom/plugins/wuli:ro
       - ../../custom/plugins/hello-starter:/app/custom/plugins/hello-starter:ro
       - ../../custom/plugins/kb/src:/app/custom/plugins/kb/src:ro
       - ../../custom/plugins/kb/lib:/app/custom/plugins/kb/lib:ro
       - ../../custom/plugins/kb/package.json:/app/custom/plugins/kb/package.json:ro
+      - ../../custom/plugins/assets:/app/custom/plugins/assets:ro
+      - ../../custom/plugins/studio:/app/custom/plugins/studio:ro
+      - ../../custom/plugins/canvas:/app/custom/plugins/canvas:ro
     mem_limit: 2g

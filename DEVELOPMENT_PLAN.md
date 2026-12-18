@@ -143,8 +143,8 @@ flowchart LR
 - [ ] **原子能力封装（工具 / MCP）**：
   - [x] 视觉生成（生图）：创作中心已接入 OpenAI 兼容 `/images/generations` 与 `/images/edits`，含能力描述表、任务队列与素材库
   - [x] 视觉生成（图生视频 / 文生视频）：创作中心视频标签与画布视频节点均已接入 MiniMax 海螺视频（6/10 秒、768P/1080P、首帧参考）
-  - [ ] 音频与字幕：接入 TTS 配音（可参考 `packages/experimental/text-to-speech`）与字幕时间戳生成（STT 对齐）
-  - [ ] 本地剪辑合成：封装 FFmpeg（或 Remotion）合成工具（拼接、转场、字幕烧录、BGM 混音）
+  - [ ] 音频与字幕：TTS 配音已在 `studio/src/speech.ts` 与画布音频节点接入（MiniMax `t2a_v2` / OpenAI 兼容 `/audio/speech`）；待补字幕时间戳生成（STT 对齐）
+  - [ ] 本地剪辑合成：画布已支持 FFmpeg 无损拼接导出 MP4 与按连线配音混音；待补转场、字幕烧录、BGM 混音与独立工具封装
 - [ ] **编排与异步长任务**：
   - [ ] 基于 `packages/workflow` 编排标准视频生产流水线（脚本 → 分镜确认 → 素材并行生成 → 配音字幕 → 合成渲染）
   - [ ] 接入 `packages/jobs` 托管长耗时生成与渲染任务，支持进度汇报、失败重试与取消
@@ -245,3 +245,4 @@ flowchart LR
 | 2026-12-16 | 画布看图评审：评审时附带镜头画面（图片读文件、视频用 ffmpeg 抽首帧），经附件服务转成模型图片内容；返回 `withImage` 并在面板显示「已结合画面」徽标；实测纯红图片与纯蓝视频帧，模型均准确描述画面（2.6s / 2.2s），无视觉能力时自动退回文字评审；46 项测试全绿 |
 | 2026-12-16 | 画布音频节点配音：新增 `speech.ts`（MiniMax `t2a_v2` 与 OpenAI 兼容 `/audio/speech` 两套协议、十六进制解码）、`synthesizeSpeech()` 与音频节点的「生成配音」入口；实测未配置语音合成模型时返回 409 并给出设置路径，46 项测试全绿 |
 | 2026-12-16 | 成片混音：音频节点用连线绑定镜头，导出时混入该段配音，其余镜头补静音轨，全部统一 AAC 44.1kHz 立体声；实测 3s 图片 + 2s 视频（带 440Hz 配音）输出 5.02s 成片，ffprobe 确认 h264 + aac 双流、音频均值 -28.5dB；46 项测试全绿 |
+| 2026-12-18 | 项目体检修复：同步 `custom/deploy/docker-compose.yml` 补全挂载 `wuli`/`assets`/`studio`/`canvas` 插件；`Dockerfile` 补装 `tsx` 并在 `entrypoint.sh` 注入 `NODE_OPTIONS=--import tsx/esm`、补齐持久化目录及 `custom/.user-skills` 映射；清理根目录空目录 `.screenshots/`；同步 Phase 3 音频与合成进度说明 |
