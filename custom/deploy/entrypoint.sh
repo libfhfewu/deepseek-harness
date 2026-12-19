@@ -26,12 +26,26 @@ if [ -f "${PATCH_TEMPLATE}" ]; then
   echo "[dsh-deploy] 已生成生产配置: ${TARGET_PATCH}"
 fi
 
-# 启用 tsx/esm 加载器，兼容自研 .ts 插件中的 TypeScript 构造函数参数属性等语法
-if [[ " ${NODE_OPTIONS:-} " != *"tsx/esm"* ]]; then
-  export NODE_OPTIONS="${NODE_OPTIONS:+${NODE_OPTIONS} }--import tsx/esm"
+# 将全局 @deepseek-ai/dsh 的 node_modules 链接到 /app/node_modules，
+# 让自研插件（/app/custom/plugins/*/src/index.ts）能直接解析 @deepseek-ai/cordis 等宿主包
+DSH_NODE_MODULES="$(npm root -g)/@deepseek-ai/dsh/node_modules"
+if [ -d "${DSH_NODE_MODULES}" ] && [ ! -e /app/node_modules ]; then
+  ln -sfn "${DSH_NODE_MODULES}" /app/node_modules
 fi
 
-ARGS=(web --no-open --host 0.0.0.0 --port "${DSH_PORT}")
+# 启用 tsx/esm 加载器（使用全局安装绝对路径，避免 Node ESM 不查全局 node_modules）
+TSX_ESM="$(npm root -g)/tsx/dist/esm/index.mjs"
+if [ -f "${TSX_ESM}" ] && [[ " ${NODE_OPTIONS:-} " != *"tsx"* ]]; then
+  export NODE_OPTIONS="${NODE_OPTIONS:+${NODE_OPTIONS} }--import file://${TSX_ESM}"
+fi
+
+# 新版 dsh 禁止 --host 0.0.0.0，默认绑定容器具体的内网 IPv4 地址（同时兼容 Docker 端口映射）
+DSH_HOST="${DSH_HOST:-$(hostname -i 2>/dev/null | awk '{print $1}')}"
+if [ -z "${DSH_HOST}" ] || [ "${DSH_HOST}" = "0.0.0.0" ]; then
+  DSH_HOST="127.0.0.1"
+fi
+
+ARGS=(web --no-open --host "${DSH_HOST}" --port "${DSH_PORT}")
 
 if [ -n "${DSH_PUBLIC_URL:-}" ]; then
   ARGS+=(--public-url "${DSH_PUBLIC_URL}")
