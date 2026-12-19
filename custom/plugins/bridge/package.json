@@ -1,0 +1,8 @@
+{
+  "name": "@wuli/dsh-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "WuLi 跨端联动本地 Bridge 插件（主动连接云端 Relay 并执行远程指令）",
+  "main": "./src/index.ts"
+}

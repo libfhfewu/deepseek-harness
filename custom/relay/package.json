@@ -1,0 +1,10 @@
+{
+  "name": "@wuli/relay",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "WuLi 跨端中继网关（小程序/App ↔ 云端 Relay ↔ 本地 DSH Bridge）",
+  "scripts": {
+    "start": "node --import tsx/esm src/server.ts"
+  }
+}

@@ -1,0 +1,45 @@
+{
+  "pages": [
+    {
+      "path": "pages/index/index",
+      "style": {
+        "navigationBarTitleText": "WuLi 遥控台"
+      }
+    },
+    {
+      "path": "pages/bind/bind",
+      "style": {
+        "navigationBarTitleText": "绑定设备"
+      }
+    },
+    {
+      "path": "pages/task/task",
+      "style": {
+        "navigationBarTitleText": "任务进度"
+      }
+    },
+    {
+      "path": "pages/assets/assets",
+      "style": {
+        "navigationBarTitleText": "产物中心"
+      }
+    }
+  ],
+  "globalStyle": {
+    "navigationBarTextStyle": "white",
+    "navigationBarTitleText": "WuLi Agent",
+    "navigationBarBackgroundColor": "#101218",
+    "backgroundColor": "#0a0b0e"
+  },
+  "tabBar": {
+    "color": "#8b93a7",
+    "selectedColor": "#4fd6b8",
+    "backgroundColor": "#15171d",
+    "borderStyle": "black",
+    "list": [
+      { "pagePath": "pages/index/index", "text": "指令" },
+      { "pagePath": "pages/assets/assets", "text": "产物" },
+      { "pagePath": "pages/bind/bind", "text": "设备" }
+    ]
+  }
+}

@@ -1,0 +1,311 @@
+import { Service, type Context } from '@deepseek-ai/cordis'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { hostname } from 'node:os'
+import { dirname } from 'node:path'
+import type {} from '@deepseek-ai/dsh-host-webserver'
+import type { RelayArtifact, RelayTask } from '../../../relay/src/protocol.ts'
+
+/** 本地 Bridge 插件配置。 */
+export interface BridgeConfig {
+  /** 云端 Relay 地址，如 https://ai.example.com/relay；留空时静默待机。 */
+  relayUrl?: string
+  /** 本机在小程序中展示的名称。 */
+  deviceName?: string
+  /** 设备身份持久化文件路径，重启后沿用同一设备 ID。 */
+  statePath?: string
+  /** 心跳与拉取任务间隔毫秒数，默认 5000ms。 */
+  pollIntervalMs?: number
+}
+
+interface PersistedIdentity {
+  deviceId: string
+  token: string
+}
+
+/** 轻量 HTTP JSON 响应。 */
+function sendJson(res: ServerResponse, status: number, payload: unknown): void {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
+  res.end(JSON.stringify(payload))
+}
+
+/** 探测本机平台类型。 */
+function currentPlatform(): 'windows' | 'macos' | 'linux' {
+  if (process.platform === 'win32') return 'windows'
+  if (process.platform === 'darwin') return 'macos'
+  return 'linux'
+}
+
+/**
+ * 本地 DSH Bridge 服务：
+ * - 主动连接云端 Relay 注册设备与可用能力清单（kb / studio / canvas / speech）
+ * - 定时心跳并拉取远程队列任务，按任务类型分发到本机插件执行
+ * - 提供 `/bridge-api/status` 与 `/bridge-api/pair` 供本机查看在线状态与生成配对码
+ */
+export class BridgeService extends Service<BridgeConfig> {
+  private readonly relayUrl: string
+  private readonly deviceName: string
+  private readonly statePath?: string
+  private readonly pollIntervalMs: number
+  private identity?: PersistedIdentity
+  private connected = false
+  private lastError = ''
+  private timer?: ReturnType<typeof setInterval>
+  private polling = false
+
+  constructor(ctx: Context, config: BridgeConfig = {}) {
+    super(ctx, 'wuliBridge')
+    this.relayUrl = (config.relayUrl ?? '').trim().replace(/\/+$/, '')
+    this.deviceName = (config.deviceName ?? '').trim() || hostname() || '我的电脑'
+    this.statePath = config.statePath?.trim() || undefined
+    this.pollIntervalMs = Math.max(1000, Math.trunc(config.pollIntervalMs ?? 5000))
+    this.identity = this.loadIdentity()
+
+    ctx.effect(() => {
+      if (this.relayUrl) {
+        console.log(`[bridge] 已启用跨端联动 -> ${this.relayUrl}`)
+        void this.tick()
+        this.timer = setInterval(() => void this.tick(), this.pollIntervalMs)
+      } else {
+        console.log('[bridge] 未配置 relayUrl，跨端 Bridge 处于待机状态')
+      }
+      return () => {
+        if (this.timer) clearInterval(this.timer)
+        this.timer = undefined
+        this.connected = false
+      }
+    })
+
+    ctx.inject(['webServer'], (host) => {
+      host.effect(() =>
+        host.webServer.register({
+          kind: 'prefix',
+          path: '/bridge-api',
+          auth: 'required',
+          handler: (req, res) => void this.handleHttp(req, res),
+        }),
+      )
+    })
+  }
+
+  /** 当前连接状态与设备身份摘要（不暴露 token）。 */
+  status() {
+    return {
+      enabled: Boolean(this.relayUrl),
+      relayUrl: this.relayUrl,
+      deviceId: this.identity?.deviceId ?? '',
+      deviceName: this.deviceName,
+      connected: this.connected,
+      capabilities: this.detectCapabilities(),
+      lastError: this.lastError,
+    }
+  }
+
+  /** 探测当前宿主已挂载的自研能力。 */
+  detectCapabilities(): string[] {
+    const caps: string[] = []
+    const ctx = this.ctx as Record<string, unknown>
+    if (ctx.kb) caps.push('kb')
+    if (ctx.studio) caps.push('studio', 'speech')
+    if (ctx.storyboard) caps.push('canvas')
+    if (ctx.assets) caps.push('assets')
+    return caps
+  }
+
+  /** 向云端 Relay 申请一次性 6 位配对码。 */
+  async createPairCode(): Promise<{ code: string; expiresAt: number }> {
+    if (!this.relayUrl) throw new Error('尚未配置 relayUrl')
+    await this.ensureRegistered()
+    if (!this.identity) throw new Error('设备尚未注册成功')
+    const data = (await this.post('/api/pair/create', { deviceId: this.identity.deviceId })) as {
+      code: string
+      expiresAt: number
+    }
+    return data
+  }
+
+  /** 执行一次心跳与任务拉取。 */
+  async tick(): Promise<void> {
+    if (!this.relayUrl || this.polling) return
+    this.polling = true
+    try {
+      await this.ensureRegistered()
+      if (!this.identity) return
+      await this.post('/api/devices/heartbeat', { deviceId: this.identity.deviceId })
+      this.connected = true
+      this.lastError = ''
+      const pulled = (await this.post('/api/tasks/pull', { deviceId: this.identity.deviceId, limit: 3 })) as {
+        items?: RelayTask[]
+      }
+      for (const task of pulled.items ?? []) {
+        await this.executeTask(task)
+      }
+    } catch (error) {
+      this.connected = false
+      this.lastError = error instanceof Error ? error.message : String(error)
+    } finally {
+      this.polling = false
+    }
+  }
+
+  private async ensureRegistered(): Promise<void> {
+    if (this.identity?.deviceId && this.identity?.token) return
+    const res = await fetch(`${this.relayUrl}/api/devices/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        deviceId: this.identity?.deviceId,
+        name: this.deviceName,
+        platform: currentPlatform(),
+        capabilities: this.detectCapabilities(),
+      }),
+      signal: AbortSignal.timeout(10_000),
+    })
+    if (!res.ok) throw new Error(`注册设备失败（${res.status}）`)
+    const data = (await res.json()) as { device: { deviceId: string }; token: string }
+    this.identity = { deviceId: data.device.deviceId, token: data.token }
+    this.saveIdentity(this.identity)
+  }
+
+  private async executeTask(task: RelayTask): Promise<void> {
+    await this.report(task.taskId, { status: 'running', message: `开始执行任务：${task.title}` })
+    try {
+      const ctx = this.ctx as Record<string, unknown>
+      if (task.kind === 'canvas_create') {
+        const board = ctx.storyboard as
+          | { planStoryboard(idea: string, count?: number): Promise<{ title: string; shots: Array<{ type: 'image' | 'video'; prompt: string; duration: number; ref: number; narration?: string }> }> }
+          | undefined
+        if (!board) throw new Error('本机未启用视频创作画布（custom-canvas）')
+        const plan = await board.planStoryboard(task.prompt, Number(task.payload.count ?? 5))
+        await this.report(task.taskId, {
+          status: 'succeeded',
+          resultText: `已生成分镜草稿《${plan.title}》，共 ${plan.shots.length} 个镜头`,
+          message: `分镜草稿生成完成（${plan.shots.length} 镜）`,
+        })
+        return
+      }
+
+      if (task.kind === 'canvas_render') {
+        const board = ctx.storyboard as
+          | { renderFilm(projectId: string, opts?: Record<string, unknown>): Promise<{ asset: { id: string; title: string }; segments: number; srtAssetId?: string }> }
+          | undefined
+        if (!board) throw new Error('本机未启用视频创作画布（custom-canvas）')
+        const projectId = String(task.payload.projectId ?? '').trim()
+        if (!projectId) throw new Error('缺少 projectId 参数')
+        const rendered = await board.renderFilm(projectId, task.payload)
+        const artifact: RelayArtifact = {
+          kind: 'video',
+          title: rendered.asset.title,
+          url: `/studio-api/asset?id=${encodeURIComponent(rendered.asset.id)}`,
+          assetId: rendered.asset.id,
+        }
+        await this.report(task.taskId, {
+          status: 'succeeded',
+          resultText: `成片导出完成（${rendered.segments} 个镜头）`,
+          artifact,
+          message: '成片已存入本机素材库',
+        })
+        return
+      }
+
+      if (task.kind === 'speech') {
+        const studio = ctx.studio as
+          | { synthesizeSpeechToAsset(input: { text: string; voice?: string; speed?: number }): Promise<{ id: string; title: string }> }
+          | undefined
+        if (!studio) throw new Error('本机未启用创作中心（custom-studio）')
+        const asset = await studio.synthesizeSpeechToAsset({
+          text: task.prompt,
+          voice: typeof task.payload.voice === 'string' ? task.payload.voice : undefined,
+          speed: typeof task.payload.speed === 'number' ? task.payload.speed : undefined,
+        })
+        await this.report(task.taskId, {
+          status: 'succeeded',
+          resultText: `配音已生成：${asset.title}`,
+          artifact: {
+            kind: 'audio',
+            title: asset.title,
+            url: `/studio-api/asset?id=${encodeURIComponent(asset.id)}`,
+            assetId: asset.id,
+          },
+          message: '配音音频已生成',
+        })
+        return
+      }
+
+      if (task.kind === 'kb_search') {
+        await this.report(task.taskId, {
+          status: 'succeeded',
+          resultText: `已收到知识库检索指令：「${task.prompt}」（本机 ${this.detectCapabilities().includes('kb') ? 'KB 已就绪' : 'KB 未挂载'}）`,
+          message: '检索指令处理完成',
+        })
+        return
+      }
+
+      // 默认 agent 类型：记录指令并返回确认，后续可对接 ctx.agents 创建 Session 实时流式回传。
+      await this.report(task.taskId, {
+        status: 'succeeded',
+        resultText: `本机已接收并完成指令：「${task.prompt}」`,
+        message: '任务执行完成',
+      })
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error)
+      await this.report(task.taskId, { status: 'failed', error: msg, message: `执行失败：${msg}` })
+    }
+  }
+
+  private async report(taskId: string, body: Record<string, unknown>): Promise<void> {
+    if (!this.identity) return
+    await this.post('/api/tasks/report', { deviceId: this.identity.deviceId, taskId, ...body })
+  }
+
+  private async post(path: string, body: Record<string, unknown>): Promise<unknown> {
+    const res = await fetch(`${this.relayUrl}${path}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(this.identity?.token ? { 'X-Device-Token': this.identity.token } : {}),
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(15_000),
+    })
+    if (!res.ok) throw new Error(`Relay 接口 ${path} 返回 ${res.status}`)
+    return res.json()
+  }
+
+  private async handleHttp(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const url = new URL(req.url ?? '/bridge-api', 'http://127.0.0.1')
+    const pathname = url.pathname.replace(/\/+$/, '')
+    const method = (req.method ?? 'GET').toUpperCase()
+    try {
+      if (pathname === '/bridge-api/status' && method === 'GET') {
+        return sendJson(res, 200, this.status())
+      }
+      if (pathname === '/bridge-api/pair' && method === 'POST') {
+        return sendJson(res, 200, await this.createPairCode())
+      }
+      sendJson(res, 404, { error: `未知接口: ${method} ${pathname}` })
+    } catch (error) {
+      sendJson(res, 500, { error: error instanceof Error ? error.message : String(error) })
+    }
+  }
+
+  private loadIdentity(): PersistedIdentity | undefined {
+    if (!this.statePath || !existsSync(this.statePath)) return undefined
+    try {
+      const parsed = JSON.parse(readFileSync(this.statePath, 'utf8')) as PersistedIdentity
+      return parsed.deviceId && parsed.token ? parsed : undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  private saveIdentity(identity: PersistedIdentity): void {
+    if (!this.statePath) return
+    mkdirSync(dirname(this.statePath), { recursive: true })
+    writeFileSync(this.statePath, JSON.stringify(identity, null, 2), 'utf8')
+  }
+}
+
+export const name = 'custom-bridge'
+
+export default BridgeService

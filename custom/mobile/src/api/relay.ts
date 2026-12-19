@@ -1,0 +1,127 @@
+/** 移动端（uni-app）与云端 Relay 中继网关的统一请求层。 */
+
+export type RelayTaskKind = 'agent' | 'kb_search' | 'canvas_create' | 'canvas_render' | 'speech'
+
+export interface MobileDevice {
+  deviceId: string
+  name: string
+  platform: string
+  capabilities: string[]
+  online: boolean
+  lastSeenAt: number
+}
+
+export interface MobileTaskEvent {
+  seq: number
+  type: string
+  message: string
+  createdAt: number
+}
+
+export interface MobileApproval {
+  approvalId: string
+  taskId: string
+  title: string
+  detail: string
+  status: 'pending' | 'approved' | 'rejected'
+}
+
+export interface MobileArtifact {
+  kind: 'video' | 'image' | 'audio' | 'document'
+  title: string
+  url: string
+  assetId?: string
+}
+
+export interface MobileTask {
+  taskId: string
+  deviceId: string
+  kind: RelayTaskKind
+  title: string
+  prompt: string
+  status: string
+  resultText: string
+  error: string
+  artifacts: MobileArtifact[]
+  pendingApproval?: MobileApproval
+  createdAt: number
+  updatedAt: number
+}
+
+const KEY_RELAY_URL = 'wuli_relay_url'
+const KEY_DEVICE = 'wuli_bound_device'
+
+export function getRelayUrl(): string {
+  return String(uni.getStorageSync(KEY_RELAY_URL) || '').replace(/\/+$/, '')
+}
+
+export function setRelayUrl(url: string): void {
+  uni.setStorageSync(KEY_RELAY_URL, url.trim().replace(/\/+$/, ''))
+}
+
+export function getBoundDevice(): MobileDevice | null {
+  const raw = uni.getStorageSync(KEY_DEVICE)
+  return raw && raw.deviceId ? (raw as MobileDevice) : null
+}
+
+export function setBoundDevice(device: MobileDevice | null): void {
+  if (!device) uni.removeStorageSync(KEY_DEVICE)
+  else uni.setStorageSync(KEY_DEVICE, device)
+}
+
+function request<T>(path: string, method: 'GET' | 'POST', data?: Record<string, unknown>): Promise<T> {
+  const baseUrl = getRelayUrl()
+  if (!baseUrl) return Promise.reject(new Error('请先在「设备」页填写云端中继地址'))
+  return new Promise((resolve, reject) => {
+    uni.request({
+      url: `${baseUrl}${path}`,
+      method,
+      data,
+      header: { 'Content-Type': 'application/json' },
+      success: (res) => {
+        const body = (res.data || {}) as Record<string, unknown>
+        if (res.statusCode >= 200 && res.statusCode < 300) {
+          resolve(body as T)
+        } else {
+          reject(new Error(String(body.error || `请求失败（${res.statusCode}）`)))
+        }
+      },
+      fail: (err) => reject(new Error(err.errMsg || '网络请求失败')),
+    })
+  })
+}
+
+export function claimPairCode(code: string): Promise<{ device: MobileDevice }> {
+  return request('/api/pair/claim', 'POST', { code })
+}
+
+export function fetchDevices(): Promise<{ items: MobileDevice[] }> {
+  return request('/api/devices', 'GET')
+}
+
+export function createTask(input: {
+  deviceId: string
+  kind: RelayTaskKind
+  title?: string
+  prompt: string
+  payload?: Record<string, unknown>
+}): Promise<{ task: MobileTask }> {
+  return request('/api/tasks', 'POST', input)
+}
+
+export function fetchTasks(deviceId?: string): Promise<{ items: MobileTask[] }> {
+  const query = deviceId ? `?deviceId=${encodeURIComponent(deviceId)}` : ''
+  return request(`/api/tasks${query}`, 'GET')
+}
+
+export function fetchTaskDetail(taskId: string): Promise<{
+  task: MobileTask
+  events: MobileTaskEvent[]
+  approvals: MobileApproval[]
+}> {
+  return request(`/api/tasks/detail?taskId=${encodeURIComponent(taskId)}`, 'GET')
+}
+
+export function resolveApproval(approvalId: string, approved: boolean): Promise<{ approval: MobileApproval }> {
+  return request('/api/approvals/resolve', 'POST', { approvalId, approved })
+}

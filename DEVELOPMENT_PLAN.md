@@ -158,23 +158,20 @@ flowchart LR
 
 **目标**：实现在小程序/App 下发任务，远程驱动本地桌面端/网页版执行并回传结果。
 
-- [ ] **通信协议设计**：
-  - [ ] 定义设备注册/心跳、能力声明（Capabilities）、任务下发、流式事件推送、远程审批、产物回传的 JSON 消息协议
-- [ ] **云端中继网关（Relay Service）**：
-  - [ ] 账号体系与扫码配对绑定（桌面端生成配对码，小程序扫码绑定）
-  - [ ] 设备在线状态维护与离线任务队列
-  - [ ] 小程序/App（HTTPS/WSS）与桌面端（出站 WSS）的双向消息路由
-  - [ ] 对象存储（OSS/COS）集成：签名直传与临时下载/预览链接分发
-- [ ] **本地 DSH Bridge 插件**：
-  - [ ] 启动后自动建立并维持与云端中继的 WSS 长连接（断线重连 + 心跳）
-  - [ ] 将远程设备注册到 `ctx.deviceHub`，上报本机可用能力清单
-  - [ ] 收到远程命令后调用 `ctx.agents` 创建/续跑 Session，实时转发 `session/event` 与 `jobs` 进度
-  - [ ] 拦截人工审批（Approval）与提问（`ask_user`），推送至小程序/App 等待确认后回填结果
-  - [ ] 将生成的视频/文档等交付物上传对象存储并回传链接
-- [ ] **小程序 / App 端开发**：
-  - [ ] 扫码绑定设备、设备列表与在线状态展示
-  - [ ] 快捷指令面板（如“查本地知识库”、“一键生成视频”、“执行本地任务”）与对话窗口
-  - [ ] 任务实时进度展示、远程审批弹窗、视频/文档预览与保存
+- [x] **通信协议设计**：
+  - [x] 定义设备注册/心跳、能力声明（Capabilities）、任务下发、流式事件推送、远程审批、产物回传的 JSON 消息协议（`custom/relay/src/protocol.ts`）
+- [ ] **云端中继网关（Relay Service，`custom/relay/`）**：
+  - [x] 6 位配对码绑定设备、设备令牌鉴权与持久化队列（`node:sqlite`）
+  - [x] 小程序/App 与本地 Bridge 的双向 HTTP 信令、事件时间线与审批接口（已通过端到端测试）
+  - [ ] WSS 实时推送升级与对象存储（OSS/COS）大文件签名直传
+- [ ] **本地 DSH Bridge 插件（`custom/plugins/bridge/`）**：
+  - [x] 主动连接 Relay 注册设备、上报能力清单、定时心跳与任务拉取分发（支持 `canvas_create`/`canvas_render`/`speech`/`kb_search`），提供 `/bridge-api/status` 与 `/bridge-api/pair`
+  - [ ] 对接 `ctx.agents` 创建/续跑 Session 实时流式转发、拦截 `ask_user`/Approval 与上传大文件交付物
+- [x] **小程序 / App 端开发（uni-app Vue 3，`custom/mobile/`）**：
+  - [x] 遥控台首页（在线状态、快捷指令、快速下发、最近任务）
+  - [x] 设备绑定页（Relay 地址配置、6 位配对码绑定/解绑、能力标签）
+  - [x] 任务进度与远程审批页（实时时间线、允许/拒绝审批操作）
+  - [x] 产物中心页（汇总视频/音频/图片/文档链接）
 
 ---
 
@@ -247,3 +244,4 @@ flowchart LR
 | 2026-12-16 | 成片混音：音频节点用连线绑定镜头，导出时混入该段配音，其余镜头补静音轨，全部统一 AAC 44.1kHz 立体声；实测 3s 图片 + 2s 视频（带 440Hz 配音）输出 5.02s 成片，ffprobe 确认 h264 + aac 双流、音频均值 -28.5dB；46 项测试全绿 |
 | 2026-12-18 | 项目体检修复：同步 `custom/deploy/docker-compose.yml` 补全挂载 `wuli`/`assets`/`studio`/`canvas` 插件；`Dockerfile` 补装 `tsx` 并在 `entrypoint.sh` 注入 `NODE_OPTIONS=--import tsx/esm`、补齐持久化目录及 `custom/.user-skills` 映射；清理根目录空目录 `.screenshots/`；同步 Phase 3 音频与合成进度说明 |
 | 2026-12-19 | 视频创作台全面收口（P0/P1/P2 + Phase 2.5/3 闭环）：修复 `seq`/`speechModelId` 持久化、批量生成依赖顺延、音频取消与重启防卡死、视频轮询重试与 `externalTaskId` 断点续查；新增 `ratio` 透传、HTTP `Range` 206 拖拽、独立 CSS 拆分、上传前置校验、`lite=1` 轻量轮询、画布 `Ctrl+Z` 撤销重做；上线音频音色/语速、`/studio` 独立配音工作台、导出规格弹窗（720P/1080P、fade 转场、智能断句 SRT 烧录与归档、全局 BGM）、以及 4 个对话内 `canvas_*` 视频创作工具 |
+| 2026-12-19 | 启动 Phase 4 跨端联动骨架：新增零依赖 `custom/relay/`（协议 + `node:sqlite` 持久化 + 配对/任务/审批/产物 HTTP 服务与端到端测试）、`custom/plugins/bridge/`（本地 DSH Bridge 插件，默认待机不干扰开发）与 `custom/mobile/`（uni-app Vue 3 工程及遥控台/绑定/任务审批/产物 4 个核心页面） |

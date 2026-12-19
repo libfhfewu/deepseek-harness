@@ -1,0 +1,23 @@
+{
+  "name": "WuLi Agent",
+  "appid": "",
+  "description": "远程驱动本地电脑执行知识库、视频创作与 Agent 任务",
+  "versionName": "0.1.0",
+  "versionCode": "100",
+  "transformPx": false,
+  "mp-weixin": {
+    "appid": "",
+    "setting": {
+      "urlCheck": false,
+      "es6": true,
+      "minified": true
+    },
+    "usingComponents": true
+  },
+  "h5": {
+    "title": "WuLi Agent 控制台",
+    "router": {
+      "mode": "hash"
+    }
+  }
+}
