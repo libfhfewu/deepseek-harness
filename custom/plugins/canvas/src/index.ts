@@ -1,9 +1,11 @@
 import { Service, type Context } from '@deepseek-ai/cordis'
+import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type AttachmentStore from '../../../../packages/attachment/attachment/src/index.ts'
 import type { ImageAttachmentRef, ImageMediaType } from '../../../../packages/attachment/attachment/src/index.ts'
 import type { AssetsService } from '../../assets/src/index.ts'
+import { sniffFile } from '../../assets/src/store.ts'
 import type { AssetMeta } from '../../assets/src/types.ts'
 import type { StudioService } from '../../studio/src/index.ts'
 import { collectRenderShots, extractVideoFrame, locateFfmpeg, renderSegments, type RenderSegment } from './render.ts'
@@ -98,6 +100,23 @@ export interface CanvasVideoCapability {
   profiles: CanvasVideoProfileCapability[]
 }
 
+/** 正在进行的异步成片导出任务。 */
+export interface RenderTaskView {
+  id: string
+  projectId: string
+  status: 'running' | 'succeeded' | 'failed' | 'canceled'
+  done: number
+  total: number
+  asset?: AssetMeta
+  segments?: number
+  error?: string
+  updatedAt: number
+}
+
+interface InternalRenderTask extends RenderTaskView {
+  controller: AbortController
+}
+
 /**
  * 视频创作画布服务：托管项目/分镜数据、无限画布布局与逐镜生成。
  *
@@ -117,6 +136,8 @@ export class StoryboardService extends Service<CanvasConfig> {
   private attachments?: AttachmentStore
   /** 正在进行的同步配音请求，用于支持取消与卸载清理。 */
   private readonly activeAudio = new Map<string, AbortController>()
+  /** 正在进行或最近完成的异步成片导出任务。 */
+  private readonly renderTasks = new Map<string, InternalRenderTask>()
 
   constructor(ctx: Context, config: CanvasConfig) {
     super(ctx, 'storyboard')
@@ -132,6 +153,8 @@ export class StoryboardService extends Service<CanvasConfig> {
       return () => {
         for (const controller of this.activeAudio.values()) controller.abort()
         this.activeAudio.clear()
+        for (const task of this.renderTasks.values()) task.controller.abort()
+        this.renderTasks.clear()
         this.store.close()
         console.log('[canvas] 视频创作画布已关闭')
       }
@@ -183,13 +206,16 @@ export class StoryboardService extends Service<CanvasConfig> {
       createProject: (title: string) => this.store.createProject(title),
       renameProject: (id: string, title: string) => this.store.renameProject(id, title),
       deleteProject: (id: string) => this.store.deleteProject(id),
-      projectBundle: (id: string) => this.projectBundle(id),
+      projectBundle: (id: string, lite?: boolean) => this.projectBundle(id, lite),
       createShot: (input: ShotInput) => this.createShot(input),
       updateShot: (id: string, patch: ShotPatch) => this.store.updateShot(id, patch),
       deleteShot: (id: string) => this.store.deleteShot(id),
       generateShot: (id: string, count?: number) => this.generateShot(id, count),
       generateProject: (id: string) => this.generateProject(id),
-      renderFilm: (id: string) => this.renderFilm(id),
+      renderFilm: (id: string, ratio?: string) => this.renderFilm(id, ratio),
+      startRender: (id: string, ratio?: string) => this.startRender(id, ratio),
+      getRender: (taskId: string) => this.getRender(taskId),
+      cancelRender: (taskId: string) => this.cancelRender(taskId),
       planStoryboard: (idea: string, count?: number) => this.planStoryboard(idea, count),
       critiqueShot: (id: string) => this.critiqueShot(id),
       duplicateShot: (id: string, x?: number, y?: number) => this.duplicateShot(id, x, y),
@@ -213,22 +239,24 @@ export class StoryboardService extends Service<CanvasConfig> {
    * @param id - 项目标识。
    * @returns 画布数据；项目不存在时为 undefined。
    */
-  async projectBundle(id: string): Promise<
+  async projectBundle(id: string, lite = false): Promise<
     | {
         project: Project
         shots: Shot[]
         stats: ReturnType<StoryboardStore['stats']>
-        capability: CanvasCapability
+        capability?: CanvasCapability
       }
     | undefined
   > {
     const project = this.store.getProject(id)
     if (!project) return undefined
     const shots = this.reconcile(this.store.listShots(id))
+    const stats = this.store.stats(id)
+    if (lite) return { project, shots, stats }
     return {
       project,
       shots,
-      stats: this.store.stats(id),
+      stats,
       capability: await this.capability(),
     }
   }
@@ -452,12 +480,15 @@ export class StoryboardService extends Service<CanvasConfig> {
     if (!profile) throw new CanvasRequestError(409, '节点上选的视频模型已被删除，请重新选择')
     const duration = closestDuration(profile.durations, shot.duration)
     const resolution = closestResolution(profile.resolutions, shot.params.resolution)
+    const project = this.store.getProject(shot.projectId)
+    const ratio = (shot.params.ratio && shot.params.ratio !== 'auto' ? shot.params.ratio : project?.ratio) || ''
     const referenceId = this.referenceAsset(shot, profile.supportsFirstFrame, profile.providerLabel)
     const job = await this.studio.generate({
       kind: 'video',
       prompt: shot.prompt,
       duration,
       resolution,
+      ratio,
       referenceId,
       profileId: profile.id,
     })
@@ -586,14 +617,18 @@ export class StoryboardService extends Service<CanvasConfig> {
     const bytes = Buffer.from(contentBase64, 'base64')
     if (bytes.length === 0) throw new CanvasRequestError(400, '上传内容为空')
     if (bytes.length > MAX_UPLOAD_BYTES) throw new CanvasRequestError(413, '单个文件不能超过 24MB')
+    const sniffed = sniffFile(bytes)
+    const nodeType = typeForAsset(sniffed.kind)
+    if (!nodeType) throw new CanvasRequestError(400, '只支持上传图片（png/jpg/webp/gif）、视频（mp4）与音频（mp3/wav）')
     const asset = this.assets.put({
       bytes,
+      kind: sniffed.kind,
+      mime: sniffed.mime,
+      ext: sniffed.ext,
       title: filename.replace(/\.[^.]+$/, '').trim() || '本地素材',
       source: 'upload',
       params: { originalName: filename },
     })
-    const nodeType = typeForAsset(asset.kind)
-    if (!nodeType) throw new CanvasRequestError(400, '只支持上传图片（png/jpg/webp/gif）、视频（mp4）与音频（mp3/wav）')
     const shot = this.store.createShot({ projectId, x, y, type: nodeType, prompt: asset.title })
     return this.store.updateShot(shot.id, { status: 'ready', assetIds: [asset.id], error: '' }) ?? shot
   }
@@ -646,15 +681,13 @@ export class StoryboardService extends Service<CanvasConfig> {
     return { queued, skipped, deferred }
   }
 
-  /**
-   * 把画布上的图片与视频镜头按序号拼成一条成片，并写入素材库。
-   *
-   * 每段素材先统一到 1280×720、30fps；图片镜头按自身时长生成静帧。
-   * 没有可用素材时明确报错，ffmpeg 缺失时返回带安装提示的 503。
-   * @param projectId - 项目标识。
-   * @returns 成片素材与拼接的镜头数。
-   */
-  async renderFilm(projectId: string): Promise<{ asset: AssetMeta; segments: number }> {
+  /** 校验并准备成片渲染所需的 ffmpeg 路径与片段列表。 */
+  private prepareRender(projectId: string, ratio?: string): {
+    project: Project
+    segments: RenderSegment[]
+    bin: string
+    ratio: string
+  } {
     const project = this.store.getProject(projectId)
     if (!project) throw new CanvasRequestError(404, '项目不存在')
     const picks = collectRenderShots(this.reconcile(this.store.listShots(projectId)))
@@ -681,10 +714,101 @@ export class StoryboardService extends Service<CanvasConfig> {
     } catch (error) {
       throw new CanvasRequestError(503, error instanceof Error ? error.message : String(error))
     }
+    return { project, segments, bin, ratio: ratio?.trim() || project.ratio || '16:9' }
+  }
 
-    const result = await renderSegments(bin, segments)
-    const asset = this.assets.put({
-      bytes: result.bytes,
+  /** 把画布上的图片与视频镜头按序号拼成一条成片，并写入素材库。 */
+  async renderFilm(projectId: string, ratio?: string): Promise<{ asset: AssetMeta; segments: number }> {
+    const prepared = this.prepareRender(projectId, ratio)
+    const result = await renderSegments(prepared.bin, prepared.segments, { ratio: prepared.ratio })
+    const asset = this.saveRenderedFilm(prepared.project, prepared.segments, result.bytes, prepared.ratio)
+    return { asset, segments: result.segments }
+  }
+
+  /** 启动异步成片导出任务，立即返回任务视图供前端轮询进度，避免长耗时请求超时。 */
+  startRender(projectId: string, ratio?: string): RenderTaskView {
+    const prepared = this.prepareRender(projectId, ratio)
+    this.pruneRenderTasks()
+    const controller = new AbortController()
+    const task: InternalRenderTask = {
+      id: randomUUID(),
+      projectId,
+      status: 'running',
+      done: 0,
+      total: prepared.segments.length,
+      updatedAt: Date.now(),
+      controller,
+    }
+    this.renderTasks.set(task.id, task)
+    void (async () => {
+      try {
+        const result = await renderSegments(prepared.bin, prepared.segments, {
+          ratio: prepared.ratio,
+          signal: controller.signal,
+          onProgress: (done, total) => {
+            task.done = done
+            task.total = total
+            task.updatedAt = Date.now()
+          },
+        })
+        if (controller.signal.aborted) {
+          task.status = 'canceled'
+          task.error = '已取消成片导出'
+        } else {
+          task.asset = this.saveRenderedFilm(prepared.project, prepared.segments, result.bytes, prepared.ratio)
+          task.segments = result.segments
+          task.done = task.total
+          task.status = 'succeeded'
+        }
+      } catch (error) {
+        if (controller.signal.aborted) {
+          task.status = 'canceled'
+          task.error = '已取消成片导出'
+        } else {
+          task.status = 'failed'
+          task.error = error instanceof Error ? error.message : String(error)
+        }
+      } finally {
+        task.updatedAt = Date.now()
+      }
+    })()
+    return this.toRenderView(task)
+  }
+
+  /** 查询异步导出任务进度。 */
+  getRender(taskId: string): RenderTaskView | undefined {
+    const task = this.renderTasks.get(taskId)
+    return task ? this.toRenderView(task) : undefined
+  }
+
+  /** 取消正在进行的异步导出任务。 */
+  cancelRender(taskId: string): RenderTaskView | undefined {
+    const task = this.renderTasks.get(taskId)
+    if (!task) return undefined
+    if (task.status === 'running') {
+      task.controller.abort()
+      task.status = 'canceled'
+      task.error = '已取消成片导出'
+      task.updatedAt = Date.now()
+    }
+    return this.toRenderView(task)
+  }
+
+  private toRenderView(task: InternalRenderTask): RenderTaskView {
+    const { controller: _controller, ...view } = task
+    return { ...view }
+  }
+
+  private pruneRenderTasks(): void {
+    const cutoff = Date.now() - 30 * 60_000
+    for (const [id, task] of this.renderTasks) {
+      if (task.status !== 'running' && task.updatedAt < cutoff) this.renderTasks.delete(id)
+    }
+  }
+
+  private saveRenderedFilm(project: Project, segments: RenderSegment[], bytes: Uint8Array, ratio: string): AssetMeta {
+    return this.assets.put({
+      bytes,
       kind: 'video',
       mime: 'video/mp4',
       ext: 'mp4',
@@ -692,9 +816,8 @@ export class StoryboardService extends Service<CanvasConfig> {
       provider: 'canvas',
       model: 'ffmpeg',
       source: 'derived',
-      params: { projectId, shots: segments.map((segment) => segment.shotId) },
+      params: { projectId: project.id, ratio, shots: segments.map((segment) => segment.shotId) },
     })
-    return { asset, segments: result.segments }
   }
 
   /**

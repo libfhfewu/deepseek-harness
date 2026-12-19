@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { mergeNegativePrompt } from '../src/image-client.ts'
 import { JobStore, StudioQueue, type JobRecord } from '../src/jobs.ts'
 import { normalizePresets, PresetError, resolvePreset } from '../src/presets.ts'
+import { handleStudioApiRequest, type StudioApi } from '../src/web-api.ts'
+import { renderStudioHtml } from '../src/web-ui.ts'
 
 /** 轮询任务状态，直到满足条件或超时。 */
 async function waitFor(store: JobStore, id: string, predicate: (job: JobRecord) => boolean): Promise<JobRecord> {
@@ -132,4 +136,49 @@ test('重启时仅将已拿到远端 task_id 的视频任务重新放回队列�
   assert.equal(store.get(resumable.id)?.externalTaskId, 'remote-123')
   assert.equal(store.get(unsubmitted.id)?.status, 'failed')
   assert.equal(store.get(imageJob.id)?.status, 'failed')
+})
+
+test('任务存储持久化视频画幅比例 ratio', (t) => {
+  const store = withStore(t)
+  const job = store.insert({ ...jobInput, kind: 'video', ratio: '9:16', prompt: '竖屏视频' })
+  assert.equal(store.get(job.id)?.ratio, '9:16')
+})
+
+test('素材预览接口支持 HTTP Range 206 分段读取与 416 越界提示', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'wuli-range-'))
+  const filePath = join(root, 'sample.mp4')
+  writeFileSync(filePath, Buffer.from('0123456789abcdef', 'utf8'))
+  const api = {
+    locateAsset: (id: string) =>
+      id === 'a1' ? { path: filePath, mime: 'video/mp4', filename: 'sample.mp4' } : undefined,
+  } as StudioApi
+  const server = createServer((req, res) => {
+    void handleStudioApiRequest(api, req, res)
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+  t.after(() => {
+    server.close()
+    rmSync(root, { recursive: true, force: true })
+  })
+  const port = (server.address() as AddressInfo).port
+  const base = `http://127.0.0.1:${port}/studio-api/asset?id=a1`
+
+  const full = await fetch(base)
+  assert.equal(full.status, 200)
+  assert.equal(full.headers.get('accept-ranges'), 'bytes')
+  assert.equal(await full.text(), '0123456789abcdef')
+
+  const partial = await fetch(base, { headers: { Range: 'bytes=4-9' } })
+  assert.equal(partial.status, 206)
+  assert.equal(partial.headers.get('content-range'), 'bytes 4-9/16')
+  assert.equal(await partial.text(), '456789')
+
+  const invalid = await fetch(base, { headers: { Range: 'bytes=99-120' } })
+  assert.equal(invalid.status, 416)
+})
+
+test('创作中心页面渲染正确注入独立样式表', () => {
+  const html = renderStudioHtml()
+  assert.ok(html.includes('<style>'))
+  assert.ok(html.includes('--bg:'))
 })

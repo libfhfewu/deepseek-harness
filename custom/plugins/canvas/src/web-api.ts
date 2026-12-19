@@ -25,13 +25,16 @@ export interface CanvasApi {
   createProject(title: string): unknown
   renameProject(id: string, title: string): unknown
   deleteProject(id: string): boolean
-  projectBundle(id: string): Promise<unknown | undefined>
+  projectBundle(id: string, lite?: boolean): Promise<unknown | undefined>
   createShot(input: ShotInput): unknown
   updateShot(id: string, patch: ShotPatch): unknown
   deleteShot(id: string): boolean
   generateShot(id: string, count?: number): Promise<unknown>
   generateProject(id: string): Promise<{ queued: number; skipped: number; deferred?: number }>
-  renderFilm(id: string): Promise<unknown>
+  renderFilm(id: string, ratio?: string): Promise<unknown>
+  startRender?(id: string, ratio?: string): unknown
+  getRender?(taskId: string): unknown | undefined
+  cancelRender?(taskId: string): unknown | undefined
   planStoryboard(idea: string, count?: number): Promise<unknown>
   critiqueShot(id: string): Promise<unknown>
   duplicateShot(id: string, x?: number, y?: number): unknown
@@ -192,7 +195,8 @@ export async function handleCanvasApiRequest(api: CanvasApi, req: IncomingMessag
 
     if (pathname === '/canvas-api/project' && method === 'GET') {
       const id = required(url.searchParams.get('id'), 'id')
-      const bundle = await api.projectBundle(id)
+      const lite = url.searchParams.get('lite') === '1'
+      const bundle = await api.projectBundle(id, lite)
       if (!bundle) throw new CanvasRequestError(404, '项目不存在')
       return sendJson(res, 200, bundle)
     }
@@ -302,9 +306,29 @@ export async function handleCanvasApiRequest(api: CanvasApi, req: IncomingMessag
       return sendJson(res, 200, { plan: await api.planStoryboard(idea, optionalNumber(body.count)) })
     }
 
+    if (pathname === '/canvas-api/render' && method === 'GET') {
+      const taskId = required(url.searchParams.get('taskId'), 'taskId')
+      const task = api.getRender?.(taskId)
+      if (!task) throw new CanvasRequestError(404, '导出任务不存在')
+      return sendJson(res, 200, { task })
+    }
+
+    if (pathname === '/canvas-api/render/cancel' && method === 'POST') {
+      const body = await readJsonBody(req)
+      const taskId = required(body.taskId, 'taskId')
+      const task = api.cancelRender?.(taskId)
+      if (!task) throw new CanvasRequestError(404, '导出任务不存在')
+      return sendJson(res, 200, { task })
+    }
+
     if (pathname === '/canvas-api/render' && method === 'POST') {
       const body = await readJsonBody(req)
-      return sendJson(res, 200, await api.renderFilm(required(body.id, 'id')))
+      const id = required(body.id, 'id')
+      const ratio = optionalText(body.ratio)
+      if (body.async === true && api.startRender) {
+        return sendJson(res, 202, { task: api.startRender(id, ratio) })
+      }
+      return sendJson(res, 200, await api.renderFilm(id, ratio))
     }
 
     if (pathname === '/canvas-api/capability' && method === 'GET') {

@@ -20,6 +20,7 @@ export interface JobRecord {
   count: number
   duration: number
   resolution: string
+  ratio: string
   presetId: string
   profileId: string
   model: string
@@ -43,6 +44,7 @@ export interface JobInput {
   count: number
   duration?: number
   resolution?: string
+  ratio?: string
   presetId: string
   profileId: string
   model: string
@@ -78,6 +80,7 @@ function toJob(row: Record<string, unknown>): JobRecord {
     count: Number(row.count),
     duration: Number(row.duration ?? 6),
     resolution: String(row.resolution ?? '768P'),
+    ratio: String(row.ratio ?? ''),
     presetId: String(row.preset_id),
     profileId: String(row.profile_id),
     model: String(row.model),
@@ -111,6 +114,7 @@ export class JobStore {
         count INTEGER NOT NULL,
         duration INTEGER NOT NULL DEFAULT 6,
         resolution TEXT NOT NULL DEFAULT '768P',
+        ratio TEXT NOT NULL DEFAULT '',
         preset_id TEXT NOT NULL,
         profile_id TEXT NOT NULL DEFAULT '',
         model TEXT NOT NULL,
@@ -136,6 +140,7 @@ export class JobStore {
     if (!names.has('kind')) this.db.exec("ALTER TABLE studio_jobs ADD COLUMN kind TEXT NOT NULL DEFAULT 'image'")
     if (!names.has('duration')) this.db.exec('ALTER TABLE studio_jobs ADD COLUMN duration INTEGER NOT NULL DEFAULT 6')
     if (!names.has('resolution')) this.db.exec("ALTER TABLE studio_jobs ADD COLUMN resolution TEXT NOT NULL DEFAULT '768P'")
+    if (!names.has('ratio')) this.db.exec("ALTER TABLE studio_jobs ADD COLUMN ratio TEXT NOT NULL DEFAULT ''")
     if (!names.has('external_task_id')) this.db.exec("ALTER TABLE studio_jobs ADD COLUMN external_task_id TEXT NOT NULL DEFAULT ''")
   }
 
@@ -145,12 +150,14 @@ export class JobStore {
     const kind: JobKind = input.kind === 'video' ? 'video' : 'image'
     const duration = input.duration ?? 6
     const resolution = input.resolution ?? '768P'
+    const ratio = input.ratio?.trim() ?? ''
     const job: JobRecord = {
       id: randomUUID(),
       kind,
       status: 'queued',
       duration,
       resolution,
+      ratio,
       referenceId: input.referenceId,
       externalTaskId: '',
       assetIds: [],
@@ -162,11 +169,12 @@ export class JobStore {
       kind,
       duration,
       resolution,
+      ratio,
     }
     this.db
       .prepare(`
-        INSERT INTO studio_jobs (id, kind, status, prompt, negative_prompt, size, count, duration, resolution, preset_id, profile_id, model, base_url, reference_id, asset_ids, error_code, error, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', '', '', ?, ?)
+        INSERT INTO studio_jobs (id, kind, status, prompt, negative_prompt, size, count, duration, resolution, ratio, preset_id, profile_id, model, base_url, reference_id, asset_ids, error_code, error, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', '', '', ?, ?)
       `)
       .run(
         job.id,
@@ -178,6 +186,7 @@ export class JobStore {
         job.count,
         job.duration,
         job.resolution,
+        job.ratio,
         job.presetId,
         job.profileId,
         job.model,

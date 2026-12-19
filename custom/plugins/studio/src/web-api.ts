@@ -1,4 +1,4 @@
-import { createReadStream } from 'node:fs'
+import { createReadStream, statSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { AssetMeta, AssetPage } from '../../assets/src/types.ts'
 import type { JobRecord } from './jobs.ts'
@@ -61,9 +61,10 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
   }
 }
 
-/** 输出素材文件内容，支持浏览器内联预览与点击下载。 */
+/** 输出素材文件内容，支持 HTTP Range 分段读取（视频/音频拖拽进度条）与点击下载。 */
 function sendAsset(
   api: StudioApi,
+  req: IncomingMessage,
   res: ServerResponse,
   id: string,
   download: boolean,
@@ -73,11 +74,53 @@ function sendAsset(
     sendJson(res, 404, { error: '素材不存在或文件已丢失' })
     return
   }
-  res.writeHead(200, {
+  let size: number
+  try {
+    size = statSync(location.path).size
+  } catch {
+    sendJson(res, 404, { error: '素材不存在或文件已丢失' })
+    return
+  }
+  const baseHeaders: Record<string, string | number> = {
     'Content-Type': location.mime,
+    'Accept-Ranges': 'bytes',
     'Cache-Control': 'private, max-age=3600',
     'Content-Disposition': `${download ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(location.filename)}`,
-  })
+  }
+  const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range.trim() : ''
+  if (rangeHeader && size > 0) {
+    const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader)
+    if (!match || (!match[1] && !match[2])) {
+      res.writeHead(416, { 'Content-Range': `bytes */${size}` })
+      res.end()
+      return
+    }
+    let start: number
+    let end: number
+    if (!match[1]) {
+      const suffix = Number(match[2])
+      start = Math.max(0, size - suffix)
+      end = size - 1
+    } else {
+      start = Number(match[1])
+      end = match[2] ? Math.min(Number(match[2]), size - 1) : size - 1
+    }
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= size) {
+      res.writeHead(416, { 'Content-Range': `bytes */${size}` })
+      res.end()
+      return
+    }
+    res.writeHead(206, {
+      ...baseHeaders,
+      'Content-Range': `bytes ${start}-${end}/${size}`,
+      'Content-Length': end - start + 1,
+    })
+    const stream = createReadStream(location.path, { start, end })
+    stream.on('error', () => res.destroy())
+    stream.pipe(res)
+    return
+  }
+  res.writeHead(200, { ...baseHeaders, 'Content-Length': size })
   const stream = createReadStream(location.path)
   stream.on('error', () => res.destroy())
   stream.pipe(res)
@@ -171,7 +214,7 @@ export async function handleStudioApiRequest(
     if (pathname === '/studio-api/asset' && method === 'GET') {
       const id = url.searchParams.get('id')?.trim() ?? ''
       if (!id) throw new StudioRequestError(400, '缺少素材 id')
-      return sendAsset(api, res, id, url.searchParams.get('download') === '1')
+      return sendAsset(api, req, res, id, url.searchParams.get('download') === '1')
     }
 
     sendJson(res, 404, { error: `未知接口: ${method} ${pathname}` })

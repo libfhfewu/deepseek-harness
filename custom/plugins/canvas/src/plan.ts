@@ -8,6 +8,8 @@ export interface PlanShot {
   duration: number
   /** 参考前面第几个镜头（从 1 起）；0 表示不参考。 */
   ref: number
+  /** 可选旁白或台词；有值时创建镜头会顺带在下方建好连线的音频节点。 */
+  narration?: string
 }
 
 /** 一份分镜草稿。 */
@@ -23,12 +25,13 @@ export const MAX_PLAN_SHOTS = 10
 export const PLAN_SYSTEM_PROMPT = [
   '你是短视频分镜师。把用户的一句话想法拆成可以直接生成的镜头序列。',
   '只返回 JSON，不要解释，不要 Markdown 围栏。格式：',
-  '{"title":"片名","shots":[{"type":"image","prompt":"画面描述","duration":3,"ref":0}]}',
+  '{"title":"片名","shots":[{"type":"image","prompt":"画面描述","duration":3,"ref":0,"narration":"可选简短旁白"}]}',
   '规则：',
   '- 先用 image 镜头建立画面，再用 video 镜头表现运动与转场，video 不超过一半',
   '- prompt 用中文，写清主体、环境、光线与镜头运动，不要出现「第一镜」这类序号',
   '- type 只能是 image 或 video；图片 duration 写 3，视频 duration 写 6 或 10',
   '- ref 表示要参考前面第几个镜头的画面，没有参考就写 0',
+  '- narration 为该镜头的简短中文旁白/台词（约 8–30 字），不需要配音时留空字符串',
 ].join('\n')
 
 /**
@@ -65,7 +68,10 @@ export function parsePlan(text: string, limit: number): PlanResult {
     const type = entry.type === 'video' ? 'video' : 'image'
     const refValue = Number(entry.ref)
     const ref = Number.isInteger(refValue) && refValue >= 1 && refValue <= shots.length ? refValue : 0
-    shots.push({ type, prompt, duration: type === 'video' ? nearestVideoDuration(entry.duration) : 3, ref })
+    const rawNarration = typeof entry.narration === 'string' ? entry.narration.trim().slice(0, 200) : ''
+    const item: PlanShot = { type, prompt, duration: type === 'video' ? nearestVideoDuration(entry.duration) : 3, ref }
+    if (rawNarration) item.narration = rawNarration
+    shots.push(item)
   }
   if (shots.length === 0) throw new Error('模型没有给出可用的镜头，请换个说法再试')
   const title = typeof record.title === 'string' && record.title.trim() ? record.title.trim() : '未命名分镜'

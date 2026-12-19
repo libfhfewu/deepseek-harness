@@ -48,3 +48,21 @@ test('没有 JSON 或没有可用镜头时给出可读错误', () => {
   assert.throws(() => parsePlan('{"shots":', 5), /没有返回分镜 JSON/)
   assert.throws(() => parsePlan('{"shots":[]}', 5), /没有给出可用的镜头/)
 })
+
+test('分镜草稿保留非空旁白，忽略空串并截断超长文本', () => {
+  const longText = '啊'.repeat(260)
+  const plan = parsePlan(
+    JSON.stringify({
+      title: '配音片',
+      shots: [
+        { type: 'image', prompt: '画面一', narration: '  夜色降临  ' },
+        { type: 'video', prompt: '画面二', narration: '   ' },
+        { type: 'image', prompt: '画面三', narration: longText },
+      ],
+    }),
+    5,
+  )
+  assert.equal(plan.shots[0]?.narration, '夜色降临')
+  assert.equal(plan.shots[1]?.narration, undefined)
+  assert.equal(plan.shots[2]?.narration?.length, 200)
+})

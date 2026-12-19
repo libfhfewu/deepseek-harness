@@ -3,10 +3,28 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-/** 成片输出规格：1280×720、30fps、H.264，所有镜头先统一到这一规格再拼接。 */
-const RENDER_WIDTH = 1280
-const RENDER_HEIGHT = 720
+/** 成片默认输出帧率，所有镜头先统一到这一规格再拼接。 */
 const RENDER_FPS = 30
+
+/** 按画幅比例映射成片分辨率（均为偶数，满足 yuv420p/libx264 要求）。 */
+export function resolveRenderSize(ratio?: string): { width: number; height: number } {
+  const key = (ratio ?? '').trim()
+  if (key === '9:16') return { width: 720, height: 1280 }
+  if (key === '1:1') return { width: 1080, height: 1080 }
+  if (key === '4:3') return { width: 960, height: 720 }
+  if (key === '3:4') return { width: 720, height: 960 }
+  return { width: 1280, height: 720 }
+}
+
+/** 渲染可选参数。 */
+export interface RenderOptions {
+  /** 目标画幅比例，如 16:9 / 9:16 / 1:1 / 4:3 / 3:4。 */
+  ratio?: string
+  /** 每完成一个片段时的进度回调。 */
+  onProgress?: (done: number, total: number) => void
+  /** 取消信号，中止后会终止正在运行的 ffmpeg 子进程。 */
+  signal?: AbortSignal
+}
 
 /** 图片镜头转静帧片段时的最短时长（秒）。 */
 export const MIN_STILL_SECONDS = 1
@@ -114,36 +132,91 @@ function safeReadDir(path: string): string[] {
   }
 }
 
+/** 用 ffmpeg -i 轻量探测媒体时长（秒）与是否含音轨，避免强依赖 ffprobe。 */
+export function probeMedia(bin: string, filePath: string): { duration?: number; hasAudio: boolean } {
+  const probe = spawnSync(bin, ['-hide_banner', '-i', filePath], {
+    stdio: ['ignore', 'ignore', 'pipe'],
+    encoding: 'utf8',
+    timeout: 10_000,
+  })
+  const stderr = typeof probe.stderr === 'string' ? probe.stderr : ''
+  const durMatch = /Duration:\s*(\d{2}):(\d{2}):(\d{2}(?:\.\d+)?)/.exec(stderr)
+  let duration: number | undefined
+  if (durMatch) {
+    const seconds = Number(durMatch[1]) * 3600 + Number(durMatch[2]) * 60 + Number(durMatch[3])
+    if (Number.isFinite(seconds) && seconds > 0) duration = seconds
+  }
+  const hasAudio = /Stream\s+#\d+:\d+(?:\[[^\]]*\])?(?:\([^)]*\))?:\s*Audio:/i.test(stderr)
+  return { duration, hasAudio }
+}
+
 /**
  * 逐个镜头转码后按顺序拼成一条 mp4。
  *
  * 每段先统一到相同分辨率、帧率、像素格式与音轨规格，再用 concat 分离器无损拼接；
- * 有配音的段混入配音，没有的补静音，保证每段都带音轨、拼接后音画同步。
+ * 图片镜头配音时长超过设定时长时自动延长静帧，避免配音被截断；
+ * 视频镜头自带原声时默认保留（叠加配音时自动压低原声音量至 0.25）；
+ * 无音轨的镜头补静音，保证每段都带音轨、拼接后音画同步。
  * 中间文件放在系统临时目录，结束后无论成败都清理。
  * @param bin - ffmpeg 可执行文件路径或命令名。
  * @param segments - 已按播放顺序排列的片段。
+ * @param options - 可选画幅、进度回调与取消信号。
  * @returns 成片字节与实际拼接的片段数。
  */
-export async function renderSegments(bin: string, segments: RenderSegment[]): Promise<RenderResult> {
+export async function renderSegments(
+  bin: string,
+  segments: RenderSegment[],
+  options: RenderOptions = {},
+): Promise<RenderResult> {
+  const { width, height } = resolveRenderSize(options.ratio)
   const dir = mkdtempSync(join(tmpdir(), 'dsh-canvas-render-'))
   try {
     const parts: string[] = []
-    for (let index = 0; index < segments.length; index += 1) {
+    const total = segments.length
+    options.onProgress?.(0, total)
+    for (let index = 0; index < total; index += 1) {
+      if (options.signal?.aborted) throw new Error('已取消成片导出')
       const segment = segments[index]
       if (!segment) continue
       const output = join(dir, `part-${String(index + 1).padStart(3, '0')}.mp4`)
       const args: string[] = ['-y']
-      if (segment.kind === 'image') args.push('-loop', '1', '-t', stillSeconds(segment.duration))
+      const audioInfo = segment.audioPath ? probeMedia(bin, segment.audioPath) : undefined
+      const videoInfo = segment.kind === 'video' ? probeMedia(bin, segment.path) : undefined
+
+      let targetDuration = segment.duration
+      if (segment.kind === 'image') {
+        if (audioInfo?.duration && audioInfo.duration > targetDuration) {
+          targetDuration = audioInfo.duration + 0.1
+        }
+        args.push('-loop', '1', '-t', stillSeconds(targetDuration))
+      }
       args.push('-i', segment.path)
-      if (segment.audioPath) args.push('-i', segment.audioPath)
-      else args.push('-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=stereo')
+
+      const videoFilter =
+        `[0:v]scale=${width}:${height}:force_original_aspect_ratio=decrease,` +
+        `pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=${RENDER_FPS},format=yuv420p[v]`
+      let audioFilter: string
+
+      if (segment.audioPath) {
+        args.push('-i', segment.audioPath)
+        if (videoInfo?.hasAudio) {
+          audioFilter =
+            '[0:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=0.25[orig];' +
+            '[1:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,apad[vo];' +
+            '[orig][vo]amix=inputs=2:duration=first:dropout_transition=2,aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,apad[a]'
+        } else {
+          audioFilter = '[1:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,apad[a]'
+        }
+      } else if (videoInfo?.hasAudio) {
+        audioFilter = '[0:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,apad[a]'
+      } else {
+        args.push('-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=stereo')
+        audioFilter = '[1:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,apad[a]'
+      }
+
       args.push(
         '-filter_complex',
-        [
-          `[0:v]scale=${RENDER_WIDTH}:${RENDER_HEIGHT}:force_original_aspect_ratio=decrease,` +
-            `pad=${RENDER_WIDTH}:${RENDER_HEIGHT}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=${RENDER_FPS},format=yuv420p[v]`,
-          '[1:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,apad[a]',
-        ].join(';'),
+        `${videoFilter};${audioFilter}`,
         '-map',
         '[v]',
         '-map',
@@ -167,14 +240,20 @@ export async function renderSegments(bin: string, segments: RenderSegment[]): Pr
         '+faststart',
         output,
       )
-      await runFfmpeg(bin, args)
+      await runFfmpeg(bin, args, options.signal)
       parts.push(output)
+      options.onProgress?.(index + 1, total)
     }
 
+    if (options.signal?.aborted) throw new Error('已取消成片导出')
     const listPath = join(dir, 'list.txt')
     writeFileSync(listPath, parts.map((part) => `file '${escapeConcatPath(part)}'`).join('\n'), 'utf8')
     const filmPath = join(dir, 'film.mp4')
-    await runFfmpeg(bin, ['-y', '-f', 'concat', '-safe', '0', '-i', listPath, '-c', 'copy', '-movflags', '+faststart', filmPath])
+    await runFfmpeg(
+      bin,
+      ['-y', '-f', 'concat', '-safe', '0', '-i', listPath, '-c', 'copy', '-movflags', '+faststart', filmPath],
+      options.signal,
+    )
     return { bytes: new Uint8Array(readFileSync(filmPath)), segments: parts.length }
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -224,17 +303,37 @@ function stillSeconds(value: number): string {
   return Math.max(MIN_STILL_SECONDS, seconds).toFixed(2)
 }
 
-/** 跑一次 ffmpeg；非零退出时把 stderr 末尾带到错误里。 */
-function runFfmpeg(bin: string, args: string[]): Promise<void> {
+/** 跑一次 ffmpeg；非零退出时把 stderr 末尾带到错误里，支持 AbortSignal 终止。 */
+function runFfmpeg(bin: string, args: string[], signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error('已取消成片导出'))
+      return
+    }
     const child = spawn(bin, args, { stdio: ['ignore', 'ignore', 'pipe'] })
+    const onAbort = () => {
+      try {
+        child.kill('SIGTERM')
+      } catch {
+        // 子进程已退出时忽略终止失败。
+      }
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
     let stderr = ''
     child.stderr?.on('data', (chunk: Buffer) => {
       stderr += chunk.toString('utf8')
       if (stderr.length > 8000) stderr = stderr.slice(-8000)
     })
-    child.on('error', (error) => reject(new Error(`无法运行 ffmpeg：${error.message}`)))
+    child.on('error', (error) => {
+      signal?.removeEventListener('abort', onAbort)
+      reject(new Error(`无法运行 ffmpeg：${error.message}`))
+    })
     child.on('close', (code) => {
+      signal?.removeEventListener('abort', onAbort)
+      if (signal?.aborted) {
+        reject(new Error('已取消成片导出'))
+        return
+      }
       if (code === 0) {
         resolve()
         return

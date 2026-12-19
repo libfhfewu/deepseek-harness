@@ -7,9 +7,10 @@ import test from 'node:test'
 import { ServerResponse, type IncomingMessage } from 'node:http'
 import { Readable } from 'node:stream'
 import { closestDuration, closestResolution, speechCapabilityOf, videoCapabilityOf } from '../src/index.ts'
-import { collectRenderShots } from '../src/render.ts'
+import { collectRenderShots, resolveRenderSize } from '../src/render.ts'
 import { StoryboardStore } from '../src/store.ts'
 import { handleCanvasApiRequest, type CanvasApi } from '../src/web-api.ts'
+import { renderCanvasHtml } from '../src/web-ui.ts'
 
 /** 建立临时画布库，用例结束后关闭连接并清理目录。 */
 function withStore(t: test.TestContext): StoryboardStore {
@@ -352,4 +353,79 @@ test('启动清理仅标记无 jobId 的中断生成节点，不影响队列任�
   assert.equal(store.markInterruptedSyncShots(), 1)
   assert.equal(store.getShot(syncAudio.id)?.status, 'failed')
   assert.equal(store.getShot(queuedImage.id)?.status, 'generating')
+})
+
+test('成片分辨率按画幅比例映射并保证偶数尺寸', () => {
+  assert.deepEqual(resolveRenderSize('9:16'), { width: 720, height: 1280 })
+  assert.deepEqual(resolveRenderSize('1:1'), { width: 1080, height: 1080 })
+  assert.deepEqual(resolveRenderSize('4:3'), { width: 960, height: 720 })
+  assert.deepEqual(resolveRenderSize('3:4'), { width: 720, height: 960 })
+  assert.deepEqual(resolveRenderSize(undefined), { width: 1280, height: 720 })
+})
+
+test('异步导出接口返回 202 并支持查询进度与取消', async () => {
+  const send = async (method: string, url: string, body?: Record<string, unknown>) => {
+    const req = Readable.from(body ? [JSON.stringify(body)] : []) as IncomingMessage
+    req.url = url
+    req.method = method
+    let statusCode = 0
+    let rawBody = ''
+    const res = new ServerResponse(req)
+    res.writeHead = ((status: number) => {
+      statusCode = status
+      return res
+    }) as ServerResponse['writeHead']
+    res.end = ((chunk?: string) => {
+      rawBody = typeof chunk === 'string' ? chunk : ''
+      return res
+    }) as ServerResponse['end']
+    let current = { id: 'rt-1', projectId: 'p1', status: 'running', done: 1, total: 3 }
+    const api = {
+      startRender: (id, ratio) => ({ ...current, projectId: id, ratio }),
+      getRender: (taskId) => (taskId === 'rt-1' ? current : undefined),
+      cancelRender: (taskId) => (taskId === 'rt-1' ? (current = { ...current, status: 'canceled' }) : undefined),
+    } as CanvasApi
+    await handleCanvasApiRequest(api, req, res)
+    return { statusCode, data: JSON.parse(rawBody) as Record<string, unknown> }
+  }
+
+  const started = await send('POST', '/canvas-api/render', { id: 'p1', ratio: '9:16', async: true })
+  assert.equal(started.statusCode, 202)
+  assert.equal((started.data.task as { ratio?: string }).ratio, '9:16')
+
+  const polled = await send('GET', '/canvas-api/render?taskId=rt-1')
+  assert.equal(polled.statusCode, 200)
+  assert.equal((polled.data.task as { done: number }).done, 1)
+
+  const canceled = await send('POST', '/canvas-api/render/cancel', { taskId: 'rt-1' })
+  assert.equal(canceled.statusCode, 200)
+  assert.equal((canceled.data.task as { status: string }).status, 'canceled')
+})
+
+test('画布轻量状态接口透传 lite 参数，页面渲染正确注入独立样式', async () => {
+  const html = renderCanvasHtml()
+  assert.ok(html.includes('<style>'))
+  assert.ok(html.includes('width: 280px;'))
+  assert.equal(html.includes('__NODE_WIDTH__'), false)
+
+  const seen: Array<{ id: string; lite: boolean | undefined }> = []
+  const req = Readable.from([]) as IncomingMessage
+  req.url = '/canvas-api/project?id=p1&lite=1'
+  req.method = 'GET'
+  const res = new ServerResponse(req)
+  let statusCode = 0
+  res.writeHead = ((status: number) => {
+    statusCode = status
+    return res
+  }) as ServerResponse['writeHead']
+  res.end = (() => res) as ServerResponse['end']
+  const api = {
+    projectBundle: async (id, lite) => {
+      seen.push({ id, lite })
+      return { project: { id }, shots: [], stats: {} }
+    },
+  } as CanvasApi
+  await handleCanvasApiRequest(api, req, res)
+  assert.equal(statusCode, 200)
+  assert.deepEqual(seen, [{ id: 'p1', lite: true }])
 })

@@ -2,6 +2,7 @@ import { Service, type Context } from '@deepseek-ai/cordis'
 import type { CredentialKey, CredentialRecord } from '@deepseek-ai/dsh-credentials'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type { AssetsService } from '../../assets/src/index.ts'
+import { sniffFile } from '../../assets/src/store.ts'
 import type { AssetMeta } from '../../assets/src/types.ts'
 import { profileView, recordProfiles } from '../../wuli/profiles.ts'
 import { generateImages, isMiniMaxUrl, type ReferenceImage } from './image-client.ts'
@@ -9,7 +10,7 @@ import { JobStore, StudioQueue, type JobRecord } from './jobs.ts'
 import { normalizePresets, resolvePreset } from './presets.ts'
 import { buildSpeechRequest, decodeMiniMaxSpeech } from './speech.ts'
 import type { ImagePreset, StudioConfig } from './types.ts'
-import { generateVideo } from './video-client.ts'
+import { generateVideo, isMiniMaxVideoV2 } from './video-client.ts'
 import { handleStudioApiRequest, handleStudioPageRequest, StudioRequestError } from './web-api.ts'
 
 /** 图片模型配置在凭据服务中的记录地址，与系统设置里的「图片生成」共用。 */
@@ -271,17 +272,20 @@ export class StudioService extends Service<StudioConfig> {
         supportsReference: preset.supportsReference,
       }
     })
-    const videoProfiles = videoModels.map((row, index) => ({
-      id: row.id,
-      model: row.model,
-      baseUrl: row.baseUrl,
-      hasKey: row.hasKey,
-      active: index === 0,
-      providerLabel: isMiniMaxUrl(row.baseUrl) ? 'MiniMax 海螺视频' : '视频模型服务',
-      durations: [6, 10],
-      resolutions: ['768P', '1080P'],
-      supportsFirstFrame: true,
-    }))
+    const videoProfiles = videoModels.map((row, index) => {
+      const v2 = isMiniMaxUrl(row.baseUrl) && isMiniMaxVideoV2(row.baseUrl, row.model)
+      return {
+        id: row.id,
+        model: row.model,
+        baseUrl: row.baseUrl,
+        hasKey: row.hasKey,
+        active: index === 0,
+        providerLabel: isMiniMaxUrl(row.baseUrl) ? 'MiniMax 海螺视频' : '视频模型服务',
+        durations: v2 ? [5, 6, 10] : [6, 10],
+        resolutions: v2 ? ['768P', '1080P', '2K'] : ['768P', '1080P'],
+        supportsFirstFrame: true,
+      }
+    })
     const speechProfiles = speechModels.map((row, index) => ({
       id: row.id,
       model: row.model,
@@ -327,9 +331,15 @@ export class StudioService extends Service<StudioConfig> {
       if (!profile) throw new StudioRequestError(409, '所选视频模型已被删除，请刷新界面后重试')
       if (!profile.baseUrl || !profile.model) throw new StudioRequestError(409, '所选视频模型缺少接口地址或模型标识')
 
+      const v2 = isMiniMaxUrl(profile.baseUrl) && isMiniMaxVideoV2(profile.baseUrl, profile.model)
+      const allowedDurations = v2 ? [5, 6, 10] : [6, 10]
+      const allowedResolutions = v2 ? ['768P', '1080P', '2K'] : ['768P', '1080P']
       const durationInput = Number(body.duration ?? 6)
-      const duration = durationInput === 10 ? 10 : 6
-      const resolution = body.resolution === '1080P' ? '1080P' : '768P'
+      const duration = allowedDurations.includes(durationInput) ? durationInput : allowedDurations[0]
+      const resolutionInput = typeof body.resolution === 'string' ? body.resolution.trim().toUpperCase() : ''
+      const resolution = allowedResolutions.includes(resolutionInput) ? resolutionInput : '768P'
+      const rawRatio = typeof body.ratio === 'string' ? body.ratio.trim() : ''
+      const ratio = /^\d{1,2}:\d{1,2}$/.test(rawRatio) ? rawRatio : ''
       const referenceId = typeof body.referenceId === 'string' ? body.referenceId.trim() : ''
       if (referenceId) {
         const reference = this.assets.get(referenceId)
@@ -344,6 +354,7 @@ export class StudioService extends Service<StudioConfig> {
         count: 1,
         duration,
         resolution,
+        ratio,
         presetId: isMiniMaxUrl(profile.baseUrl) ? 'minimax-video' : 'video-generic',
         profileId: profile.id,
         model: profile.model,
@@ -396,8 +407,10 @@ export class StudioService extends Service<StudioConfig> {
   private async runJob(job: JobRecord, signal: AbortSignal): Promise<string[]> {
     if (job.kind === 'video') {
       const models = await this.videoProfiles()
-      const profile = models.find((row) => row.id === job.profileId) ?? models[0]
-      if (!profile?.baseUrl || !profile.model) throw new StudioRequestError(409, '视频模型配置已失效，请重新选择模型')
+      const profile = job.profileId ? models.find((row) => row.id === job.profileId) : models[0]
+      if (!profile?.baseUrl || !profile.model) {
+        throw new StudioRequestError(409, '任务对应的视频模型已被删除或配置失效，请重新选择模型')
+      }
 
       let firstFrame: ReferenceImage | undefined
       if (job.referenceId) {
@@ -414,6 +427,7 @@ export class StudioService extends Service<StudioConfig> {
         prompt: job.prompt,
         duration: job.duration || 6,
         resolution: job.resolution || '768P',
+        ratio: job.ratio || undefined,
         firstFrame,
         timeoutMs: Math.max(this.timeoutMs, 600_000),
         existingTaskId: job.externalTaskId || undefined,
@@ -446,8 +460,10 @@ export class StudioService extends Service<StudioConfig> {
     }
 
     const models = await this.imageProfiles()
-    const profile = models.find((row) => row.id === job.profileId) ?? models[0]
-    if (!profile?.baseUrl || !profile.model) throw new StudioRequestError(409, '图片模型配置已失效，请重新选择模型')
+    const profile = job.profileId ? models.find((row) => row.id === job.profileId) : models[0]
+    if (!profile?.baseUrl || !profile.model) {
+      throw new StudioRequestError(409, '任务对应的图片模型已被删除或配置失效，请重新选择模型')
+    }
     const preset = this.presetsConfig.find((row) => row.id === job.presetId)
       ?? resolvePreset(this.presetsConfig, this.defaultPresetId, profile.baseUrl)
 
@@ -564,15 +580,18 @@ export class StudioService extends Service<StudioConfig> {
     const buffer = Buffer.from(input.contentBase64, 'base64')
     if (buffer.length === 0) throw new StudioRequestError(400, '上传内容为空')
     if (buffer.length > 16 * 1024 * 1024) throw new StudioRequestError(413, '单张参考图不能超过 16MB')
+    const sniffed = sniffFile(buffer)
+    if (sniffed.kind !== 'image') throw new StudioRequestError(400, '只能上传图片作为参考图')
     const title = input.filename.replace(/\.[^.]+$/, '').trim() || '参考图'
-    const asset = this.assets.put({
+    return this.assets.put({
       bytes: buffer,
+      kind: sniffed.kind,
+      mime: sniffed.mime,
+      ext: sniffed.ext,
       title,
       source: 'upload',
       params: { originalName: input.filename },
     })
-    if (asset.kind !== 'image') throw new StudioRequestError(400, '只能上传图片作为参考图')
-    return asset
   }
 }
 
