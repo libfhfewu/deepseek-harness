@@ -13,7 +13,12 @@ import { parsePlan, PLAN_SYSTEM_PROMPT, type PlanResult } from './plan.ts'
 import { CRITIQUE_SYSTEM_PROMPT, parseCritique, type CritiqueResult } from './critique.ts'
 import { StoryboardStore } from './store.ts'
 import { isShotType, type CanvasConfig, type Project, type Shot, type ShotInput, type ShotPatch, type ShotType } from './types.ts'
-import { handleCanvasApiRequest, handleCanvasPageRequest, CanvasRequestError } from './web-api.ts'
+import {
+  handleCanvasApiRequest,
+  handleCanvasPageRequest,
+  CanvasRequestError,
+  type RenderApiOptions,
+} from './web-api.ts'
 
 /** 本地上传单个文件的体积上限。 */
 const MAX_UPLOAD_BYTES = 24 * 1024 * 1024
@@ -212,8 +217,8 @@ export class StoryboardService extends Service<CanvasConfig> {
       deleteShot: (id: string) => this.store.deleteShot(id),
       generateShot: (id: string, count?: number) => this.generateShot(id, count),
       generateProject: (id: string) => this.generateProject(id),
-      renderFilm: (id: string, ratio?: string) => this.renderFilm(id, ratio),
-      startRender: (id: string, ratio?: string) => this.startRender(id, ratio),
+      renderFilm: (id: string, opts?: string | RenderApiOptions) => this.renderFilm(id, opts),
+      startRender: (id: string, opts?: string | RenderApiOptions) => this.startRender(id, opts),
       getRender: (taskId: string) => this.getRender(taskId),
       cancelRender: (taskId: string) => this.cancelRender(taskId),
       planStoryboard: (idea: string, count?: number) => this.planStoryboard(idea, count),
@@ -426,6 +431,8 @@ export class StoryboardService extends Service<CanvasConfig> {
       const audio = await this.studio.synthesizeSpeech({
         text,
         profileId: shot.params.speechModelId,
+        voice: shot.params.voice || undefined,
+        speed: shot.params.speed,
         signal: controller.signal,
       })
       if (controller.signal.aborted) {
@@ -681,13 +688,21 @@ export class StoryboardService extends Service<CanvasConfig> {
     return { queued, skipped, deferred }
   }
 
-  /** 校验并准备成片渲染所需的 ffmpeg 路径与片段列表。 */
-  private prepareRender(projectId: string, ratio?: string): {
+  /** 校验并准备成片渲染所需的 ffmpeg 路径、片段列表与导出选项。 */
+  private prepareRender(projectId: string, ratioOrOptions?: string | RenderApiOptions): {
     project: Project
     segments: RenderSegment[]
     bin: string
     ratio: string
+    resolution: string
+    transition: 'none' | 'fade'
+    burnSubtitles: boolean
+    bgmPath?: string
+    bgmVolume?: number
   } {
+    const opts: RenderApiOptions = typeof ratioOrOptions === 'string'
+      ? { ratio: ratioOrOptions }
+      : (ratioOrOptions ?? {})
     const project = this.store.getProject(projectId)
     if (!project) throw new CanvasRequestError(404, '项目不存在')
     const picks = collectRenderShots(this.reconcile(this.store.listShots(projectId)))
@@ -704,9 +719,17 @@ export class StoryboardService extends Service<CanvasConfig> {
         path: location.path,
         duration: pick.shot.duration,
         audioPath: audio?.path,
+        subtitleText: pick.subtitleText || undefined,
       })
     }
     if (segments.length === 0) throw new CanvasRequestError(409, '镜头引用的素材文件已丢失，请重新生成')
+
+    let bgmPath: string | undefined
+    if (opts.bgmAssetId && opts.bgmAssetId.trim()) {
+      const bgm = this.assets.locate(opts.bgmAssetId.trim())
+      if (!bgm) throw new CanvasRequestError(404, '所选背景音乐素材不存在或已被删除')
+      bgmPath = bgm.path
+    }
 
     let bin: string
     try {
@@ -714,20 +737,40 @@ export class StoryboardService extends Service<CanvasConfig> {
     } catch (error) {
       throw new CanvasRequestError(503, error instanceof Error ? error.message : String(error))
     }
-    return { project, segments, bin, ratio: ratio?.trim() || project.ratio || '16:9' }
+    return {
+      project,
+      segments,
+      bin,
+      ratio: opts.ratio?.trim() || project.ratio || '16:9',
+      resolution: opts.resolution?.trim() || '720P',
+      transition: opts.transition === 'fade' ? 'fade' : 'none',
+      burnSubtitles: opts.burnSubtitles === true,
+      bgmPath,
+      bgmVolume: opts.bgmVolume,
+    }
   }
 
   /** 把画布上的图片与视频镜头按序号拼成一条成片，并写入素材库。 */
-  async renderFilm(projectId: string, ratio?: string): Promise<{ asset: AssetMeta; segments: number }> {
-    const prepared = this.prepareRender(projectId, ratio)
-    const result = await renderSegments(prepared.bin, prepared.segments, { ratio: prepared.ratio })
+  async renderFilm(
+    projectId: string,
+    ratioOrOptions?: string | RenderApiOptions,
+  ): Promise<{ asset: AssetMeta; segments: number; srt?: string }> {
+    const prepared = this.prepareRender(projectId, ratioOrOptions)
+    const result = await renderSegments(prepared.bin, prepared.segments, {
+      ratio: prepared.ratio,
+      resolution: prepared.resolution,
+      transition: prepared.transition,
+      burnSubtitles: prepared.burnSubtitles,
+      bgmPath: prepared.bgmPath,
+      bgmVolume: prepared.bgmVolume,
+    })
     const asset = this.saveRenderedFilm(prepared.project, prepared.segments, result.bytes, prepared.ratio)
-    return { asset, segments: result.segments }
+    return { asset, segments: result.segments, srt: result.srt }
   }
 
   /** 启动异步成片导出任务，立即返回任务视图供前端轮询进度，避免长耗时请求超时。 */
-  startRender(projectId: string, ratio?: string): RenderTaskView {
-    const prepared = this.prepareRender(projectId, ratio)
+  startRender(projectId: string, ratioOrOptions?: string | RenderApiOptions): RenderTaskView {
+    const prepared = this.prepareRender(projectId, ratioOrOptions)
     this.pruneRenderTasks()
     const controller = new AbortController()
     const task: InternalRenderTask = {
@@ -744,6 +787,11 @@ export class StoryboardService extends Service<CanvasConfig> {
       try {
         const result = await renderSegments(prepared.bin, prepared.segments, {
           ratio: prepared.ratio,
+          resolution: prepared.resolution,
+          transition: prepared.transition,
+          burnSubtitles: prepared.burnSubtitles,
+          bgmPath: prepared.bgmPath,
+          bgmVolume: prepared.bgmVolume,
           signal: controller.signal,
           onProgress: (done, total) => {
             task.done = done

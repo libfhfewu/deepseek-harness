@@ -19,6 +19,16 @@ export class CanvasRequestError extends Error {
   }
 }
 
+/** 导出成片的可选规格参数。 */
+export interface RenderApiOptions {
+  ratio?: string
+  resolution?: string
+  transition?: 'none' | 'fade'
+  burnSubtitles?: boolean
+  bgmAssetId?: string
+  bgmVolume?: number
+}
+
 /** 画布页面需要的操作集合。 */
 export interface CanvasApi {
   listProjects(): unknown
@@ -31,8 +41,8 @@ export interface CanvasApi {
   deleteShot(id: string): boolean
   generateShot(id: string, count?: number): Promise<unknown>
   generateProject(id: string): Promise<{ queued: number; skipped: number; deferred?: number }>
-  renderFilm(id: string, ratio?: string): Promise<unknown>
-  startRender?(id: string, ratio?: string): unknown
+  renderFilm(id: string, ratioOrOptions?: string | RenderApiOptions): Promise<unknown>
+  startRender?(id: string, ratioOrOptions?: string | RenderApiOptions): unknown
   getRender?(taskId: string): unknown | undefined
   cancelRender?(taskId: string): unknown | undefined
   planStoryboard(idea: string, count?: number): Promise<unknown>
@@ -117,6 +127,9 @@ function paramsPatch(value: unknown): Partial<ShotParams> | undefined {
   if (typeof body.modelId === 'string') patch.modelId = body.modelId.slice(0, 120)
   if (typeof body.videoModelId === 'string') patch.videoModelId = body.videoModelId.slice(0, 120)
   if (typeof body.speechModelId === 'string') patch.speechModelId = body.speechModelId.slice(0, 120)
+  if (typeof body.voice === 'string') patch.voice = body.voice.trim().slice(0, 80)
+  const speed = optionalNumber(body.speed)
+  if (speed !== undefined) patch.speed = Math.min(Math.max(speed, 0.5), 2)
   const mentions = idList(body.mentions)
   if (mentions !== undefined) patch.mentions = mentions
   return patch
@@ -324,11 +337,20 @@ export async function handleCanvasApiRequest(api: CanvasApi, req: IncomingMessag
     if (pathname === '/canvas-api/render' && method === 'POST') {
       const body = await readJsonBody(req)
       const id = required(body.id, 'id')
-      const ratio = optionalText(body.ratio)
-      if (body.async === true && api.startRender) {
-        return sendJson(res, 202, { task: api.startRender(id, ratio) })
+      const rawResolution = optionalText(body.resolution)
+      const bgmVolumeRaw = optionalNumber(body.bgmVolume)
+      const renderOpts: RenderApiOptions = {
+        ratio: optionalText(body.ratio),
+        resolution: rawResolution && rawResolution.toUpperCase() === '1080P' ? '1080P' : rawResolution ? '720P' : undefined,
+        transition: body.transition === 'fade' ? 'fade' : 'none',
+        burnSubtitles: body.burnSubtitles === true,
+        bgmAssetId: optionalText(body.bgmAssetId),
+        bgmVolume: bgmVolumeRaw !== undefined ? Math.min(Math.max(bgmVolumeRaw, 0.01), 1) : undefined,
       }
-      return sendJson(res, 200, await api.renderFilm(id, ratio))
+      if (body.async === true && api.startRender) {
+        return sendJson(res, 202, { task: api.startRender(id, renderOpts) })
+      }
+      return sendJson(res, 200, await api.renderFilm(id, renderOpts))
     }
 
     if (pathname === '/canvas-api/capability' && method === 'GET') {

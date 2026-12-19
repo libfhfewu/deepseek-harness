@@ -7,7 +7,7 @@ import test from 'node:test'
 import { ServerResponse, type IncomingMessage } from 'node:http'
 import { Readable } from 'node:stream'
 import { closestDuration, closestResolution, speechCapabilityOf, videoCapabilityOf } from '../src/index.ts'
-import { collectRenderShots, resolveRenderSize } from '../src/render.ts'
+import { buildSrtContent, collectRenderShots, escapeSubtitlesFilterPath, formatSrtTimestamp, resolveRenderSize } from '../src/render.ts'
 import { StoryboardStore } from '../src/store.ts'
 import { handleCanvasApiRequest, type CanvasApi } from '../src/web-api.ts'
 import { renderCanvasHtml } from '../src/web-ui.ts'
@@ -166,6 +166,8 @@ test('节点按类型带默认参数，参数补丁只覆盖提交的字段', (t
     modelId: '',
     videoModelId: '',
     speechModelId: '',
+    voice: '',
+    speed: 1,
     mentions: [],
   })
   assert.equal(image.duration, 3)
@@ -355,12 +357,53 @@ test('启动清理仅标记无 jobId 的中断生成节点，不影响队列任�
   assert.equal(store.getShot(queuedImage.id)?.status, 'generating')
 })
 
-test('成片分辨率按画幅比例映射并保证偶数尺寸', () => {
+test('成片分辨率按画幅比例与清晰度映射并保证偶数尺寸', () => {
   assert.deepEqual(resolveRenderSize('9:16'), { width: 720, height: 1280 })
-  assert.deepEqual(resolveRenderSize('1:1'), { width: 1080, height: 1080 })
+  assert.deepEqual(resolveRenderSize('9:16', '1080P'), { width: 1080, height: 1920 })
+  assert.deepEqual(resolveRenderSize('16:9', '1080P'), { width: 1920, height: 1080 })
+  assert.deepEqual(resolveRenderSize('1:1'), { width: 720, height: 720 })
+  assert.deepEqual(resolveRenderSize('1:1', '1080P'), { width: 1080, height: 1080 })
   assert.deepEqual(resolveRenderSize('4:3'), { width: 960, height: 720 })
   assert.deepEqual(resolveRenderSize('3:4'), { width: 720, height: 960 })
   assert.deepEqual(resolveRenderSize(undefined), { width: 1280, height: 720 })
+})
+
+test('SRT 字幕生成、时间戳格式化与 Windows 滤镜路径转义', () => {
+  assert.equal(formatSrtTimestamp(0), '00:00:00,000')
+  assert.equal(formatSrtTimestamp(65.432), '00:01:05,432')
+  const srt = buildSrtContent([
+    { startSec: 0, endSec: 3.2, text: '第一句台词' },
+    { startSec: 3.2, endSec: 5.5, text: '   ' },
+    { startSec: 3.2, endSec: 6, text: '第二句台词' },
+  ])
+  assert.equal(
+    srt,
+    '1\n00:00:00,000 --> 00:00:03,200\n第一句台词\n\n2\n00:00:03,200 --> 00:00:06,000\n第二句台词\n',
+  )
+  assert.equal(escapeSubtitlesFilterPath('C:\\tmp\\subs.srt'), 'C\\:/tmp/subs.srt')
+})
+
+test('HTTP 更新接口透传音频音色与语速，并夹紧越界语速', async (t) => {
+  const store = withStore(t)
+  const project = store.createProject('音色与语速')
+  const shot = store.createShot({ projectId: project.id, x: 0, y: 0, type: 'audio', text: '测试台词' })
+  const req = Readable.from([
+    JSON.stringify({ id: shot.id, params: { voice: 'female-yujie', speed: 1.25 } }),
+  ]) as IncomingMessage
+  req.url = '/canvas-api/shots/update'
+  req.method = 'POST'
+  const res = new ServerResponse(req)
+  let rawBody = ''
+  res.writeHead = (() => res) as ServerResponse['writeHead']
+  res.end = ((chunk?: string) => {
+    rawBody = typeof chunk === 'string' ? chunk : ''
+    return res
+  }) as ServerResponse['end']
+  const api = { updateShot: (id, patch) => store.updateShot(id, patch) } as CanvasApi
+  await handleCanvasApiRequest(api, req, res)
+  const parsed = JSON.parse(rawBody) as { shot: { params: { voice?: string; speed?: number } } }
+  assert.equal(parsed.shot.params.voice, 'female-yujie')
+  assert.equal(parsed.shot.params.speed, 1.25)
 })
 
 test('异步导出接口返回 202 并支持查询进度与取消', async () => {
@@ -379,9 +422,12 @@ test('异步导出接口返回 202 并支持查询进度与取消', async () => 
       rawBody = typeof chunk === 'string' ? chunk : ''
       return res
     }) as ServerResponse['end']
-    let current = { id: 'rt-1', projectId: 'p1', status: 'running', done: 1, total: 3 }
+    let current: Record<string, unknown> = { id: 'rt-1', projectId: 'p1', status: 'running', done: 1, total: 3 }
     const api = {
-      startRender: (id, ratio) => ({ ...current, projectId: id, ratio }),
+      startRender: (id, opts) => {
+        const ratio = typeof opts === 'string' ? opts : opts?.ratio
+        return { ...current, projectId: id, ratio }
+      },
       getRender: (taskId) => (taskId === 'rt-1' ? current : undefined),
       cancelRender: (taskId) => (taskId === 'rt-1' ? (current = { ...current, status: 'canceled' }) : undefined),
     } as CanvasApi

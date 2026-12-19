@@ -41,8 +41,20 @@ test('填入完整语音接口路径时不重复拼接，并支持自定义音�
   const mmBody = JSON.parse(mm.init.body) as { voice_setting: { voice_id: string } }
   assert.equal(mmBody.voice_setting.voice_id, 'female-yujie')
 
-  const oa = buildSpeechRequest('https://api.example.com/v1/audio/speech', 'tts-1', 'sk-2', 'hi', 'nova')
+  const oa = buildSpeechRequest('https://api.example.com/v1/audio/speech', 'tts-1', 'sk-2', 'hi', 'nova', 1.25)
   assert.equal(oa.url, 'https://api.example.com/v1/audio/speech')
-  const oaBody = JSON.parse(oa.init.body) as { voice: string }
+  const oaBody = JSON.parse(oa.init.body) as { voice: string; speed: number }
   assert.equal(oaBody.voice, 'nova')
+  assert.equal(oaBody.speed, 1.25)
+})
+
+test('语速参数自动夹紧到 [0.5, 2.0]，非法值回退为 1', () => {
+  const slow = buildSpeechRequest('https://api.minimaxi.com/v1', 'speech-2.6-hd', 'sk-1', '慢', undefined, 0.1)
+  assert.equal((JSON.parse(slow.init.body) as { voice_setting: { speed: number } }).voice_setting.speed, 0.5)
+
+  const fast = buildSpeechRequest('https://api.example.com/v1', 'tts-1', 'sk-2', '快', undefined, 5)
+  assert.equal((JSON.parse(fast.init.body) as { speed: number }).speed, 2)
+
+  const bad = buildSpeechRequest('https://api.example.com/v1', 'tts-1', 'sk-2', '正常', undefined, Number.NaN)
+  assert.equal((JSON.parse(bad.init.body) as { speed: number }).speed, 1)
 })

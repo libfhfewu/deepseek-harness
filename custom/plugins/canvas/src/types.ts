@@ -41,6 +41,10 @@ export interface ShotParams {
   videoModelId: string
   /** 指定的语音合成模型标识；空字符串表示跟随系统设置。 */
   speechModelId?: string
+  /** 指定的配音音色；空字符串表示使用服务商默认音色。 */
+  voice?: string
+  /** 配音语速（0.5–2.0，默认 1）。 */
+  speed?: number
   /** 提示词里 @ 引用的节点 id，按出现顺序去重。 */
   mentions: string[]
 }
@@ -54,6 +58,8 @@ export function defaultShotParams(type: ShotType): ShotParams {
     modelId: '',
     videoModelId: '',
     speechModelId: '',
+    voice: '',
+    speed: 1,
     mentions: [],
   }
 }

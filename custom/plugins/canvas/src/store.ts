@@ -60,6 +60,8 @@ function parseParams(value: unknown, type: ShotType): ShotParams {
     modelId: typeof raw.modelId === 'string' ? raw.modelId : base.modelId,
     videoModelId: typeof raw.videoModelId === 'string' ? raw.videoModelId : base.videoModelId,
     speechModelId: typeof raw.speechModelId === 'string' ? raw.speechModelId : base.speechModelId,
+    voice: typeof raw.voice === 'string' ? raw.voice : base.voice,
+    speed: Number.isFinite(raw.speed) ? Number(raw.speed) : base.speed,
     mentions: Array.isArray(raw.mentions)
       ? raw.mentions.filter((id): id is string => typeof id === 'string')
       : base.mentions,
@@ -81,6 +83,8 @@ export function mergeParams(base: ShotParams, patch: Partial<ShotParams> | undef
     modelId: typeof patch.modelId === 'string' ? patch.modelId : base.modelId,
     videoModelId: typeof patch.videoModelId === 'string' ? patch.videoModelId : base.videoModelId,
     speechModelId: typeof patch.speechModelId === 'string' ? patch.speechModelId : base.speechModelId,
+    voice: typeof patch.voice === 'string' ? patch.voice : base.voice,
+    speed: Number.isFinite(patch.speed) ? Number(patch.speed) : base.speed,
     mentions: Array.isArray(patch.mentions)
       ? patch.mentions.filter((id): id is string => typeof id === 'string')
       : base.mentions,

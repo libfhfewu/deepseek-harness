@@ -6,24 +6,74 @@ import { join } from 'node:path'
 /** 成片默认输出帧率，所有镜头先统一到这一规格再拼接。 */
 const RENDER_FPS = 30
 
-/** 按画幅比例映射成片分辨率（均为偶数，满足 yuv420p/libx264 要求）。 */
-export function resolveRenderSize(ratio?: string): { width: number; height: number } {
+/** 按画幅比例与清晰度映射成片分辨率（均为偶数，满足 yuv420p/libx264 要求）。 */
+export function resolveRenderSize(ratio?: string, resolution?: string): { width: number; height: number } {
   const key = (ratio ?? '').trim()
-  if (key === '9:16') return { width: 720, height: 1280 }
-  if (key === '1:1') return { width: 1080, height: 1080 }
-  if (key === '4:3') return { width: 960, height: 720 }
-  if (key === '3:4') return { width: 720, height: 960 }
-  return { width: 1280, height: 720 }
+  const hd = (resolution ?? '').trim().toUpperCase() === '1080P'
+  if (key === '9:16') return hd ? { width: 1080, height: 1920 } : { width: 720, height: 1280 }
+  if (key === '1:1') return hd ? { width: 1080, height: 1080 } : { width: 720, height: 720 }
+  if (key === '4:3') return hd ? { width: 1440, height: 1080 } : { width: 960, height: 720 }
+  if (key === '3:4') return hd ? { width: 1080, height: 1440 } : { width: 720, height: 960 }
+  return hd ? { width: 1920, height: 1080 } : { width: 1280, height: 720 }
 }
 
 /** 渲染可选参数。 */
 export interface RenderOptions {
   /** 目标画幅比例，如 16:9 / 9:16 / 1:1 / 4:3 / 3:4。 */
   ratio?: string
+  /** 输出清晰度：720P 或 1080P。 */
+  resolution?: string
+  /** 镜头转场：none 或 fade（首尾 0.35s 淡入淡出）。 */
+  transition?: 'none' | 'fade'
+  /** 是否把连线音频节点的台词生成 SRT 并烧录进画面。 */
+  burnSubtitles?: boolean
+  /** 全局背景音乐（BGM）文件绝对路径。 */
+  bgmPath?: string
+  /** BGM 音量（0–1，默认 0.2）。 */
+  bgmVolume?: number
   /** 每完成一个片段时的进度回调。 */
   onProgress?: (done: number, total: number) => void
   /** 取消信号，中止后会终止正在运行的 ffmpeg 子进程。 */
   signal?: AbortSignal
+}
+
+/** 一条 SRT 字幕条目。 */
+export interface SrtEntry {
+  startSec: number
+  endSec: number
+  text: string
+}
+
+/** 把秒数格式化为 SRT 时间戳 `HH:MM:SS,mmm`。 */
+export function formatSrtTimestamp(seconds: number): string {
+  const safe = Math.max(0, Number.isFinite(seconds) ? seconds : 0)
+  const totalMs = Math.round(safe * 1000)
+  const ms = totalMs % 1000
+  const totalSec = Math.floor(totalMs / 1000)
+  const sec = totalSec % 60
+  const totalMin = Math.floor(totalSec / 60)
+  const min = totalMin % 60
+  const hour = Math.floor(totalMin / 60)
+  return (
+    `${String(hour).padStart(2, '0')}:${String(min).padStart(2, '0')}:` +
+    `${String(sec).padStart(2, '0')},${String(ms).padStart(3, '0')}`
+  )
+}
+
+/** 根据字幕条目生成标准 SRT 文本。 */
+export function buildSrtContent(entries: SrtEntry[]): string {
+  return entries
+    .filter((entry) => entry.text.trim().length > 0 && entry.endSec > entry.startSec)
+    .map(
+      (entry, index) =>
+        `${index + 1}\n${formatSrtTimestamp(entry.startSec)} --> ${formatSrtTimestamp(entry.endSec)}\n${entry.text.trim()}\n`,
+    )
+    .join('\n')
+}
+
+/** 转义 ffmpeg `subtitles` 滤镜中的文件路径（兼容 Windows 盘符冒号与反斜杠）。 */
+export function escapeSubtitlesFilterPath(filePath: string): string {
+  return filePath.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'")
 }
 
 /** 图片镜头转静帧片段时的最短时长（秒）。 */
@@ -38,6 +88,8 @@ export interface RenderShotInput {
   assetIds: string[]
   /** 音频节点用连线指向它配音的镜头。 */
   refShotId?: string
+  /** 音频节点的台词正文，用于生成 SRT 字幕。 */
+  text?: string
 }
 
 /** 一个进入成片的片段：素材文件已经定位到磁盘路径。 */
@@ -50,12 +102,15 @@ export interface RenderSegment {
   duration: number
   /** 连到该镜头的配音文件绝对路径；没有配音时补静音轨。 */
   audioPath?: string
+  /** 该镜头对应的字幕台词（来自连线的音频节点正文）。 */
+  subtitleText?: string
 }
 
-/** 拼接结果：成片字节数与实际纳入的镜头数。 */
+/** 拼接结果：成片字节数、实际纳入的镜头数与可选 SRT 字幕内容。 */
 export interface RenderResult {
   bytes: Uint8Array
   segments: number
+  srt?: string
 }
 
 /**
@@ -69,20 +124,26 @@ export interface RenderResult {
  */
 export function collectRenderShots(
   shots: RenderShotInput[],
-): Array<{ shot: RenderShotInput; assetId: string; audioAssetId: string }> {
+): Array<{ shot: RenderShotInput; assetId: string; audioAssetId: string; subtitleText: string }> {
   const audio = shots
-    .filter((shot) => shot.type === 'audio' && shot.assetIds.length > 0 && shot.refShotId)
+    .filter((shot) => shot.type === 'audio' && shot.refShotId)
     .slice()
     .sort((left, right) => left.seq - right.seq)
   return shots
     .filter((shot) => (shot.type === 'image' || shot.type === 'video') && shot.assetIds.length > 0)
     .slice()
     .sort((left, right) => left.seq - right.seq)
-    .map((shot) => ({
-      shot,
-      assetId: shot.assetIds[shot.assetIds.length - 1] ?? '',
-      audioAssetId: audio.find((row) => row.refShotId === shot.id)?.assetIds.slice(-1)[0] ?? '',
-    }))
+    .map((shot) => {
+      const matchedAudio = audio.filter((row) => row.refShotId === shot.id)
+      const withAsset = matchedAudio.find((row) => row.assetIds.length > 0)
+      const subtitleText = (withAsset?.text ?? matchedAudio[0]?.text ?? '').trim()
+      return {
+        shot,
+        assetId: shot.assetIds[shot.assetIds.length - 1] ?? '',
+        audioAssetId: withAsset?.assetIds.slice(-1)[0] ?? '',
+        subtitleText,
+      }
+    })
 }
 
 /**
@@ -168,10 +229,14 @@ export async function renderSegments(
   segments: RenderSegment[],
   options: RenderOptions = {},
 ): Promise<RenderResult> {
-  const { width, height } = resolveRenderSize(options.ratio)
+  const { width, height } = resolveRenderSize(options.ratio, options.resolution)
+  const useFade = options.transition === 'fade'
+  const fadeDur = 0.35
   const dir = mkdtempSync(join(tmpdir(), 'dsh-canvas-render-'))
   try {
     const parts: string[] = []
+    const srtEntries: SrtEntry[] = []
+    let cursorSec = 0
     const total = segments.length
     options.onProgress?.(0, total)
     for (let index = 0; index < total; index += 1) {
@@ -183,18 +248,29 @@ export async function renderSegments(
       const audioInfo = segment.audioPath ? probeMedia(bin, segment.audioPath) : undefined
       const videoInfo = segment.kind === 'video' ? probeMedia(bin, segment.path) : undefined
 
-      let targetDuration = segment.duration
+      let targetDuration = Math.max(MIN_STILL_SECONDS, Number.isFinite(segment.duration) && segment.duration > 0 ? segment.duration : MIN_STILL_SECONDS)
       if (segment.kind === 'image') {
         if (audioInfo?.duration && audioInfo.duration > targetDuration) {
           targetDuration = audioInfo.duration + 0.1
         }
         args.push('-loop', '1', '-t', stillSeconds(targetDuration))
+      } else if (videoInfo?.duration && videoInfo.duration > 0) {
+        targetDuration = videoInfo.duration
       }
       args.push('-i', segment.path)
 
-      const videoFilter =
-        `[0:v]scale=${width}:${height}:force_original_aspect_ratio=decrease,` +
-        `pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=${RENDER_FPS},format=yuv420p[v]`
+      const vChain: string[] = [
+        `scale=${width}:${height}:force_original_aspect_ratio=decrease`,
+        `pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=black`,
+        'setsar=1',
+        `fps=${RENDER_FPS}`,
+        'format=yuv420p',
+      ]
+      if (useFade && targetDuration > fadeDur * 2.2) {
+        const outStart = Math.max(0, targetDuration - fadeDur).toFixed(2)
+        vChain.push(`fade=t=in:st=0:d=${fadeDur}`, `fade=t=out:st=${outStart}:d=${fadeDur}`)
+      }
+      const videoFilter = `[0:v]${vChain.join(',')}[v]`
       let audioFilter: string
 
       if (segment.audioPath) {
@@ -242,19 +318,98 @@ export async function renderSegments(
       )
       await runFfmpeg(bin, args, options.signal)
       parts.push(output)
+      if (segment.subtitleText && segment.subtitleText.trim()) {
+        srtEntries.push({
+          startSec: cursorSec,
+          endSec: cursorSec + Math.max(0.5, targetDuration - 0.1),
+          text: segment.subtitleText.trim(),
+        })
+      }
+      cursorSec += targetDuration
       options.onProgress?.(index + 1, total)
     }
 
     if (options.signal?.aborted) throw new Error('已取消成片导出')
     const listPath = join(dir, 'list.txt')
     writeFileSync(listPath, parts.map((part) => `file '${escapeConcatPath(part)}'`).join('\n'), 'utf8')
-    const filmPath = join(dir, 'film.mp4')
+    let currentFilm = join(dir, 'film-concat.mp4')
     await runFfmpeg(
       bin,
-      ['-y', '-f', 'concat', '-safe', '0', '-i', listPath, '-c', 'copy', '-movflags', '+faststart', filmPath],
+      ['-y', '-f', 'concat', '-safe', '0', '-i', listPath, '-c', 'copy', '-movflags', '+faststart', currentFilm],
       options.signal,
     )
-    return { bytes: new Uint8Array(readFileSync(filmPath)), segments: parts.length }
+
+    const srt = buildSrtContent(srtEntries)
+    if (options.burnSubtitles && srt) {
+      const srtPath = join(dir, 'subs.srt')
+      writeFileSync(srtPath, srt, 'utf8')
+      const subbedFilm = join(dir, 'film-subbed.mp4')
+      const escaped = escapeSubtitlesFilterPath(srtPath)
+      const style = "FontSize=20,OutlineColour=&H000000&,BorderStyle=1,Outline=2,MarginV=24"
+      await runFfmpeg(
+        bin,
+        [
+          '-y',
+          '-i',
+          currentFilm,
+          '-vf',
+          `subtitles='${escaped}':charenc=UTF-8:force_style='${style}'`,
+          '-c:v',
+          'libx264',
+          '-preset',
+          'veryfast',
+          '-crf',
+          '22',
+          '-c:a',
+          'copy',
+          '-movflags',
+          '+faststart',
+          subbedFilm,
+        ],
+        options.signal,
+      )
+      currentFilm = subbedFilm
+    }
+
+    if (options.bgmPath && existsSync(options.bgmPath)) {
+      const vol = typeof options.bgmVolume === 'number' && Number.isFinite(options.bgmVolume)
+        ? Math.min(1, Math.max(0.01, options.bgmVolume))
+        : 0.2
+      const bgmFilm = join(dir, 'film-bgm.mp4')
+      await runFfmpeg(
+        bin,
+        [
+          '-y',
+          '-i',
+          currentFilm,
+          '-stream_loop',
+          '-1',
+          '-i',
+          options.bgmPath,
+          '-filter_complex',
+          `[1:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=${vol.toFixed(2)}[bgm];` +
+            `[0:a][bgm]amix=inputs=2:duration=first:dropout_transition=2,aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo[a]`,
+          '-map',
+          '0:v',
+          '-map',
+          '[a]',
+          '-c:v',
+          'copy',
+          '-c:a',
+          'aac',
+          '-b:a',
+          '128k',
+          '-shortest',
+          '-movflags',
+          '+faststart',
+          bgmFilm,
+        ],
+        options.signal,
+      )
+      currentFilm = bgmFilm
+    }
+
+    return { bytes: new Uint8Array(readFileSync(currentFilm)), segments: parts.length, srt: srt || undefined }
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

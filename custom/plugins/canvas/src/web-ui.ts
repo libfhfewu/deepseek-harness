@@ -181,6 +181,54 @@ ${CANVAS_CSS}  </style>
         </div>
       </div>
     </div>
+    <div class="modal" id="renderModal" hidden>
+      <div class="modal-card render-card">
+        <h3>导出成片（mp4）</h3>
+        <div class="render-grid">
+          <label class="render-field">
+            <span>画幅比例</span>
+            <select id="renderRatio">
+              <option value="16:9">16:9 横屏</option>
+              <option value="9:16">9:16 竖屏</option>
+              <option value="1:1">1:1 方形</option>
+              <option value="4:3">4:3</option>
+              <option value="3:4">3:4</option>
+            </select>
+          </label>
+          <label class="render-field">
+            <span>清晰度</span>
+            <select id="renderResolution">
+              <option value="720P">720P（更快）</option>
+              <option value="1080P">1080P 高清</option>
+            </select>
+          </label>
+          <label class="render-field">
+            <span>镜头转场</span>
+            <select id="renderTransition">
+              <option value="none">无转场（硬切）</option>
+              <option value="fade">淡入淡出（0.35s）</option>
+            </select>
+          </label>
+          <label class="render-field">
+            <span>全局背景音乐</span>
+            <select id="renderBgm">
+              <option value="">不添加 BGM</option>
+            </select>
+          </label>
+          <label class="render-field render-full">
+            <span>BGM 音量（<em id="renderBgmVolText">20%</em>）</span>
+            <input type="range" id="renderBgmVolume" min="5" max="100" step="5" value="20" />
+          </label>
+          <label class="plan-check render-full">
+            <input type="checkbox" id="renderSubtitles" /> 烧录台词字幕（使用连线音频节点正文生成 SRT）
+          </label>
+        </div>
+        <div class="modal-actions">
+          <button type="button" id="renderClose" class="ghost">取消</button>
+          <button type="button" id="renderStart" class="primary">开始导出</button>
+        </div>
+      </div>
+    </div>
     <div class="modal" id="previewModal" hidden>
       <div class="modal-card preview">
         <img id="previewImage" alt="作品预览" />
@@ -1243,6 +1291,51 @@ ${CANVAS_CSS}  </style>
         }
         modelBox.appendChild(model)
         parent.appendChild(modelBox)
+        var voiceBox = el('div')
+        voiceBox.appendChild(el('label', '', '音色'))
+        var voice = el('select')
+        voice.setAttribute('data-field', 'voice')
+        ;[
+          ['', '默认音色'],
+          ['male-qn-qingse', '青涩男声 (MiniMax)'],
+          ['female-shaonv', '少女音色 (MiniMax)'],
+          ['female-yujie', '御姐音色 (MiniMax)'],
+          ['presenter_male', '男播音 (MiniMax)'],
+          ['presenter_female', '女播音 (MiniMax)'],
+          ['alloy', 'Alloy (OpenAI)'],
+          ['nova', 'Nova (OpenAI)'],
+          ['echo', 'Echo (OpenAI)'],
+        ].forEach(function (item) {
+          var opt = el('option', '', item[1])
+          opt.value = item[0]
+          if ((shot.params.voice || '') === item[0]) opt.selected = true
+          voice.appendChild(opt)
+        })
+        voice.addEventListener('change', function () {
+          patchParams(shot, { voice: voice.value })
+        })
+        voiceBox.appendChild(voice)
+        parent.appendChild(voiceBox)
+        var speedBox = el('div')
+        speedBox.appendChild(el('label', '', '语速'))
+        var speed = el('select')
+        speed.setAttribute('data-field', 'speed')
+        ;[
+          [0.75, '0.75x 较慢'],
+          [1, '1.0x 正常'],
+          [1.25, '1.25x 较快'],
+          [1.5, '1.5x 快速'],
+        ].forEach(function (item) {
+          var opt = el('option', '', item[1])
+          opt.value = String(item[0])
+          if (Number(shot.params.speed || 1) === item[0]) opt.selected = true
+          speed.appendChild(opt)
+        })
+        speed.addEventListener('change', function () {
+          patchParams(shot, { speed: Number(speed.value) || 1 })
+        })
+        speedBox.appendChild(speed)
+        parent.appendChild(speedBox)
         parent.appendChild(el('p', 'node-hint', '台词写在节点正文，点「生成配音」朗读；导出成片时会一起混音。'))
       }
 
@@ -2618,11 +2711,8 @@ ${CANVAS_CSS}  </style>
 
       /* ---------- 成片导出 ---------- */
 
-      /**
-       * 把有素材的图片与视频镜头按序号拼成一条成片，完成后直接预览。
-       * 拼接在服务端进行，期间只发一次请求，避免重复触发。
-       */
-      async function exportFilm() {
+      /** 打开导出规格弹窗，并填充当前画布中可用的音频素材作为全局 BGM 选项。 */
+      function exportFilm() {
         if (!state.project) {
           toast('请先新建画布', true)
           return
@@ -2631,12 +2721,48 @@ ${CANVAS_CSS}  </style>
           toast('成片正在拼接，请稍候')
           return
         }
+        q('renderRatio').value = state.project.ratio || '16:9'
+        var bgmSelect = q('renderBgm')
+        bgmSelect.textContent = ''
+        var none = el('option', '', '不添加 BGM')
+        none.value = ''
+        bgmSelect.appendChild(none)
+        state.shots.forEach(function (shot) {
+          if (shot.type !== 'audio' || !shot.assetIds || !shot.assetIds.length) return
+          var assetId = shot.assetIds[shot.assetIds.length - 1]
+          var label = (shot.text || shot.prompt || nodeName(shot)).slice(0, 20)
+          var opt = el('option', '', '音频 #' + shot.seq + ' · ' + label)
+          opt.value = assetId
+          bgmSelect.appendChild(opt)
+        })
+        q('renderModal').hidden = false
+      }
+
+      /** 根据导出规格弹窗的选项启动异步成片导出。 */
+      async function startExportFilm() {
+        if (!state.project || state.rendering) return
+        var ratio = q('renderRatio').value || state.project.ratio || '16:9'
+        var resolution = q('renderResolution').value || '720P'
+        var transition = q('renderTransition').value === 'fade' ? 'fade' : 'none'
+        var burnSubtitles = Boolean(q('renderSubtitles').checked)
+        var bgmAssetId = q('renderBgm').value || ''
+        var bgmVolume = Math.min(1, Math.max(0.05, Number(q('renderBgmVolume').value || 20) / 100))
+        q('renderModal').hidden = true
         state.rendering = true
         toast('正在启动成片导出…')
         try {
           var started = await api('/canvas-api/render', {
             method: 'POST',
-            body: JSON.stringify({ id: state.project.id, ratio: state.project.ratio || '16:9', async: true }),
+            body: JSON.stringify({
+              id: state.project.id,
+              ratio: ratio,
+              resolution: resolution,
+              transition: transition,
+              burnSubtitles: burnSubtitles,
+              bgmAssetId: bgmAssetId || undefined,
+              bgmVolume: bgmAssetId ? bgmVolume : undefined,
+              async: true,
+            }),
           })
           var task = started.task
           if (!task || !task.id) {
@@ -3372,6 +3498,11 @@ ${CANVAS_CSS}  </style>
         })
         q('composerSend').addEventListener('click', sendComposer)
         q('composerRef').addEventListener('click', openMentionMenu)
+        q('renderClose').addEventListener('click', function () { q('renderModal').hidden = true })
+        q('renderStart').addEventListener('click', startExportFilm)
+        q('renderBgmVolume').addEventListener('input', function () {
+          q('renderBgmVolText').textContent = String(q('renderBgmVolume').value || 20) + '%'
+        })
         q('composerUpload').addEventListener('click', pickFile)
         q('composerInput').addEventListener('keydown', function (event) {
           if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
@@ -3401,6 +3532,10 @@ ${CANVAS_CSS}  </style>
           if (!q('titleModal').hidden || !q('pickerModal').hidden || !q('previewModal').hidden) return
           if (event.key === 'Escape') {
             closeMenu()
+            if (!q('renderModal').hidden) {
+              q('renderModal').hidden = true
+              return
+            }
             if (!q('critiqueModal').hidden) {
               closeCritique()
               return

@@ -25,12 +25,26 @@ export function isMiniMaxHost(baseUrl: string): boolean {
   return /minimax/i.test(baseUrl)
 }
 
+/** 语音合成可选参数。 */
+export interface SpeechOptions {
+  voice?: string
+  speed?: number
+}
+
+/** 夹紧语速到安全区间 [0.5, 2.0]，非法值回退为 1。 */
+function clampSpeechSpeed(speed?: number): number {
+  if (typeof speed !== 'number' || !Number.isFinite(speed)) return 1
+  return Math.min(2, Math.max(0.5, Math.round(speed * 100) / 100))
+}
+
 /**
  * 构造语音合成请求。
  * @param baseUrl - 模型配置里的服务地址，末尾斜杠会被去掉。
  * @param model - 模型名。
  * @param apiKey - 服务密钥，只放进请求头。
  * @param text - 要合成的台词。
+ * @param voice - 可选音色标识。
+ * @param speed - 可选语速（0.5–2.0，默认 1）。
  * @returns 请求地址、初始化参数与响应编码。
  */
 export function buildSpeechRequest(
@@ -39,8 +53,10 @@ export function buildSpeechRequest(
   apiKey: string,
   text: string,
   voice?: string,
+  speed?: number,
 ): SpeechRequest {
   const base = baseUrl.trim().replace(/\/+$/, '')
+  const normalizedSpeed = clampSpeechSpeed(speed)
   const headers = { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' }
   if (isMiniMaxHost(base)) {
     const root = base.replace(/\/t2a_v2$/i, '')
@@ -54,7 +70,7 @@ export function buildSpeechRequest(
           model,
           text,
           stream: false,
-          voice_setting: { voice_id: voice?.trim() || DEFAULT_MINIMAX_VOICE, speed: 1, vol: 1, pitch: 0 },
+          voice_setting: { voice_id: voice?.trim() || DEFAULT_MINIMAX_VOICE, speed: normalizedSpeed, vol: 1, pitch: 0 },
           audio_setting: { sample_rate: 32000, bitrate: 128000, format: 'mp3', channel: 1 },
         }),
       },
@@ -67,7 +83,13 @@ export function buildSpeechRequest(
     init: {
       method: 'POST',
       headers,
-      body: JSON.stringify({ model, input: text, voice: voice?.trim() || 'alloy', response_format: 'mp3' }),
+      body: JSON.stringify({
+        model,
+        input: text,
+        voice: voice?.trim() || 'alloy',
+        speed: normalizedSpeed,
+        response_format: 'mp3',
+      }),
     },
   }
 }

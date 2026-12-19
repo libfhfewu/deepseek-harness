@@ -219,10 +219,11 @@ export class StudioService extends Service<StudioConfig> {
     const apiKey = await this.profileKey(SPEECH_KEY, profile.id)
     if (!apiKey) throw new StudioRequestError(409, '语音合成模型缺少密钥，请在系统设置里补全')
     const voice = typeof body.voice === 'string' ? body.voice : undefined
+    const speed = typeof body.speed === 'number' ? body.speed : undefined
     const callerSignal = body.signal instanceof AbortSignal ? body.signal : undefined
     const timeout = AbortSignal.timeout(60_000)
     const signal = callerSignal ? AbortSignal.any([callerSignal, timeout]) : timeout
-    const request = buildSpeechRequest(profile.baseUrl, profile.model, apiKey, text, voice)
+    const request = buildSpeechRequest(profile.baseUrl, profile.model, apiKey, text, voice, speed)
     let response: Response
     try {
       response = await fetch(request.url, { ...request.init, signal })
