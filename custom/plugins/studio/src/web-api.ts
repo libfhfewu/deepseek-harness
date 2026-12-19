@@ -30,6 +30,7 @@ export interface StudioApi {
   uploadAsset(input: { filename: string; contentBase64: string }): Promise<AssetMeta>
   removeAsset(id: string): boolean
   locateAsset(id: string): { path: string; mime: string; filename: string } | undefined
+  synthesizeSpeech?(input: { text: string; profileId?: string; voice?: string; speed?: number }): Promise<AssetMeta>
   presets(): ImagePreset[]
 }
 
@@ -169,6 +170,21 @@ export async function handleStudioApiRequest(
       const job = api.cancelJob(id)
       if (!job) throw new StudioRequestError(404, '任务不存在')
       return sendJson(res, 200, { job })
+    }
+
+    if (pathname === '/studio-api/speech' && method === 'POST') {
+      if (!api.synthesizeSpeech) throw new StudioRequestError(503, '语音合成服务不可用')
+      const body = await readJsonBody(req)
+      const text = typeof body.text === 'string' ? body.text.trim() : ''
+      if (!text) throw new StudioRequestError(400, '请填写要合成的台词')
+      const profileId = typeof body.profileId === 'string' ? body.profileId.trim() : undefined
+      const voice = typeof body.voice === 'string' ? body.voice.trim() : undefined
+      const rawSpeed = Number(body.speed)
+      const speed = Number.isFinite(rawSpeed) ? rawSpeed : undefined
+      const asset = await api.synthesizeSpeech({ text, profileId, voice, speed })
+      return sendJson(res, 200, {
+        asset: { ...asset, url: `/studio-api/asset?id=${encodeURIComponent(asset.id)}` },
+      })
     }
 
     if (pathname === '/studio-api/optimize' && method === 'POST') {

@@ -7,7 +7,7 @@ import test from 'node:test'
 import { ServerResponse, type IncomingMessage } from 'node:http'
 import { Readable } from 'node:stream'
 import { closestDuration, closestResolution, speechCapabilityOf, videoCapabilityOf } from '../src/index.ts'
-import { buildSrtContent, collectRenderShots, escapeSubtitlesFilterPath, formatSrtTimestamp, resolveRenderSize } from '../src/render.ts'
+import { buildSrtContent, buildTimedSubtitleEntries, collectRenderShots, escapeSubtitlesFilterPath, formatSrtTimestamp, resolveRenderSize, splitSubtitleClauses } from '../src/render.ts'
 import { StoryboardStore } from '../src/store.ts'
 import { handleCanvasApiRequest, type CanvasApi } from '../src/web-api.ts'
 import { renderCanvasHtml } from '../src/web-ui.ts'
@@ -381,6 +381,18 @@ test('SRT 字幕生成、时间戳格式化与 Windows 滤镜路径转义', () =
     '1\n00:00:00,000 --> 00:00:03,200\n第一句台词\n\n2\n00:00:03,200 --> 00:00:06,000\n第二句台词\n',
   )
   assert.equal(escapeSubtitlesFilterPath('C:\\tmp\\subs.srt'), 'C\\:/tmp/subs.srt')
+})
+
+test('长台词按标点智能断句并按字数比例切分 SRT 时间轴', () => {
+  const clauses = splitSubtitleClauses('夜色降临了。街道上霓虹闪烁，一只小猫轻轻跑过，消失在雨幕尽头的巷子口。')
+  assert.ok(clauses.length >= 3)
+  assert.equal(clauses[0], '夜色降临了。')
+
+  const entries = buildTimedSubtitleEntries(2, 6, '第一句比较短。第二句稍微长一点点。')
+  assert.equal(entries.length, 2)
+  assert.equal(entries[0]?.startSec, 2)
+  assert.ok(Math.abs((entries[1]?.endSec ?? 0) - 8) < 1e-6)
+  assert.ok((entries[1]?.endSec ?? 0) - (entries[1]?.startSec ?? 0) > (entries[0]?.endSec ?? 0) - (entries[0]?.startSec ?? 0))
 })
 
 test('HTTP 更新接口透传音频音色与语速，并夹紧越界语速', async (t) => {

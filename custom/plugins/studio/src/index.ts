@@ -175,6 +175,7 @@ export class StudioService extends Service<StudioConfig> {
         const location = this.assets.locate(id)
         return location ? { path: location.path, mime: location.mime, filename: location.filename } : undefined
       },
+      synthesizeSpeech: (input) => this.synthesizeSpeechToAsset(input),
       presets: () => this.presetsConfig,
     }
   }
@@ -248,6 +249,32 @@ export class StudioService extends Service<StudioConfig> {
     const bytes = new Uint8Array(await response.arrayBuffer())
     if (bytes.length === 0) throw new StudioRequestError(502, '语音合成返回空音频')
     return { bytes, mediaType: 'audio/mpeg', ext: 'mp3', model: profile.model }
+  }
+
+  /**
+   * 合成配音并直接存入统一素材库，供独立配音工作台试听、下载与画布复用。
+   * @param input - 台词、可选模型标识、音色与语速。
+   * @returns 落库后的音频素材元数据。
+   */
+  async synthesizeSpeechToAsset(input: {
+    text: string
+    profileId?: string
+    voice?: string
+    speed?: number
+  }): Promise<AssetMeta> {
+    const text = input.text.trim()
+    const audio = await this.synthesizeSpeech(input)
+    return this.assets.put({
+      bytes: audio.bytes,
+      kind: 'audio',
+      mime: audio.mediaType,
+      ext: audio.ext,
+      title: titleFromPrompt(text),
+      provider: 'studio',
+      model: audio.model,
+      source: 'speech-gen',
+      params: { text: text.slice(0, 500), voice: input.voice ?? '', speed: input.speed ?? 1 },
+    })
   }
 
   /** 界面概览：可用模型、各自能力、队列与素材统计。 */

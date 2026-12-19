@@ -181,4 +181,55 @@ test('创作中心页面渲染正确注入独立样式表', () => {
   const html = renderStudioHtml()
   assert.ok(html.includes('<style>'))
   assert.ok(html.includes('--bg:'))
+  assert.ok(html.includes('id="tab-speech"'))
+})
+
+test('独立配音接口 POST /studio-api/speech 校验台词并透传音色语速', async (t) => {
+  let received: Record<string, unknown> | undefined
+  const api = {
+    synthesizeSpeech: async (input) => {
+      received = { ...input }
+      return {
+        id: 'aud-1',
+        kind: 'audio',
+        sha256: 'abc',
+        ext: 'mp3',
+        mime: 'audio/mpeg',
+        bytes: 128,
+        title: input.text,
+        prompt: '',
+        negativePrompt: '',
+        provider: 'studio',
+        model: 'speech-2.6-hd',
+        params: {},
+        source: 'speech-gen',
+        createdAt: Date.now(),
+      }
+    },
+  } as StudioApi
+  const server = createServer((req, res) => {
+    void handleStudioApiRequest(api, req, res)
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+  t.after(() => server.close())
+  const port = (server.address() as AddressInfo).port
+  const url = `http://127.0.0.1:${port}/studio-api/speech`
+
+  const emptyRes = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text: '   ' }),
+  })
+  assert.equal(emptyRes.status, 400)
+
+  const okRes = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text: '你好世界', profileId: 'sp-1', voice: 'female-yujie', speed: 1.25 }),
+  })
+  assert.equal(okRes.status, 200)
+  const payload = (await okRes.json()) as { asset: { id: string; url: string } }
+  assert.equal(payload.asset.id, 'aud-1')
+  assert.equal(payload.asset.url, '/studio-api/asset?id=aud-1')
+  assert.deepEqual(received, { text: '你好世界', profileId: 'sp-1', voice: 'female-yujie', speed: 1.25 })
 })

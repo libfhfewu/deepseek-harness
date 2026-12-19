@@ -1,4 +1,5 @@
 import { Service, type Context } from '@deepseek-ai/cordis'
+import { defineTool } from '@deepseek-ai/dsh-tools'
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import type {} from '@deepseek-ai/dsh-host-webserver'
@@ -113,6 +114,7 @@ export interface RenderTaskView {
   done: number
   total: number
   asset?: AssetMeta
+  srtAssetId?: string
   segments?: number
   error?: string
   updatedAt: number
@@ -180,6 +182,241 @@ export class StoryboardService extends Service<CanvasConfig> {
         this.attachments = undefined
       })
     })
+    ctx.inject(['tools'], (host) => this.registerTools(host))
+  }
+
+  /** 注册对话内视频创作工具，使 Agent 可直接编排分镜、批量生成并导出成片。 */
+  private registerTools(host: Context): void {
+    const tools = (host as Context & { tools: { register: (tool: unknown) => () => void } }).tools
+    host.effect(() =>
+      tools.register(
+        defineTool({
+          name: 'canvas_list_projects',
+          description: '列出视频创作画布中的所有项目及镜头统计（总数、已就绪、生成中、失败）。',
+          parameters: {},
+          output: {
+            schema: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                projects: {
+                  type: 'array',
+                  required: true,
+                  items: {
+                    type: 'object',
+                    additionalProperties: false,
+                    properties: {
+                      id: { type: 'string', required: true },
+                      title: { type: 'string', required: true },
+                      ratio: { type: 'string', required: true },
+                      total: { type: 'number', required: true },
+                      ready: { type: 'number', required: true },
+                      generating: { type: 'number', required: true },
+                      failed: { type: 'number', required: true },
+                    },
+                  },
+                },
+              },
+            },
+            render: (_args, value) => {
+              if (value.projects.length === 0) return '当前还没有视频创作项目，可调用 canvas_create_storyboard 新建。'
+              return value.projects
+                .map((p) => `- ${p.title} (${p.id}) | ${p.ratio} | 镜头 ${p.total}（就绪 ${p.ready} / 生成中 ${p.generating} / 失败 ${p.failed}）`)
+                .join('\n')
+            },
+          },
+          execute: async () => ({
+            projects: this.listProjects().map((p) => ({
+              id: p.id,
+              title: p.title,
+              ratio: p.ratio,
+              total: p.stats.total,
+              ready: p.stats.ready,
+              generating: p.stats.generating,
+              failed: p.stats.failed,
+            })),
+          }),
+        }),
+      ),
+    )
+
+    host.effect(() =>
+      tools.register(
+        defineTool({
+          name: 'canvas_create_storyboard',
+          description: '在视频创作画布中新建项目并批量创建分镜节点（可选附带旁白音频节点并自动连线）。传入 shots 可直接创建自定义分镜；否则传 idea 自动调用对话模型拆分分镜。',
+          parameters: {
+            title: { type: 'string', description: '项目标题，可留空自动生成。' },
+            ratio: { type: 'string', description: '成片画幅比例：16:9、9:16、1:1、4:3 或 3:4，默认 16:9。' },
+            idea: { type: 'string', description: '一句话创意；当未传 shots 时据此自动拆解分镜。' },
+            count: { type: 'number', description: '自动拆解时的镜头数量（1–10），默认 5。' },
+            shots: {
+              type: 'array',
+              description: '可选自定义分镜列表，传入后跳过自动拆解。',
+              items: {
+                type: 'object',
+                additionalProperties: false,
+                properties: {
+                  type: { type: 'string', required: true, description: 'image 或 video' },
+                  prompt: { type: 'string', required: true, description: '画面提示词' },
+                  duration: { type: 'number', description: '镜头时长（秒）' },
+                  ref: { type: 'number', description: '参考前面第几个镜头（从 1 开始），0 表示不参考' },
+                  narration: { type: 'string', description: '可选旁白台词，自动创建连线的音频节点' },
+                },
+              },
+            },
+          },
+          output: {
+            schema: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                projectId: { type: 'string', required: true },
+                title: { type: 'string', required: true },
+                shotCount: { type: 'number', required: true },
+                audioCount: { type: 'number', required: true },
+                canvasUrl: { type: 'string', required: true },
+              },
+            },
+            render: (_args, value) =>
+              `已创建项目「${value.title}」(${value.projectId})：${value.shotCount} 个镜头、${value.audioCount} 条旁白节点。可在画布中查看：${value.canvasUrl}`,
+          },
+          execute: async (args) => {
+            const rawShots = Array.isArray(args.shots) ? args.shots : undefined
+            let planTitle = typeof args.title === 'string' && args.title.trim() ? args.title.trim() : ''
+            let shotsToCreate: Array<{ type: 'image' | 'video'; prompt: string; duration: number; ref: number; narration?: string }>
+            if (rawShots && rawShots.length > 0) {
+              shotsToCreate = rawShots.slice(0, 12).map((row) => ({
+                type: row.type === 'video' ? 'video' : 'image',
+                prompt: String(row.prompt ?? '').trim(),
+                duration: typeof row.duration === 'number' && Number.isFinite(row.duration) ? row.duration : row.type === 'video' ? 6 : 3,
+                ref: typeof row.ref === 'number' && Number.isInteger(row.ref) ? row.ref : 0,
+                narration: typeof row.narration === 'string' && row.narration.trim() ? row.narration.trim() : undefined,
+              })).filter((row) => row.prompt.length > 0)
+            } else {
+              const idea = typeof args.idea === 'string' ? args.idea.trim() : ''
+              if (!idea) throw new Error('请至少提供 idea 或 shots 参数')
+              const plan = await this.planStoryboard(idea, typeof args.count === 'number' ? args.count : 5)
+              if (!planTitle) planTitle = plan.title
+              shotsToCreate = plan.shots
+            }
+            const ratio = typeof args.ratio === 'string' && /^\d{1,2}:\d{1,2}$/.test(args.ratio.trim()) ? args.ratio.trim() : '16:9'
+            const project = this.store.createProject(planTitle || '未命名分镜项目', ratio)
+            const createdIds: string[] = []
+            let audioCount = 0
+            for (let index = 0; index < shotsToCreate.length; index += 1) {
+              const item = shotsToCreate[index]
+              if (!item) continue
+              const x = 60 + index * 360
+              const y = 80
+              const refShotId = item.ref >= 1 && item.ref <= createdIds.length ? createdIds[item.ref - 1] ?? '' : ''
+              const shot = this.store.createShot({
+                projectId: project.id,
+                x,
+                y,
+                type: item.type,
+                prompt: item.prompt,
+                duration: item.duration,
+                refShotId,
+              })
+              createdIds.push(shot.id)
+              if (item.narration) {
+                this.store.createShot({
+                  projectId: project.id,
+                  x,
+                  y: y + 340,
+                  type: 'audio',
+                  text: item.narration,
+                  refShotId: shot.id,
+                })
+                audioCount += 1
+              }
+            }
+            return {
+              projectId: project.id,
+              title: project.title,
+              shotCount: createdIds.length,
+              audioCount,
+              canvasUrl: '/canvas',
+            }
+          },
+        }),
+      ),
+    )
+
+    host.effect(() =>
+      tools.register(
+        defineTool({
+          name: 'canvas_generate_project',
+          description: '为指定视频画布项目中尚未生成或失败的图片/视频镜头批量排队生成（依赖未就绪的参考镜头会自动顺延跳过）。',
+          parameters: {
+            projectId: { type: 'string', required: true, description: '目标项目 ID（可从 canvas_list_projects 获取）。' },
+          },
+          output: {
+            schema: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                queued: { type: 'number', required: true },
+                skipped: { type: 'number', required: true },
+                deferred: { type: 'number', required: true },
+              },
+            },
+            render: (_args, value) =>
+              `已排队 ${value.queued} 个镜头，跳过 ${value.skipped} 个${value.deferred > 0 ? `（含 ${value.deferred} 个等待参考镜头完成）` : ''}。`,
+          },
+          execute: async (args) => this.generateProject(String(args.projectId)),
+        }),
+      ),
+    )
+
+    host.effect(() =>
+      tools.register(
+        defineTool({
+          name: 'canvas_render_film',
+          description: '将指定视频项目中有素材的镜头按序号拼接为 MP4 成片并存入素材库，同时自动归档 SRT 字幕文件。',
+          parameters: {
+            projectId: { type: 'string', required: true, description: '目标项目 ID。' },
+            ratio: { type: 'string', description: '画幅比例：16:9 / 9:16 / 1:1 / 4:3 / 3:4。' },
+            resolution: { type: 'string', description: '清晰度：720P 或 1080P。' },
+            transition: { type: 'string', description: '转场效果：none 或 fade。' },
+            burnSubtitles: { type: 'boolean', description: '是否将台词字幕烧录进画面。' },
+            bgmAssetId: { type: 'string', description: '可选全局 BGM 音频素材 ID。' },
+            bgmVolume: { type: 'number', description: '可选 BGM 音量（0.01–1.0）。' },
+          },
+          output: {
+            schema: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                assetId: { type: 'string', required: true },
+                previewUrl: { type: 'string', required: true },
+                segments: { type: 'number', required: true },
+                srtAssetId: { type: 'string' },
+              },
+            },
+            render: (_args, value) =>
+              `成片导出完成（${value.segments} 个镜头），素材 ID：${value.assetId}，预览地址：${value.previewUrl}${value.srtAssetId ? `，字幕素材 ID：${value.srtAssetId}` : ''}`,
+          },
+          execute: async (args) => {
+            const result = await this.renderFilm(String(args.projectId), {
+              ratio: typeof args.ratio === 'string' ? args.ratio : undefined,
+              resolution: typeof args.resolution === 'string' ? args.resolution : undefined,
+              transition: args.transition === 'fade' ? 'fade' : 'none',
+              burnSubtitles: args.burnSubtitles === true,
+              bgmAssetId: typeof args.bgmAssetId === 'string' ? args.bgmAssetId : undefined,
+              bgmVolume: typeof args.bgmVolume === 'number' ? args.bgmVolume : undefined,
+            })
+            return {
+              assetId: result.asset.id,
+              previewUrl: `/studio-api/asset?id=${encodeURIComponent(result.asset.id)}`,
+              segments: result.segments,
+              srtAssetId: result.srtAssetId,
+            }
+          },
+        }),
+      ),
+    )
   }
 
   /** 挂载 `/canvas` 页面与 `/canvas-api` 接口。 */
@@ -750,11 +987,11 @@ export class StoryboardService extends Service<CanvasConfig> {
     }
   }
 
-  /** 把画布上的图片与视频镜头按序号拼成一条成片，并写入素材库。 */
+  /** 把画布上的图片与视频镜头按序号拼成一条成片，并写入素材库（含可选 SRT 归档）。 */
   async renderFilm(
     projectId: string,
     ratioOrOptions?: string | RenderApiOptions,
-  ): Promise<{ asset: AssetMeta; segments: number; srt?: string }> {
+  ): Promise<{ asset: AssetMeta; segments: number; srt?: string; srtAssetId?: string }> {
     const prepared = this.prepareRender(projectId, ratioOrOptions)
     const result = await renderSegments(prepared.bin, prepared.segments, {
       ratio: prepared.ratio,
@@ -765,7 +1002,8 @@ export class StoryboardService extends Service<CanvasConfig> {
       bgmVolume: prepared.bgmVolume,
     })
     const asset = this.saveRenderedFilm(prepared.project, prepared.segments, result.bytes, prepared.ratio)
-    return { asset, segments: result.segments, srt: result.srt }
+    const srtAssetId = result.srt ? this.saveSubtitleAsset(prepared.project, result.srt)?.id : undefined
+    return { asset, segments: result.segments, srt: result.srt, srtAssetId }
   }
 
   /** 启动异步成片导出任务，立即返回任务视图供前端轮询进度，避免长耗时请求超时。 */
@@ -804,6 +1042,7 @@ export class StoryboardService extends Service<CanvasConfig> {
           task.error = '已取消成片导出'
         } else {
           task.asset = this.saveRenderedFilm(prepared.project, prepared.segments, result.bytes, prepared.ratio)
+          task.srtAssetId = result.srt ? this.saveSubtitleAsset(prepared.project, result.srt)?.id : undefined
           task.segments = result.segments
           task.done = task.total
           task.status = 'succeeded'
@@ -851,6 +1090,25 @@ export class StoryboardService extends Service<CanvasConfig> {
     const cutoff = Date.now() - 30 * 60_000
     for (const [id, task] of this.renderTasks) {
       if (task.status !== 'running' && task.updatedAt < cutoff) this.renderTasks.delete(id)
+    }
+  }
+
+  private saveSubtitleAsset(project: Project, srt: string): AssetMeta | undefined {
+    try {
+      return this.assets.put({
+        bytes: new Uint8Array(Buffer.from(srt, 'utf8')),
+        kind: 'document',
+        mime: 'application/x-subrip',
+        ext: 'srt',
+        title: `${project.title} · 字幕`,
+        provider: 'canvas',
+        model: 'srt',
+        source: 'derived',
+        params: { projectId: project.id },
+      })
+    } catch {
+      // 字幕归档失败不阻断成片返回。
+      return undefined
     }
   }
 

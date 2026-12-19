@@ -60,6 +60,61 @@ export function formatSrtTimestamp(seconds: number): string {
   )
 }
 
+/** 按标点与换行将长台词拆分为适合单屏展示的短字幕分句。 */
+export function splitSubtitleClauses(text: string, maxChars = 24): string[] {
+  const cleaned = text.replace(/\r\n/g, '\n').trim()
+  if (!cleaned) return []
+  const rawParts = cleaned
+    .split(/(?:\n+|(?<=[。！？；!?;]))/)
+    .map((part) => part.trim())
+    .filter(Boolean)
+  const clauses: string[] = []
+  for (const part of rawParts) {
+    if (part.length <= maxChars) {
+      clauses.push(part)
+      continue
+    }
+    const subs = part
+      .split(/(?<=[，,、])/)
+      .map((item) => item.trim())
+      .filter(Boolean)
+    let buffer = ''
+    for (const sub of subs) {
+      if (!buffer) {
+        buffer = sub
+      } else if (buffer.length + sub.length <= maxChars) {
+        buffer += sub
+      } else {
+        clauses.push(buffer)
+        buffer = sub
+      }
+    }
+    if (buffer) clauses.push(buffer)
+  }
+  return clauses
+}
+
+/** 将一段镜头的台词按有效字数比例切分为多条带起止时间的 SRT 条目。 */
+export function buildTimedSubtitleEntries(startSec: number, durationSec: number, text: string): SrtEntry[] {
+  const clauses = splitSubtitleClauses(text)
+  if (clauses.length === 0 || durationSec <= 0) return []
+  const safeDur = Math.max(0.5, durationSec)
+  if (clauses.length === 1) {
+    return [{ startSec, endSec: startSec + safeDur, text: clauses[0] ?? '' }]
+  }
+  const weights = clauses.map((c) => Math.max(1, c.replace(/[\s，,。！？；、!?;]/g, '').length))
+  const totalWeight = weights.reduce((sum, w) => sum + w, 0)
+  const entries: SrtEntry[] = []
+  let cursor = startSec
+  for (let i = 0; i < clauses.length; i += 1) {
+    const isLast = i === clauses.length - 1
+    const span = isLast ? Math.max(0.1, startSec + safeDur - cursor) : (safeDur * (weights[i] ?? 1)) / totalWeight
+    entries.push({ startSec: cursor, endSec: cursor + span, text: clauses[i] ?? '' })
+    cursor += span
+  }
+  return entries
+}
+
 /** 根据字幕条目生成标准 SRT 文本。 */
 export function buildSrtContent(entries: SrtEntry[]): string {
   return entries
@@ -319,11 +374,7 @@ export async function renderSegments(
       await runFfmpeg(bin, args, options.signal)
       parts.push(output)
       if (segment.subtitleText && segment.subtitleText.trim()) {
-        srtEntries.push({
-          startSec: cursorSec,
-          endSec: cursorSec + Math.max(0.5, targetDuration - 0.1),
-          text: segment.subtitleText.trim(),
-        })
+        srtEntries.push(...buildTimedSubtitleEntries(cursorSec, Math.max(0.5, targetDuration - 0.1), segment.subtitleText))
       }
       cursorSec += targetDuration
       options.onProgress?.(index + 1, total)

@@ -131,8 +131,8 @@ flowchart LR
 - [x] **画布看图评审**：评审时把镜头最近一张素材作为图片内容发给模型——图片直接读文件，视频用 ffmpeg 抽首帧后写入附件服务；模型不支持视觉时框架自动退回文字占位。接口返回 `withImage`，面板用「已结合画面」徽标标明本次是否看了图；素材超过附件上限或抽帧失败时静默退回纯文字评审
 - [x] **画布音频节点配音**：音频节点在正文写台词后点「生成配音」，用系统设置里的「语音合成」模型（`wuli/speech`）读出音频并存入素材库；`speech.ts` 处理两类协议（MiniMax `t2a_v2` 十六进制返回、OpenAI 兼容 `/audio/speech` 二进制返回），节点音色下拉可指定模型；未配置时返回 409 并引导到「系统设置 → 模型 → 语音合成」
 - [x] **成片混音**：音频节点连线指向某个镜头时，导出成片把这配音混入该镜头；没连线的音频不参与，没有配音的镜头补静音轨，所有段统一 AAC 44.1kHz 立体声后 concat，保证音画同步。实测两段（图片 3s + 视频 2s，视频段带 440Hz 配音）输出 5.02s、h264+aac、音频均值 -28.5dB
-- [ ] AI 配音工作台
-- [ ] 短视频自动化工作台（脚本 → 分镜 → 逐镜生图 → 视频/配音 → 字幕 BGM → FFmpeg 合成）
+- [x] AI 配音工作台（`/studio`「配音」标签页 + `POST /studio-api/speech`，支持模型/音色/语速与在线播放下载）
+- [x] 短视频自动化工作台（脚本 → 分镜 → 逐镜生图 → 视频/配音 → 字幕 BGM → FFmpeg 合成，含对话内 `canvas_*` 工具集）
 
 ---
 
@@ -143,8 +143,8 @@ flowchart LR
 - [ ] **原子能力封装（工具 / MCP）**：
   - [x] 视觉生成（生图）：创作中心已接入 OpenAI 兼容 `/images/generations` 与 `/images/edits`，含能力描述表、任务队列与素材库
   - [x] 视觉生成（图生视频 / 文生视频）：创作中心视频标签与画布视频节点均已接入 MiniMax 海螺视频（6/10 秒、768P/1080P、首帧参考）
-  - [ ] 音频与字幕：TTS 配音已在 `studio/src/speech.ts` 与画布音频节点接入（MiniMax `t2a_v2` / OpenAI 兼容 `/audio/speech`）；待补字幕时间戳生成（STT 对齐）
-  - [ ] 本地剪辑合成：画布已支持 FFmpeg 无损拼接导出 MP4 与按连线配音混音；待补转场、字幕烧录、BGM 混音与独立工具封装
+  - [x] 音频与字幕：TTS 配音已在 `studio/src/speech.ts`、独立配音工作台与画布音频节点接入（MiniMax `t2a_v2` / OpenAI 兼容 `/audio/speech`，支持音色与语速）；成片导出支持智能断句 SRT 时间轴生成、硬字幕烧录与 `.srt` 归档（STT 逐字对齐后续按需增强）
+  - [x] 本地剪辑合成：画布已支持 FFmpeg 多画幅/720P&1080P 异步导出、淡入淡出转场、保留原声与配音混音、全局 BGM 轨，并注册 `canvas_list_projects`/`canvas_create_storyboard`/`canvas_generate_project`/`canvas_render_film` 工具
 - [ ] **编排与异步长任务**：
   - [ ] 基于 `packages/workflow` 编排标准视频生产流水线（脚本 → 分镜确认 → 素材并行生成 → 配音字幕 → 合成渲染）
   - [ ] 接入 `packages/jobs` 托管长耗时生成与渲染任务，支持进度汇报、失败重试与取消
@@ -246,3 +246,4 @@ flowchart LR
 | 2026-12-16 | 画布音频节点配音：新增 `speech.ts`（MiniMax `t2a_v2` 与 OpenAI 兼容 `/audio/speech` 两套协议、十六进制解码）、`synthesizeSpeech()` 与音频节点的「生成配音」入口；实测未配置语音合成模型时返回 409 并给出设置路径，46 项测试全绿 |
 | 2026-12-16 | 成片混音：音频节点用连线绑定镜头，导出时混入该段配音，其余镜头补静音轨，全部统一 AAC 44.1kHz 立体声；实测 3s 图片 + 2s 视频（带 440Hz 配音）输出 5.02s 成片，ffprobe 确认 h264 + aac 双流、音频均值 -28.5dB；46 项测试全绿 |
 | 2026-12-18 | 项目体检修复：同步 `custom/deploy/docker-compose.yml` 补全挂载 `wuli`/`assets`/`studio`/`canvas` 插件；`Dockerfile` 补装 `tsx` 并在 `entrypoint.sh` 注入 `NODE_OPTIONS=--import tsx/esm`、补齐持久化目录及 `custom/.user-skills` 映射；清理根目录空目录 `.screenshots/`；同步 Phase 3 音频与合成进度说明 |
+| 2026-12-19 | 视频创作台全面收口（P0/P1/P2 + Phase 2.5/3 闭环）：修复 `seq`/`speechModelId` 持久化、批量生成依赖顺延、音频取消与重启防卡死、视频轮询重试与 `externalTaskId` 断点续查；新增 `ratio` 透传、HTTP `Range` 206 拖拽、独立 CSS 拆分、上传前置校验、`lite=1` 轻量轮询、画布 `Ctrl+Z` 撤销重做；上线音频音色/语速、`/studio` 独立配音工作台、导出规格弹窗（720P/1080P、fade 转场、智能断句 SRT 烧录与归档、全局 BGM）、以及 4 个对话内 `canvas_*` 视频创作工具 |

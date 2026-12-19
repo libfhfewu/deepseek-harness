@@ -40,6 +40,7 @@ ${STUDIO_CSS}  </style>
         <nav class="switch" role="tablist">
           <button type="button" data-tab="draw" class="active" role="tab">图片</button>
           <button type="button" data-tab="video" role="tab">视频</button>
+          <button type="button" data-tab="speech" role="tab">配音</button>
           <button type="button" data-tab="works" role="tab">作品</button>
         </nav>
       </div>
@@ -145,6 +146,60 @@ ${STUDIO_CSS}  </style>
             <span class="meta" id="queueHint"></span>
           </div>
           <div id="jobList" class="jobs"></div>
+        </section>
+      </div>
+    </section>
+
+    <section id="tab-speech" class="console" hidden>
+      <aside class="console-panel">
+        <div class="panel-head">
+          <strong>AI 配音台</strong>
+          <span class="mode-pill">SPEECH</span>
+        </div>
+        <div class="panel-body">
+          <div class="field">
+            <div class="field-label"><span class="idx">01</span><span class="name">语音模型</span></div>
+            <select id="speechModelSelect" aria-label="语音合成模型"></select>
+            <div class="tags" id="speechCapabilityHint"></div>
+          </div>
+          <div class="field">
+            <div class="field-label"><span class="idx">02</span><span class="name">台词正文</span><span class="tail" id="speechCount">0</span></div>
+            <textarea id="speechText" rows="5" maxlength="2000" placeholder="输入需要朗读的旁白或台词（最多 2000 字）…"></textarea>
+          </div>
+          <div class="field">
+            <div class="field-label"><span class="idx">03</span><span class="name">音色</span></div>
+            <select id="speechVoiceSelect" aria-label="配音音色">
+              <option value="">默认音色</option>
+              <option value="male-qn-qingse">青涩男声 (MiniMax)</option>
+              <option value="female-shaonv">少女音色 (MiniMax)</option>
+              <option value="female-yujie">御姐音色 (MiniMax)</option>
+              <option value="presenter_male">男播音 (MiniMax)</option>
+              <option value="presenter_female">女播音 (MiniMax)</option>
+              <option value="alloy">Alloy (OpenAI)</option>
+              <option value="nova">Nova (OpenAI)</option>
+              <option value="echo">Echo (OpenAI)</option>
+            </select>
+          </div>
+          <div class="field">
+            <div class="field-label"><span class="idx">04</span><span class="name">语速</span></div>
+            <select id="speechSpeedSelect" aria-label="配音语速">
+              <option value="0.75">0.75x 较慢</option>
+              <option value="1" selected>1.0x 正常</option>
+              <option value="1.25">1.25x 较快</option>
+              <option value="1.5">1.5x 快速</option>
+            </select>
+          </div>
+          <button type="button" id="speechGenerateBtn" class="primary">生成配音并存入素材库</button>
+          <span class="status" id="speechStatus"></span>
+        </div>
+      </aside>
+      <div class="stage">
+        <section class="deck">
+          <div class="deck-head">
+            <strong>配音作品</strong>
+            <span class="meta" id="speechListHint"></span>
+          </div>
+          <div id="speechList" class="jobs"></div>
         </section>
       </div>
     </section>
@@ -897,23 +952,125 @@ ${STUDIO_CSS}  </style>
         applyProfile(state.profile && state.profile.id)
         renderVideoModelSelect()
         applyVideoProfile(state.videoProfile && state.videoProfile.id)
+        renderSpeechModelSelect()
         syncModeUI()
         loadStats()
+      }
+
+      function renderSpeechModelSelect() {
+        var select = q('speechModelSelect')
+        var hint = q('speechCapabilityHint')
+        if (!select) return
+        select.textContent = ''
+        if (hint) hint.textContent = ''
+        var profiles = (state.overview && state.overview.speechProfiles) || []
+        if (!profiles.length) {
+          var opt = el('option', '', '尚未配置语音合成模型')
+          opt.value = ''
+          select.appendChild(opt)
+          select.disabled = true
+          q('speechGenerateBtn').disabled = true
+          if (hint) hint.appendChild(el('span', 'tag warn', '请先在「系统设置 → 模型 → 语音合成」添加'))
+          return
+        }
+        select.disabled = false
+        q('speechGenerateBtn').disabled = false
+        profiles.forEach(function (row) {
+          var opt = el('option', '', (row.providerLabel || '语音服务') + ' · ' + row.model)
+          opt.value = row.id
+          select.appendChild(opt)
+        })
+        if (hint) hint.appendChild(el('span', 'tag ok', '可用模型 ' + profiles.length + ' 个'))
+      }
+
+      async function generateSpeech() {
+        var text = (q('speechText').value || '').trim()
+        if (!text) {
+          toast('请先填写台词', true)
+          return
+        }
+        var btn = q('speechGenerateBtn')
+        var status = q('speechStatus')
+        btn.disabled = true
+        status.textContent = '正在合成配音…'
+        try {
+          var payload = await api('/studio-api/speech', {
+            method: 'POST',
+            body: JSON.stringify({
+              text: text,
+              profileId: q('speechModelSelect').value || undefined,
+              voice: q('speechVoiceSelect').value || undefined,
+              speed: Number(q('speechSpeedSelect').value || 1),
+            }),
+          })
+          status.textContent = '已生成并存入素材库'
+          toast('配音生成成功')
+          await loadSpeechWorks()
+          loadStats()
+          if (payload && payload.asset && payload.asset.url) {
+            var player = q('speechList').querySelector('audio')
+            if (player) player.play().catch(function () {})
+          }
+        } catch (error) {
+          status.textContent = error.message
+          toast(error.message, true)
+        } finally {
+          btn.disabled = false
+        }
+      }
+
+      async function loadSpeechWorks() {
+        var list = q('speechList')
+        var hint = q('speechListHint')
+        if (!list) return
+        list.textContent = ''
+        try {
+          var payload = await api('/studio-api/assets?kind=audio&limit=20')
+          var items = payload.items || []
+          if (hint) hint.textContent = '共 ' + (payload.total || items.length) + ' 条'
+          if (!items.length) {
+            list.appendChild(el('div', 'empty', '还没有配音素材，在左侧输入台词即可生成。'))
+            return
+          }
+          items.forEach(function (item) {
+            var card = el('div', 'job')
+            var head = el('div', 'row')
+            head.appendChild(el('strong', '', item.title || '配音素材'))
+            head.appendChild(el('span', 'meta', item.model || ''))
+            card.appendChild(head)
+            var audio = el('audio')
+            audio.controls = true
+            audio.preload = 'metadata'
+            audio.src = item.url || ('/studio-api/asset?id=' + encodeURIComponent(item.id))
+            audio.style.width = '100%'
+            audio.style.marginTop = '8px'
+            card.appendChild(audio)
+            var foot = el('div', 'row')
+            foot.style.marginTop = '6px'
+            var dl = el('a', 'chip', '下载')
+            dl.href = (item.url || ('/studio-api/asset?id=' + encodeURIComponent(item.id))) + '&download=1'
+            foot.appendChild(dl)
+            card.appendChild(foot)
+            list.appendChild(card)
+          })
+        } catch (error) {
+          if (hint) hint.textContent = error.message
+        }
       }
 
       function switchTab(name) {
         document.querySelectorAll('.switch button').forEach(function (button) {
           button.classList.toggle('active', button.dataset.tab === name)
         })
+        q('tab-draw').hidden = !(name === 'draw' || name === 'video')
+        q('tab-speech').hidden = name !== 'speech'
+        q('tab-works').hidden = name !== 'works'
         if (name === 'draw' || name === 'video') {
           state.mode = name === 'video' ? 'video' : 'image'
-          q('tab-draw').hidden = false
-          q('tab-works').hidden = true
           syncModeUI()
           return
         }
-        q('tab-draw').hidden = true
-        q('tab-works').hidden = false
+        if (name === 'speech') loadSpeechWorks()
         if (name === 'works') loadWorks()
       }
 
@@ -928,6 +1085,12 @@ ${STUDIO_CSS}  </style>
           updateSummary()
         })
         q('generateBtn').addEventListener('click', generate)
+        if (q('speechGenerateBtn')) q('speechGenerateBtn').addEventListener('click', generateSpeech)
+        if (q('speechText')) {
+          q('speechText').addEventListener('input', function () {
+            q('speechCount').textContent = String((q('speechText').value || '').length)
+          })
+        }
         q('refPick').addEventListener('click', function () { q('refFile').click() })
         q('refFile').addEventListener('change', function (event) { uploadReference(event.target.files[0]) })
         q('refClear').addEventListener('click', function () {
