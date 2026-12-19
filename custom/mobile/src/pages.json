@@ -1,27 +1,27 @@
 {
   "pages": [
     {
+      "path": "pages/home/home",
+      "style": {
+        "navigationBarTitleText": "WuLi 工作台"
+      }
+    },
+    {
       "path": "pages/index/index",
       "style": {
-        "navigationBarTitleText": "WuLi Agent"
+        "navigationBarTitleText": "AI 对话助理"
       }
     },
     {
       "path": "pages/kb/kb",
       "style": {
-        "navigationBarTitleText": "知识库检索"
-      }
-    },
-    {
-      "path": "pages/assets/assets",
-      "style": {
-        "navigationBarTitleText": "产物中心"
+        "navigationBarTitleText": "资料与记忆"
       }
     },
     {
       "path": "pages/bind/bind",
       "style": {
-        "navigationBarTitleText": "设备管理"
+        "navigationBarTitleText": "设备与产出"
       }
     },
     {
@@ -29,24 +29,30 @@
       "style": {
         "navigationBarTitleText": "任务进度"
       }
+    },
+    {
+      "path": "pages/assets/assets",
+      "style": {
+        "navigationBarTitleText": "全部产出"
+      }
     }
   ],
   "globalStyle": {
     "navigationBarTextStyle": "white",
-    "navigationBarTitleText": "WuLi Agent",
-    "navigationBarBackgroundColor": "#12151c",
-    "backgroundColor": "#090b0f"
+    "navigationBarTitleText": "WuLi 工作台",
+    "navigationBarBackgroundColor": "#080a0f",
+    "backgroundColor": "#080a0f"
   },
   "tabBar": {
-    "color": "#8b94a8",
-    "selectedColor": "#4fd6b8",
-    "backgroundColor": "#12151c",
+    "color": "#7f8ba1",
+    "selectedColor": "#34d399",
+    "backgroundColor": "#141823",
     "borderStyle": "black",
     "list": [
+      { "pagePath": "pages/home/home", "text": "工作台" },
       { "pagePath": "pages/index/index", "text": "对话" },
-      { "pagePath": "pages/kb/kb", "text": "知识库" },
-      { "pagePath": "pages/assets/assets", "text": "产物" },
-      { "pagePath": "pages/bind/bind", "text": "设备" }
+      { "pagePath": "pages/kb/kb", "text": "资料" },
+      { "pagePath": "pages/bind/bind", "text": "我的" }
     ]
   }
 }
