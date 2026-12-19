@@ -3,19 +3,13 @@
     {
       "path": "pages/index/index",
       "style": {
-        "navigationBarTitleText": "WuLi 遥控台"
+        "navigationBarTitleText": "WuLi Agent"
       }
     },
     {
-      "path": "pages/bind/bind",
+      "path": "pages/kb/kb",
       "style": {
-        "navigationBarTitleText": "绑定设备"
-      }
-    },
-    {
-      "path": "pages/task/task",
-      "style": {
-        "navigationBarTitleText": "任务进度"
+        "navigationBarTitleText": "知识库检索"
       }
     },
     {
@@ -23,21 +17,34 @@
       "style": {
         "navigationBarTitleText": "产物中心"
       }
+    },
+    {
+      "path": "pages/bind/bind",
+      "style": {
+        "navigationBarTitleText": "设备管理"
+      }
+    },
+    {
+      "path": "pages/task/task",
+      "style": {
+        "navigationBarTitleText": "任务进度"
+      }
     }
   ],
   "globalStyle": {
     "navigationBarTextStyle": "white",
     "navigationBarTitleText": "WuLi Agent",
-    "navigationBarBackgroundColor": "#101218",
-    "backgroundColor": "#0a0b0e"
+    "navigationBarBackgroundColor": "#12151c",
+    "backgroundColor": "#090b0f"
   },
   "tabBar": {
-    "color": "#8b93a7",
+    "color": "#8b94a8",
     "selectedColor": "#4fd6b8",
-    "backgroundColor": "#15171d",
+    "backgroundColor": "#12151c",
     "borderStyle": "black",
     "list": [
-      { "pagePath": "pages/index/index", "text": "指令" },
+      { "pagePath": "pages/index/index", "text": "对话" },
+      { "pagePath": "pages/kb/kb", "text": "知识库" },
       { "pagePath": "pages/assets/assets", "text": "产物" },
       { "pagePath": "pages/bind/bind", "text": "设备" }
     ]
