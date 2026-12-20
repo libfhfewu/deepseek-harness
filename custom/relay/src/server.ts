@@ -1,4 +1,5 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import { pathToFileURL } from 'node:url'
 import { isRelayTaskKind, type RelayArtifact, type RelayDevice, type RelayTaskStatus } from './protocol.ts'
 import { RelayStore } from './store.ts'
 
@@ -273,7 +274,7 @@ export function startRelayServer(options: { dbPath: string; host?: string; port?
   })
 }
 
-if (import.meta.url === `file:///${process.argv[1]?.replace(/\\/g, '/')}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const dbPath = process.env.RELAY_DB_PATH || './data/relay.sqlite'
   const port = Number(process.env.RELAY_PORT || '3090')
   void startRelayServer({ dbPath, port }).then(({ port: actual }) => {
