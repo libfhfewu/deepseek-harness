@@ -230,8 +230,10 @@ jobs:
               break
             fi
             if [ "$i" -eq 15 ]; then
-              echo "[CD] relay 健康检查超时，打印最近日志："
-              docker compose logs --tail=40 relay
+              echo "[CD] relay 健康检查超时，输出容器状态与完整日志："
+              docker compose ps -a || true
+              docker compose logs --no-color --tail=80 relay 2>&1 || true
+              docker inspect -f 'status={{.State.Status}} exit={{.State.ExitCode}} restarts={{.RestartCount}} error={{.State.Error}}' dsh-relay 2>&1 || true
               exit 1
             fi
             sleep 2

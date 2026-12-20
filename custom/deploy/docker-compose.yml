@@ -11,7 +11,7 @@ services:
     command:
       - "--import"
       - "file:///usr/local/lib/node_modules/tsx/dist/esm/index.mjs"
-      - "/app/custom/relay/src/server.ts"
+      - "/app/custom/relay/src/main.ts"
     ports:
       - "3090:3090"
     environment:
