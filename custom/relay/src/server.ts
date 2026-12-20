@@ -10,7 +10,7 @@ function sendJson(res: ServerResponse, status: number, payload: unknown): void {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
     'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Device-Token',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Device-Token, X-Client-Token',
     'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
   })
   res.end(JSON.stringify(payload))
@@ -39,6 +39,15 @@ function deviceToken(req: IncomingMessage): string {
   return auth.replace(/^Bearer\s+/i, '').trim()
 }
 
+function clientToken(req: IncomingMessage): string {
+  const header = req.headers['x-client-token']
+  return typeof header === 'string' ? header.trim() : ''
+}
+
+function authorizedClientDevice(store: RelayStore, req: IncomingMessage): string | undefined {
+  return store.resolveClientDeviceId(clientToken(req))
+}
+
 /** 创建 Relay HTTP 请求处理器，便于独立部署与集成测试复用。 */
 export function createRelayHandler(store: RelayStore) {
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
@@ -46,7 +55,7 @@ export function createRelayHandler(store: RelayStore) {
     if (method === 'OPTIONS') {
       res.writeHead(204, {
         'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Device-Token',
+        'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Device-Token, X-Client-Token',
         'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
       })
       res.end()
@@ -83,10 +92,13 @@ export function createRelayHandler(store: RelayStore) {
       }
 
       if (pathname === '/api/devices' && method === 'GET') {
-        return sendJson(res, 200, { items: store.listDevices() })
+        const boundDeviceId = authorizedClientDevice(store, req)
+        if (!boundDeviceId) return sendJson(res, 401, { error: '未绑定设备或客户端凭证无效，请先配对' })
+        const device = store.getDevice(boundDeviceId)
+        return sendJson(res, 200, { items: device ? [device] : [] })
       }
 
-      // 2. 6 位短码配对绑定
+      // 2. 6 位短码配对绑定（签发专属 clientToken，禁止匿名枚举设备）
       if (pathname === '/api/pair/create' && method === 'POST') {
         const body = await readJson(req)
         const deviceId = typeof body.deviceId === 'string' ? body.deviceId.trim() : ''
@@ -99,18 +111,28 @@ export function createRelayHandler(store: RelayStore) {
         const body = await readJson(req)
         const code = typeof body.code === 'string' ? body.code.trim() : ''
         if (!code) return sendJson(res, 400, { error: '请输入 6 位配对码' })
-        const device = store.claimPairCode(code)
-        if (!device) return sendJson(res, 404, { error: '配对码无效或已过期' })
-        return sendJson(res, 200, { device })
+        const claimed = store.claimPairCode(code)
+        if (!claimed) return sendJson(res, 404, { error: '配对码无效或已过期' })
+        return sendJson(res, 200, claimed)
       }
 
-      // 3. 任务下发、领取、事件汇报与查询
+      if (pathname === '/api/client/unbind' && method === 'POST') {
+        const token = clientToken(req)
+        if (!token) return sendJson(res, 401, { error: '缺少客户端凭证' })
+        store.revokeClientToken(token)
+        return sendJson(res, 200, { ok: true })
+      }
+
+      // 3. 任务下发、领取、事件汇报与查询（客户端接口强制校验 X-Client-Token 且仅限绑定设备）
       if (pathname === '/api/tasks' && method === 'POST') {
+        const boundDeviceId = authorizedClientDevice(store, req)
+        if (!boundDeviceId) return sendJson(res, 401, { error: '未绑定设备或客户端凭证无效，请先配对' })
         const body = await readJson(req)
-        const deviceId = typeof body.deviceId === 'string' ? body.deviceId.trim() : ''
+        const deviceId = typeof body.deviceId === 'string' && body.deviceId.trim() ? body.deviceId.trim() : boundDeviceId
+        if (deviceId !== boundDeviceId) return sendJson(res, 403, { error: '无权向其他用户的设备下发任务' })
         const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : ''
         const kind = isRelayTaskKind(body.kind) ? body.kind : 'agent'
-        if (!deviceId || !store.getDevice(deviceId)) {
+        if (!store.getDevice(deviceId)) {
           return sendJson(res, 404, { error: '目标设备不存在，请先绑定电脑' })
         }
         if (!prompt) return sendJson(res, 400, { error: '请输入任务指令' })
@@ -128,9 +150,14 @@ export function createRelayHandler(store: RelayStore) {
       }
 
       if (pathname === '/api/tasks' && method === 'GET') {
-        const deviceId = url.searchParams.get('deviceId')?.trim() || undefined
+        const boundDeviceId = authorizedClientDevice(store, req)
+        if (!boundDeviceId) return sendJson(res, 401, { error: '未绑定设备或客户端凭证无效，请先配对' })
+        const requestedDeviceId = url.searchParams.get('deviceId')?.trim()
+        if (requestedDeviceId && requestedDeviceId !== boundDeviceId) {
+          return sendJson(res, 403, { error: '无权查看其他设备的任务' })
+        }
         const limit = Number(url.searchParams.get('limit') ?? '30')
-        return sendJson(res, 200, { items: store.listTasks(deviceId, Number.isFinite(limit) ? limit : 30) })
+        return sendJson(res, 200, { items: store.listTasks(boundDeviceId, Number.isFinite(limit) ? limit : 30) })
       }
 
       if (pathname === '/api/tasks/pull' && method === 'POST') {
@@ -144,10 +171,13 @@ export function createRelayHandler(store: RelayStore) {
       }
 
       if (pathname === '/api/tasks/detail' && method === 'GET') {
+        const boundDeviceId = authorizedClientDevice(store, req)
+        if (!boundDeviceId) return sendJson(res, 401, { error: '未绑定设备或客户端凭证无效，请先配对' })
         const taskId = url.searchParams.get('taskId')?.trim() || ''
         const afterSeq = Number(url.searchParams.get('afterSeq') ?? '0')
         const task = store.getTask(taskId)
         if (!task) return sendJson(res, 404, { error: '任务不存在' })
+        if (task.deviceId !== boundDeviceId) return sendJson(res, 403, { error: '无权查看其他设备的任务详情' })
         return sendJson(res, 200, {
           task,
           events: store.listEvents(taskId, Number.isFinite(afterSeq) ? afterSeq : 0),
@@ -201,9 +231,17 @@ export function createRelayHandler(store: RelayStore) {
       }
 
       if (pathname === '/api/approvals/resolve' && method === 'POST') {
+        const boundDeviceId = authorizedClientDevice(store, req)
+        if (!boundDeviceId) return sendJson(res, 401, { error: '未绑定设备或客户端凭证无效，请先配对' })
         const body = await readJson(req)
         const approvalId = typeof body.approvalId === 'string' ? body.approvalId.trim() : ''
         if (!approvalId) return sendJson(res, 400, { error: '缺少 approvalId' })
+        const ownerTaskId = store.getApprovalTaskId(approvalId)
+        if (!ownerTaskId) return sendJson(res, 404, { error: '审批请求不存在或已处理' })
+        const ownerTask = store.getTask(ownerTaskId)
+        if (!ownerTask || ownerTask.deviceId !== boundDeviceId) {
+          return sendJson(res, 403, { error: '无权处理其他设备的审批请求' })
+        }
         const approval = store.resolveApproval(approvalId, body.approved === true)
         if (!approval) return sendJson(res, 404, { error: '审批请求不存在或已处理' })
         return sendJson(res, 200, { approval })

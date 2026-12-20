@@ -1,0 +1,240 @@
+# WuLi Agent 团队协作 CI/CD 工作流
+# 独立文件，不修改官方上游 .github/workflows/ 下的任何文件，避免同步 upstream/master 时冲突。
+#
+# 触发规则：
+#   1. PR 合入 develop（且改动涉及 custom/ 或本文件）→ 自动运行校验与测试
+#   2. 推送到 develop → 自动运行校验与测试
+#   3. 推送发布标签 wuli-v*（例如 wuli-v0.1.0）→ 先通过测试，再自动部署到腾讯云
+#   4. GitHub 页面手动 workflow_dispatch → 按需手动触发测试或发布
+#
+# 部署前需在仓库 Settings -> Secrets and variables -> Actions 配置：
+#   SERVER_HOST    服务器 IP 或域名（如 106.53.82.58）
+#   SERVER_USER    SSH 用户名（如 root）
+#   SERVER_SSH_KEY 部署专用 SSH 私钥
+#   SERVER_DIR     可选，默认 /www/wwwroot/dsh-workspace
+
+name: WuLi CI & Deploy
+
+on:
+  pull_request:
+    branches: [develop]
+    paths:
+      - 'custom/**'
+      - '.github/workflows/wuli-ci-deploy.yml'
+  push:
+    branches: [develop]
+    paths:
+      - 'custom/**'
+      - '.github/workflows/wuli-ci-deploy.yml'
+    tags:
+      - 'wuli-v*'
+  workflow_dispatch:
+    inputs:
+      deploy:
+        description: '是否同时执行生产部署'
+        type: boolean
+        default: false
+      force_build:
+        description: '部署时是否强制重建 Docker 镜像 (--build)'
+        type: boolean
+        default: false
+
+concurrency:
+  group: wuli-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # ============================================================
+  # Job 1: CI 自动校验与测试（PR / push / Tag 发布前必过）
+  # ============================================================
+  test:
+    name: 自研插件与中继测试
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 配置 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: 检查空白符与文件尾换行
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            git diff --check "${{ github.event.pull_request.base.sha }}...${{ github.sha }}"
+          else
+            git diff-tree --check --no-commit-id -r "${{ github.sha }}" || true
+          fi
+
+      - name: 安装测试运行依赖（仅在 CI 临时环境）
+        run: |
+          npm install -g tsx
+          npm --prefix custom/plugins/kb ci --no-audit --no-fund --omit=dev
+          npm --prefix custom/plugins/canvas install --no-save --no-package-lock --no-audit --no-fund jsdom
+
+      - name: 语法检查前端脚本
+        run: node --check custom/plugins/wuli/client.js
+
+      - name: 运行全部自研插件与 relay 单元测试
+        run: |
+          node --import tsx/esm --test \
+            custom/plugins/wuli/studio-skills.test.js \
+            custom/plugins/assets/tests/assets.test.ts \
+            custom/plugins/kb/tests/kb.test.ts \
+            custom/plugins/studio/tests/minimax.test.ts \
+            custom/plugins/studio/tests/speech.test.ts \
+            custom/plugins/studio/tests/studio.test.ts \
+            custom/plugins/canvas/tests/canvas.test.ts \
+            custom/plugins/canvas/tests/canvas-ui.test.ts \
+            custom/plugins/canvas/tests/critique.test.ts \
+            custom/plugins/canvas/tests/plan.test.ts \
+            custom/relay/tests/relay.test.ts
+
+  # ============================================================
+  # Job 2: CD 自动部署（仅 Tag wuli-v* 或手动勾选 deploy 时执行）
+  # ============================================================
+  deploy:
+    name: 发布到腾讯云
+    needs: test
+    if: >-
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/wuli-v')) ||
+      (github.event_name == 'workflow_dispatch' && inputs.deploy == true)
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 15
+    steps:
+      - name: 检出目标版本代码
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 检查是否配置了部署 Secrets
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+          SERVER_SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
+        run: |
+          if [ -z "$SERVER_HOST" ] || [ -z "$SERVER_USER" ] || [ -z "$SERVER_SSH_KEY" ]; then
+            echo "::error::缺少部署 Secrets，请在 GitHub 仓库 Settings -> Secrets and variables -> Actions 中配置 SERVER_HOST、SERVER_USER、SERVER_SSH_KEY。"
+            exit 1
+          fi
+
+      - name: 按白名单打包服务端代码并做安全扫描
+        run: |
+          ARCHIVE="wuli-release-${{ github.sha }}.tar.gz"
+          tar -czf "$ARCHIVE" \
+            --exclude='node_modules' \
+            --exclude='*/node_modules' \
+            --exclude='*/node_modules/*' \
+            --exclude='custom/deploy/data' \
+            --exclude='custom/deploy/data/*' \
+            --exclude='custom/deploy/.env' \
+            --exclude='custom/deploy/*.env' \
+            --exclude='*.sqlite' \
+            --exclude='*.sqlite-wal' \
+            --exclude='*.sqlite-shm' \
+            --exclude='*.log' \
+            --exclude='*.tar.gz' \
+            --exclude='*.test.js' \
+            --exclude='*.test.ts' \
+            --exclude='custom/plugins/*/tests' \
+            --exclude='custom/relay/tests' \
+            --exclude='custom/relay/data' \
+            custom/cordis.patch.yml \
+            custom/skills \
+            custom/plugins \
+            custom/relay \
+            custom/mcp-servers \
+            custom/deploy
+
+          if tar -tzf "$ARCHIVE" | grep -E '(^|/)node_modules(/|$)|(^|/)data(/|$)|(^|/)\.dsh-dev|(^|/)mobile(/|$)|custom/deploy/\.env$|\.sqlite(-wal|-shm)?$'; then
+            echo "::error::归档包中检测到禁止上传的文件，已中止发布！"
+            exit 1
+          fi
+
+          echo "ARCHIVE=$ARCHIVE" >> "$GITHUB_ENV"
+          ls -lh "$ARCHIVE"
+
+      - name: 检测是否需要重建 Docker 镜像
+        id: detect
+        run: |
+          NEED_BUILD="false"
+          if [ "${{ inputs.force_build }}" = "true" ]; then
+            NEED_BUILD="true"
+          else
+            PREV_TAG=$(git describe --tags --abbrev=0 --match 'wuli-v*' "${{ github.sha }}^" 2>/dev/null || true)
+            if [ -n "$PREV_TAG" ]; then
+              echo "对比上一版本标签: $PREV_TAG..${{ github.sha }}"
+              if git diff --name-only "$PREV_TAG" "${{ github.sha }}" | grep -E '^custom/deploy/(Dockerfile|entrypoint\.sh)$|^custom/(plugins/kb|mcp-servers)/package(-lock)?\.json$'; then
+                NEED_BUILD="true"
+              fi
+            else
+              echo "未找到上一个 wuli-v* 标签，首次发布执行镜像构建。"
+              NEED_BUILD="true"
+            fi
+          fi
+          echo "need_build=$NEED_BUILD" >> "$GITHUB_OUTPUT"
+          echo "是否重建镜像: $NEED_BUILD"
+
+      - name: 配置 SSH 并上传发布包
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+          SERVER_SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
+          SERVER_DIR: ${{ secrets.SERVER_DIR || '/www/wwwroot/dsh-workspace' }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SERVER_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H "$SERVER_HOST" >> ~/.ssh/known_hosts
+
+          ssh -i ~/.ssh/deploy_key "${SERVER_USER}@${SERVER_HOST}" "mkdir -p '$SERVER_DIR'"
+          scp -i ~/.ssh/deploy_key "$ARCHIVE" "${SERVER_USER}@${SERVER_HOST}:${SERVER_DIR}/${ARCHIVE}"
+
+      - name: 远端解压、更新容器并执行健康检查
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+          SERVER_DIR: ${{ secrets.SERVER_DIR || '/www/wwwroot/dsh-workspace' }}
+          NEED_BUILD: ${{ steps.detect.outputs.need_build }}
+        run: |
+          ssh -i ~/.ssh/deploy_key "${SERVER_USER}@${SERVER_HOST}" bash -s -- "$SERVER_DIR" "$ARCHIVE" "$NEED_BUILD" <<'EOF'
+          set -euo pipefail
+          SERVER_DIR="$1"
+          ARCHIVE="$2"
+          NEED_BUILD="$3"
+
+          cd "$SERVER_DIR"
+          tar -xzf "$ARCHIVE"
+          rm -f "$ARCHIVE"
+
+          cd "$SERVER_DIR/custom/deploy"
+          if [ "$NEED_BUILD" = "true" ]; then
+            echo "[CD] 检测到镜像/依赖变化，执行 docker compose up -d --build"
+            docker compose up -d --build
+          else
+            echo "[CD] 仅业务代码变化，执行容器更新与重启"
+            docker compose up -d
+            docker compose restart dsh relay
+          fi
+
+          echo "[CD] 等待服务就绪..."
+          for i in $(seq 1 15); do
+            if curl -fsS http://127.0.0.1:3090/health >/dev/null 2>&1; then
+              echo "[CD] relay 健康检查通过"
+              break
+            fi
+            if [ "$i" -eq 15 ]; then
+              echo "[CD] relay 健康检查超时，打印最近日志："
+              docker compose logs --tail=40 relay
+              exit 1
+            fi
+            sleep 2
+          done
+
+          docker compose ps
+          EOF

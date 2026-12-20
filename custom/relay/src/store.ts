@@ -98,6 +98,12 @@ export class RelayStore {
         created_at INTEGER NOT NULL,
         resolved_at INTEGER
       );
+      CREATE TABLE IF NOT EXISTS relay_client_tokens (
+        client_token TEXT PRIMARY KEY,
+        device_id TEXT NOT NULL REFERENCES relay_devices(device_id) ON DELETE CASCADE,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_relay_client_device ON relay_client_tokens(device_id);
     `)
   }
 
@@ -188,14 +194,46 @@ export class RelayStore {
     return { code, expiresAt }
   }
 
-  /** 小程序端凭 6 位配对码绑定设备。 */
-  claimPairCode(code: string): RelayDevice | undefined {
+  /** 小程序端凭 6 位配对码绑定设备，并签发专属的 clientToken（仅能访问该设备）。 */
+  claimPairCode(code: string): { device: RelayDevice; clientToken: string } | undefined {
     const row = this.db
       .prepare('SELECT * FROM relay_pair_codes WHERE code = ? AND used = 0')
       .get(code.trim()) as { code: string; device_id: string; expires_at: number } | undefined
     if (!row || row.expires_at < Date.now()) return undefined
+    const device = this.getDevice(row.device_id)
+    if (!device) return undefined
+    const clientToken = `cli-${randomBytes(18).toString('hex')}`
     this.db.prepare('UPDATE relay_pair_codes SET used = 1 WHERE code = ?').run(row.code)
-    return this.getDevice(row.device_id)
+    this.db
+      .prepare('INSERT INTO relay_client_tokens (client_token, device_id, created_at) VALUES (?, ?, ?)')
+      .run(clientToken, device.deviceId, Date.now())
+    return { device, clientToken }
+  }
+
+  /** 按客户端凭证查询其绑定的唯一设备 ID；无效时返回 undefined。 */
+  resolveClientDeviceId(clientToken: string): string | undefined {
+    const token = clientToken.trim()
+    if (!token) return undefined
+    const row = this.db
+      .prepare('SELECT device_id FROM relay_client_tokens WHERE client_token = ?')
+      .get(token) as { device_id: string } | undefined
+    return row?.device_id
+  }
+
+  /** 吊销客户端绑定凭证（解绑时调用）。 */
+  revokeClientToken(clientToken: string): boolean {
+    const token = clientToken.trim()
+    if (!token) return false
+    const result = this.db.prepare('DELETE FROM relay_client_tokens WHERE client_token = ?').run(token)
+    return Number(result.changes) > 0
+  }
+
+  /** 根据审批 ID 反查其所属任务 ID。 */
+  getApprovalTaskId(approvalId: string): string | undefined {
+    const row = this.db
+      .prepare('SELECT task_id FROM relay_approvals WHERE approval_id = ?')
+      .get(approvalId.trim()) as { task_id: string } | undefined
+    return row?.task_id
   }
 
   /** 小程序下发新任务到指定设备。 */

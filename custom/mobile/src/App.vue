@@ -8,60 +8,50 @@ onLaunch(() => {
 </script>
 
 <style>
-/* 全局语义变量：默认曜石深色，根节点加 .theme-light 切为温润浅色 */
+/* 默认：温润暖白纸感 + 森林墨绿（参考 Apple Things / Kinfolk 极简编辑风） */
 page {
-  --bg: #080a0f;
-  --surface: #141823;
-  --surface-2: rgba(255, 255, 255, 0.05);
-  --border: rgba(255, 255, 255, 0.08);
-  --border-hi: rgba(255, 255, 255, 0.16);
-  --text: #f3f6fc;
-  --text-2: #b4bed1;
-  --muted: #7f8ba1;
-  --accent: #34d399;
-  --accent-2: #60a5fa;
-  --accent-ink: #041d15;
-  --accent-soft: rgba(52, 211, 153, 0.14);
-  --sky: #38bdf8;
-  --sky-soft: rgba(56, 189, 248, 0.14);
-  --indigo: #818cf8;
-  --indigo-soft: rgba(129, 140, 248, 0.14);
-  --amber: #fbbf24;
-  --amber-soft: rgba(251, 191, 36, 0.13);
-  --rose: #fb7185;
-  --rose-soft: rgba(251, 113, 133, 0.13);
-  --emerald: #34d399;
-  --emerald-soft: rgba(52, 211, 153, 0.13);
+  --bg: #F5F4F0;
+  --surface: #FFFFFF;
+  --surface-muted: #EEEDE8;
+  --line: rgba(28, 25, 23, 0.07);
+  --text: #1C1917;
+  --text-2: #57534E;
+  --muted: #9C968E;
+  --accent: #1F4E46;
+  --accent-soft: #E8F0ED;
+  --accent-ink: #FFFFFF;
+  --warn: #9A5B13;
+  --warn-soft: #FBF3E4;
+  --danger: #A63A3A;
+  --danger-soft: #F9EBEB;
+  --ok: #25604D;
+  --ok-soft: #E7F1EC;
+  --shadow: 0 8rpx 28rpx rgba(28, 25, 23, 0.045);
 
   background-color: var(--bg);
   color: var(--text);
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
   font-size: 28rpx;
 }
 
-.theme-light {
-  --bg: #f6f7fb;
-  --surface: #ffffff;
-  --surface-2: rgba(15, 23, 42, 0.04);
-  --border: rgba(15, 23, 42, 0.08);
-  --border-hi: rgba(15, 23, 42, 0.14);
-  --text: #0f172a;
-  --text-2: #334155;
-  --muted: #64748b;
-  --accent: #0d9488;
-  --accent-2: #2563eb;
-  --accent-ink: #ffffff;
-  --accent-soft: rgba(13, 148, 136, 0.11);
-  --sky: #0284c7;
-  --sky-soft: rgba(2, 132, 199, 0.1);
-  --indigo: #4f46e5;
-  --indigo-soft: rgba(79, 70, 229, 0.1);
-  --amber: #b45309;
-  --amber-soft: rgba(245, 158, 11, 0.12);
-  --rose: #e11d48;
-  --rose-soft: rgba(225, 29, 72, 0.1);
-  --emerald: #059669;
-  --emerald-soft: rgba(16, 185, 129, 0.11);
+.theme-dark {
+  --bg: #171717;
+  --surface: #222220;
+  --surface-muted: #2C2C29;
+  --line: rgba(255, 255, 255, 0.07);
+  --text: #F2F0EC;
+  --text-2: #B8B3AA;
+  --muted: #847F77;
+  --accent: #7EB5A6;
+  --accent-soft: rgba(126, 181, 166, 0.16);
+  --accent-ink: #12211D;
+  --warn: #E2B366;
+  --warn-soft: rgba(226, 179, 102, 0.14);
+  --danger: #E08A8A;
+  --danger-soft: rgba(224, 138, 138, 0.14);
+  --ok: #7EB5A6;
+  --ok-soft: rgba(126, 181, 166, 0.14);
+  --shadow: 0 10rpx 30rpx rgba(0, 0, 0, 0.25);
 }
 
 .shell {
@@ -71,45 +61,53 @@ page {
   box-sizing: border-box;
 }
 
-.glass-card {
+.paper-card {
   background: var(--surface);
-  border: 1rpx solid var(--border);
-  border-radius: 36rpx;
-  padding: 28rpx;
+  border-radius: 28rpx;
+  padding: 28rpx 30rpx;
   margin-bottom: 24rpx;
+  box-shadow: var(--shadow);
 }
 
-.hero-card {
-  background: linear-gradient(135deg, rgba(52, 211, 153, 0.15) 0%, rgba(96, 165, 250, 0.09) 55%, rgba(129, 140, 248, 0.12) 100%), var(--surface);
-  border: 1rpx solid var(--border-hi);
-  border-radius: 40rpx;
-  padding: 32rpx;
+.group-card {
+  background: var(--surface);
+  border-radius: 28rpx;
+  padding: 6rpx 28rpx;
   margin-bottom: 24rpx;
+  box-shadow: var(--shadow);
 }
 
-.btn-primary {
+.btn-accent {
   background: var(--accent);
   color: var(--accent-ink);
-  font-weight: 600;
-  border-radius: 22rpx;
+  font-weight: 500;
+  border-radius: 20rpx;
   font-size: 28rpx;
+  line-height: 82rpx;
+  height: 82rpx;
   border: none;
 }
 
-.btn-ghost {
-  background: var(--surface-2);
+.btn-soft {
+  background: var(--surface-muted);
   color: var(--text);
-  border: 1rpx solid var(--border);
-  border-radius: 22rpx;
+  font-weight: 500;
+  border-radius: 20rpx;
   font-size: 26rpx;
+  line-height: 76rpx;
+  height: 76rpx;
+  border: none;
 }
 
-.btn-danger {
-  background: var(--rose-soft);
-  color: var(--rose);
-  border: 1rpx solid rgba(251, 113, 133, 0.28);
-  border-radius: 22rpx;
+.btn-danger-soft {
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-weight: 500;
+  border-radius: 20rpx;
   font-size: 26rpx;
+  line-height: 76rpx;
+  height: 76rpx;
+  border: none;
 }
 
 .muted {

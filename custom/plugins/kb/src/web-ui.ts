@@ -13,50 +13,54 @@ export function renderKbStudioHtml(): string {
   <title>知识库 · WuLi Agent</title>
   <style>
     :root, [data-theme="light"] {
-      --bg: #f7f8fa;
+      --bg: #f5f4f0;
       --panel: #ffffff;
-      --panel-2: #f1f3f7;
-      --border: #e3e7ef;
-      --text: #181c25;
-      --muted: #667085;
-      --primary: #087969;
-      --primary-hover: #056355;
-      --primary-soft: #e8f6f2;
-      --danger: #d93f36;
-      --danger-soft: #fef2f2;
-      --danger-border: #fecaca;
-      --ok-text: #15803d;
-      --ok-bg: #f0fdf4;
-      --ok-border: #bbf7d0;
-      --warn-text: #a16207;
-      --warn-bg: #fefce8;
-      --warn-border: #fef08a;
-      --shadow: 0 6px 20px rgba(16, 24, 40, 0.08);
-      --radius: 8px;
+      --panel-2: #f1f0eb;
+      --border: rgba(28, 25, 23, 0.08);
+      --text: #1c1917;
+      --muted: #78716c;
+      --primary: #1f4e46;
+      --primary-hover: #173d36;
+      --primary-soft: #e8f0ed;
+      --danger: #a63a3a;
+      --danger-soft: #f9ebeb;
+      --danger-border: #ecc8c8;
+      --ok-text: #25604d;
+      --ok-bg: #e7f1ec;
+      --ok-border: #c1dfd1;
+      --warn-text: #9a5b13;
+      --warn-bg: #fbf3e4;
+      --warn-border: #ecd6ae;
+      --shadow: 0 8px 24px rgba(28, 25, 23, 0.055);
+      --radius: 12px;
     }
     [data-theme="dark"] {
-      --bg: #111318;
-      --panel: #171a22;
-      --panel-2: #202532;
-      --border: #2c3345;
-      --text: #e6ebf5;
-      --muted: #8e98b0;
-      --primary: #68d7be;
-      --primary-hover: #056355;
-      --primary-soft: #193832;
+      --bg: #141413;
+      --panel: #1c1c1a;
+      --panel-2: #242421;
+      --border: rgba(255, 255, 255, 0.08);
+      --text: #f2f0ec;
+      --muted: #9a948b;
+      --primary: #7eb5a6;
+      --primary-hover: #93c4b7;
+      --primary-soft: rgba(126, 181, 166, 0.15);
       color-scheme: dark;
-      --danger: #ff8b85;
-      --danger-soft: #2a1618;
-      --danger-border: #5c282b;
-      --ok-text: #7ee787;
-      --ok-bg: #12281a;
-      --ok-border: #265432;
-      --warn-text: #f2cc60;
-      --warn-bg: #2b2311;
-      --warn-border: #5c491a;
-      --shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+      --danger: #e08a8a;
+      --danger-soft: rgba(224, 138, 138, 0.12);
+      --danger-border: rgba(224, 138, 138, 0.35);
+      --ok-text: #86c7a3;
+      --ok-bg: rgba(134, 199, 163, 0.12);
+      --ok-border: rgba(134, 199, 163, 0.3);
+      --warn-text: #e2b366;
+      --warn-bg: rgba(226, 179, 102, 0.12);
+      --warn-border: rgba(226, 179, 102, 0.3);
+      --shadow: 0 10px 28px rgba(0, 0, 0, 0.36);
     }
     * { box-sizing: border-box; }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 999px; }
+    ::-webkit-scrollbar-thumb:hover { background: var(--muted); }
     body {
       margin: 0;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;

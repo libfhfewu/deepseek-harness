@@ -3,51 +3,53 @@
     {
       "path": "pages/home/home",
       "style": {
-        "navigationBarTitleText": "WuLi 工作台"
+        "navigationBarTitleText": "WuLi",
+        "navigationStyle": "custom",
+        "enablePullDownRefresh": true
       }
     },
     {
       "path": "pages/index/index",
       "style": {
-        "navigationBarTitleText": "AI 对话助理"
+        "navigationBarTitleText": "对话"
       }
     },
     {
       "path": "pages/kb/kb",
       "style": {
-        "navigationBarTitleText": "资料与记忆"
+        "navigationBarTitleText": "资料"
       }
     },
     {
       "path": "pages/bind/bind",
       "style": {
-        "navigationBarTitleText": "设备与产出"
+        "navigationBarTitleText": "我的"
       }
     },
     {
       "path": "pages/task/task",
       "style": {
-        "navigationBarTitleText": "任务进度"
+        "navigationBarTitleText": "任务详情"
       }
     },
     {
       "path": "pages/assets/assets",
       "style": {
-        "navigationBarTitleText": "全部产出"
+        "navigationBarTitleText": "产出归档"
       }
     }
   ],
   "globalStyle": {
-    "navigationBarTextStyle": "white",
-    "navigationBarTitleText": "WuLi 工作台",
-    "navigationBarBackgroundColor": "#080a0f",
-    "backgroundColor": "#080a0f"
+    "navigationBarTextStyle": "black",
+    "navigationBarTitleText": "WuLi",
+    "navigationBarBackgroundColor": "#F5F4F0",
+    "backgroundColor": "#F5F4F0"
   },
   "tabBar": {
-    "color": "#7f8ba1",
-    "selectedColor": "#34d399",
-    "backgroundColor": "#141823",
-    "borderStyle": "black",
+    "color": "#9C968E",
+    "selectedColor": "#1F4E46",
+    "backgroundColor": "#FAF9F6",
+    "borderStyle": "white",
     "list": [
       { "pagePath": "pages/home/home", "text": "工作台" },
       { "pagePath": "pages/index/index", "text": "对话" },

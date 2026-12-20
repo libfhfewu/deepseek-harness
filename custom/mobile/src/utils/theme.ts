@@ -1,25 +1,25 @@
-/** 移动端双主题（曜石深色 / 温润浅色）持久化工具。 */
+/** 移动端双主题（默认温润暖白纸感 / 可选曜石炭灰）持久化工具。 */
 
 const KEY_THEME = 'wuli_theme'
 
-export type MobileTheme = 'dark' | 'light'
+export type MobileTheme = 'light' | 'dark'
 
 export function getTheme(): MobileTheme {
-  return uni.getStorageSync(KEY_THEME) === 'light' ? 'light' : 'dark'
+  return uni.getStorageSync(KEY_THEME) === 'dark' ? 'dark' : 'light'
 }
 
 export function setTheme(theme: MobileTheme): void {
   uni.setStorageSync(KEY_THEME, theme)
   try {
     uni.setNavigationBarColor({
-      frontColor: theme === 'light' ? '#000000' : '#ffffff',
-      backgroundColor: theme === 'light' ? '#f6f7fb' : '#080a0f',
+      frontColor: theme === 'dark' ? '#ffffff' : '#000000',
+      backgroundColor: theme === 'dark' ? '#171717' : '#F5F4F0',
     })
     uni.setTabBarStyle({
-      color: theme === 'light' ? '#64748b' : '#7f8ba1',
-      selectedColor: theme === 'light' ? '#0d9488' : '#34d399',
-      backgroundColor: theme === 'light' ? '#ffffff' : '#141823',
-      borderStyle: theme === 'light' ? 'white' : 'black',
+      color: theme === 'dark' ? '#8C8881' : '#9C968E',
+      selectedColor: theme === 'dark' ? '#7EB5A6' : '#1F4E46',
+      backgroundColor: theme === 'dark' ? '#1D1D1B' : '#FAF9F6',
+      borderStyle: theme === 'dark' ? 'black' : 'white',
     })
   } catch {
     // 非支持端静默忽略原生栏着色差异。
@@ -27,7 +27,7 @@ export function setTheme(theme: MobileTheme): void {
 }
 
 export function toggleTheme(): MobileTheme {
-  const next: MobileTheme = getTheme() === 'light' ? 'dark' : 'light'
+  const next: MobileTheme = getTheme() === 'dark' ? 'light' : 'dark'
   setTheme(next)
   return next
 }

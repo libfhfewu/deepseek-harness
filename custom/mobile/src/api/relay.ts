@@ -50,6 +50,7 @@ export interface MobileTask {
 
 const KEY_RELAY_URL = 'wuli_relay_url'
 const KEY_DEVICE = 'wuli_bound_device'
+const KEY_CLIENT_TOKEN = 'wuli_client_token'
 
 export function getRelayUrl(): string {
   return String(uni.getStorageSync(KEY_RELAY_URL) || '').replace(/\/+$/, '')
@@ -57,6 +58,15 @@ export function getRelayUrl(): string {
 
 export function setRelayUrl(url: string): void {
   uni.setStorageSync(KEY_RELAY_URL, url.trim().replace(/\/+$/, ''))
+}
+
+export function getClientToken(): string {
+  return String(uni.getStorageSync(KEY_CLIENT_TOKEN) || '').trim()
+}
+
+export function setClientToken(token: string): void {
+  if (!token) uni.removeStorageSync(KEY_CLIENT_TOKEN)
+  else uni.setStorageSync(KEY_CLIENT_TOKEN, token.trim())
 }
 
 export function getBoundDevice(): MobileDevice | null {
@@ -71,13 +81,17 @@ export function setBoundDevice(device: MobileDevice | null): void {
 
 function request<T>(path: string, method: 'GET' | 'POST', data?: Record<string, unknown>): Promise<T> {
   const baseUrl = getRelayUrl()
-  if (!baseUrl) return Promise.reject(new Error('请先在「设备」页填写云端中继地址'))
+  if (!baseUrl) return Promise.reject(new Error('请先在「我的」页填写云端中继地址'))
+  const token = getClientToken()
   return new Promise((resolve, reject) => {
     uni.request({
       url: `${baseUrl}${path}`,
       method,
       data,
-      header: { 'Content-Type': 'application/json' },
+      header: {
+        'Content-Type': 'application/json',
+        ...(token ? { 'X-Client-Token': token } : {}),
+      },
       success: (res) => {
         const body = (res.data || {}) as Record<string, unknown>
         if (res.statusCode >= 200 && res.statusCode < 300) {
@@ -91,8 +105,12 @@ function request<T>(path: string, method: 'GET' | 'POST', data?: Record<string, 
   })
 }
 
-export function claimPairCode(code: string): Promise<{ device: MobileDevice }> {
+export function claimPairCode(code: string): Promise<{ device: MobileDevice; clientToken: string }> {
   return request('/api/pair/claim', 'POST', { code })
+}
+
+export function unbindClient(): Promise<{ ok: boolean }> {
+  return request('/api/client/unbind', 'POST', {})
 }
 
 export function fetchDevices(): Promise<{ items: MobileDevice[] }> {

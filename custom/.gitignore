@@ -14,3 +14,14 @@ plugins/*/package-lock.json
 # 服务器部署密钥与持久化数据（切勿提交到 Git）
 deploy/.env
 deploy/data/
+
+# 移动端 uni-app / 微信小程序打包产物与依赖
+mobile/node_modules/
+mobile/package-lock.json
+mobile/dist/
+mobile/unpackage/
+mobile/project.config.json
+mobile/project.private.config.json
+
+# Relay 中继网关本地运行数据
+relay/data/

@@ -36,10 +36,47 @@ function currentPlatform(): 'windows' | 'macos' | 'linux' {
   return 'linux'
 }
 
+/** 最小知识库检索接口，与 KnowledgeBaseService.engine.search 对齐。 */
+interface KbRuntime {
+  engine: {
+    search(input: {
+      query: string
+      topK?: number
+      expandParent?: boolean
+    }): Promise<{
+      hits: Array<{
+        rank: number
+        title?: string
+        filePath?: string
+        sectionPath?: string
+        parentContent?: string
+        content?: string
+        score?: number
+      }>
+    }>
+  }
+}
+
+/** 最小对话模型接口，与 canvas/studio 复用一致。 */
+interface ChatRuntime {
+  controller: { catalog(): Promise<{ default?: { provider?: string; model?: string } | null }> }
+  llm: {
+    resolveCallConfig(input: { provider: string; model: string }): Promise<{ provider: string; model: string }>
+    stream(input: {
+      provider: string
+      model: string
+      system: string
+      messages: Array<{ role: 'user'; content: Array<{ type: 'text'; text: string }> }>
+      maxTokens: number
+      signal: AbortSignal
+    }): AsyncIterable<{ type: string; text?: string }>
+  }
+}
+
 /**
  * 本地 DSH Bridge 服务：
- * - 主动连接云端 Relay 注册设备与可用能力清单（kb / studio / canvas / speech）
- * - 定时心跳并拉取远程队列任务，按任务类型分发到本机插件执行
+ * - 主动连接云端 Relay 注册设备与可用能力清单（kb / studio / canvas / speech / agent）
+ * - 定时心跳并拉取远程队列任务，按任务类型分发到本机插件真实执行
  * - 提供 `/bridge-api/status` 与 `/bridge-api/pair` 供本机查看在线状态与生成配对码
  */
 export class BridgeService extends Service<BridgeConfig> {
@@ -52,6 +89,7 @@ export class BridgeService extends Service<BridgeConfig> {
   private lastError = ''
   private timer?: ReturnType<typeof setInterval>
   private polling = false
+  private chat?: ChatRuntime
 
   constructor(ctx: Context, config: BridgeConfig = {}) {
     super(ctx, 'wuliBridge')
@@ -60,6 +98,16 @@ export class BridgeService extends Service<BridgeConfig> {
     this.statePath = config.statePath?.trim() || undefined
     this.pollIntervalMs = Math.max(1000, Math.trunc(config.pollIntervalMs ?? 5000))
     this.identity = this.loadIdentity()
+
+    ctx.inject(['modelController', 'llm'], (host) => {
+      this.chat = {
+        controller: host.modelController as ChatRuntime['controller'],
+        llm: host.llm as ChatRuntime['llm'],
+      }
+      host.effect(() => () => {
+        this.chat = undefined
+      })
+    })
 
     ctx.effect(() => {
       if (this.relayUrl) {
@@ -105,10 +153,11 @@ export class BridgeService extends Service<BridgeConfig> {
   detectCapabilities(): string[] {
     const caps: string[] = []
     const ctx = this.ctx as Record<string, unknown>
-    if (ctx.kb) caps.push('kb')
+    if (ctx.knowledgeBase) caps.push('kb')
     if (ctx.studio) caps.push('studio', 'speech')
     if (ctx.storyboard) caps.push('canvas')
     if (ctx.assets) caps.push('assets')
+    if (this.chat) caps.push('agent')
     return caps
   }
 
@@ -233,19 +282,76 @@ export class BridgeService extends Service<BridgeConfig> {
       }
 
       if (task.kind === 'kb_search') {
+        const kb = ctx.knowledgeBase as KbRuntime | undefined
+        if (!kb) throw new Error('本机未启用知识库插件（custom-kb）')
+        const result = await kb.engine.search({ query: task.prompt, topK: 5, expandParent: true })
+        const hits = result.hits ?? []
+        if (hits.length === 0) {
+          await this.report(task.taskId, {
+            status: 'succeeded',
+            resultText: `知识库中未检索到与「${task.prompt}」相关的内容。`,
+            message: '检索完成（0 条命中）',
+          })
+          return
+        }
+        const summary = hits
+          .map((hit, idx) => {
+            const name = hit.title || hit.filePath || `文档 ${idx + 1}`
+            const section = hit.sectionPath ? ` · ${hit.sectionPath}` : ''
+            const body = (hit.parentContent || hit.content || '').replace(/\s+/g, ' ').trim().slice(0, 180)
+            return `${idx + 1}. 【${name}${section}】\n${body}`
+          })
+          .join('\n\n')
         await this.report(task.taskId, {
           status: 'succeeded',
-          resultText: `已收到知识库检索指令：「${task.prompt}」（本机 ${this.detectCapabilities().includes('kb') ? 'KB 已就绪' : 'KB 未挂载'}）`,
-          message: '检索指令处理完成',
+          resultText: summary,
+          message: `检索完成，命中 ${hits.length} 条片段`,
         })
         return
       }
 
-      // 默认 agent 类型：记录指令并返回确认，后续可对接 ctx.agents 创建 Session 实时流式回传。
+      // 默认 agent 类型：调用当前默认对话模型真实回答（若开启知识库或存在命中则自动附带参考上下文）。
+      if (!this.chat) {
+        throw new Error('当前对话模型服务未就绪，请先在「系统设置 → 模型」中配置对话模型')
+      }
+      const catalog = await this.chat.controller.catalog()
+      const route = catalog.default
+      if (!route?.provider || !route.model) {
+        throw new Error('尚未选择默认对话模型，请先在网页端「系统设置 → 模型」中配置')
+      }
+      let contextPrefix = ''
+      const kb = ctx.knowledgeBase as KbRuntime | undefined
+      if (kb && task.payload.useKb === true) {
+        try {
+          const found = await kb.engine.search({ query: task.prompt, topK: 3, expandParent: true })
+          if (found.hits?.length) {
+            contextPrefix = found.hits
+              .map((h, i) => `[参考 ${i + 1}] ${h.title ?? h.filePath ?? ''}\n${(h.parentContent || h.content || '').slice(0, 300)}`)
+              .join('\n\n')
+          }
+        } catch {
+          // 知识库检索异常时不阻断主对话。
+        }
+      }
+      const resolved = await this.chat.llm.resolveCallConfig({ provider: route.provider, model: route.model })
+      const userPrompt = contextPrefix
+        ? `参考以下知识库资料回答问题（资料无关时可忽略）：\n\n${contextPrefix}\n\n问题：${task.prompt}`
+        : task.prompt
+      let answer = ''
+      for await (const chunk of this.chat.llm.stream({
+        provider: resolved.provider,
+        model: resolved.model,
+        system: '你是 WuLi 个人 AI 工作台助理。请用简洁清晰的简体中文直接回答用户在移动端发来的指令。',
+        messages: [{ role: 'user', content: [{ type: 'text', text: userPrompt }] }],
+        maxTokens: 1200,
+        signal: AbortSignal.timeout(90_000),
+      })) {
+        if (chunk.type === 'text-delta' && typeof chunk.text === 'string') answer += chunk.text
+      }
       await this.report(task.taskId, {
         status: 'succeeded',
-        resultText: `本机已接收并完成指令：「${task.prompt}」`,
-        message: '任务执行完成',
+        resultText: answer.trim() || '模型未返回文本内容',
+        message: '对话回答已完成',
       })
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error)

@@ -63,18 +63,24 @@ dsh web: https://你的域名/?token=xxxxxx
 
 ---
 
-## 四、后续日常发版（5 秒上线）
+## 四、后续日常发版（一键规范部署）
 
-平时在本地 Windows 开发完 `custom/` 下的新插件、品牌换肤、知识库更新或 Skills 后：
+无需手动区分前后端文件或挑包，直接使用白名单部署脚本 [deploy.ps1](../scripts/deploy.ps1)：
 
-1. 本地 `git push` 到 GitHub；
-2. 服务器执行：
-   ```bash
-   cd /opt/dsh-workspace
-   git pull
-   cd custom/deploy && docker compose restart dsh
-   ```
-> 仅当你给某个插件新增了 npm 第三方依赖，或要升级官方 `@deepseek-ai/dsh` 版本时，才需要执行 `docker compose up -d --build` 重建镜像。
+```powershell
+# 1. 仅本地打包并预览文件清单（不上传，适合发版前检查）
+.\custom\scripts\deploy.ps1 -DryRun
+
+# 2. 日常更新（UI / 插件逻辑 / skills / relay）：自动打包 → 上传 → 解压 → 重启容器
+.\custom\scripts\deploy.ps1
+
+# 3. 涉及依赖 package.json / Dockerfile / entrypoint.sh 变更时重建镜像
+.\custom\scripts\deploy.ps1 -Build
+```
+
+脚本仅按白名单同步 `cordis.patch.yml`、`skills/`、`plugins/`、`relay/`、`mcp-servers/`、`deploy/`，并强制校验排除 `node_modules/`、`data/`、`.env`、`.dsh-dev/`、`mobile/`、`*.sqlite*` 与测试文件，不会覆盖线上数据或密钥。
+
+> 如需覆盖默认地址或目录，可传入 `-ServerHost`、`-User`、`-RemoteDir` 参数；若未来在服务器改用 GitHub 直连，也可在 `/www/wwwroot/dsh-workspace` 执行 `git pull` 后再 `docker compose restart dsh relay`。
 
 ---
 

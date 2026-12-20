@@ -98,3 +98,11 @@
       name: '__REPO_ROOT__/custom/plugins/canvas/src/index.ts'
       config:
         dbPath: '__REPO_ROOT__/custom/.dsh-dev/canvas/canvas.sqlite'
+
+    # 10. 跨端联动 Bridge 插件（未设置 RELAY_URL 时静默待机；腾讯云 Docker 默认连接 http://relay:3090）
+    - id: custom-bridge
+      name: '__REPO_ROOT__/custom/plugins/bridge/src/index.ts'
+      config:
+        relayUrl: !!js process.env.RELAY_URL || ''
+        deviceName: !!js process.env.BRIDGE_DEVICE_NAME || 'WuLi 云端工作站'
+        statePath: '__REPO_ROOT__/custom/.dsh-dev/bridge/identity.json'
