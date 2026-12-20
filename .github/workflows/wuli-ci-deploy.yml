@@ -73,7 +73,7 @@ jobs:
       - name: 安装测试运行依赖（仅在 CI 临时环境）
         run: |
           npm install -g tsx
-          npm --prefix custom/plugins/kb ci --no-audit --no-fund --omit=dev
+          npm --prefix custom/plugins/kb install --no-save --no-package-lock --no-audit --no-fund --omit=dev
           npm --prefix custom/plugins/canvas install --no-save --no-package-lock --no-audit --no-fund jsdom
 
       - name: 语法检查前端脚本
