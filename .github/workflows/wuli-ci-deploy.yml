@@ -81,7 +81,8 @@ jobs:
 
       - name: 运行全部自研插件与 relay 单元测试
         run: |
-          node --import tsx/esm --test \
+          TSX_ESM="file://$(npm root -g)/tsx/dist/esm/index.mjs"
+          node --import "$TSX_ESM" --test \
             custom/plugins/wuli/studio-skills.test.js \
             custom/plugins/assets/tests/assets.test.ts \
             custom/plugins/kb/tests/kb.test.ts \
