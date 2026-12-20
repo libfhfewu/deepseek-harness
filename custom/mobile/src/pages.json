@@ -37,6 +37,18 @@
       "style": {
         "navigationBarTitleText": "产出归档"
       }
+    },
+    {
+      "path": "pages/templates/templates",
+      "style": {
+        "navigationBarTitleText": "场景与指令"
+      }
+    },
+    {
+      "path": "pages/guide/guide",
+      "style": {
+        "navigationBarTitleText": "使用指南"
+      }
     }
   ],
   "globalStyle": {

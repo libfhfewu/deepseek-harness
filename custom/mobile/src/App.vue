@@ -120,4 +120,63 @@ page {
   justify-content: space-between;
   align-items: center;
 }
+
+.modal-mask {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(0, 0, 0, 0.42);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  z-index: 99;
+}
+
+.modal-sheet {
+  width: 100%;
+  background: var(--surface);
+  border-radius: 36rpx 36rpx 0 0;
+  padding: 32rpx 32rpx calc(36rpx + env(safe-area-inset-bottom));
+  box-sizing: border-box;
+  max-height: 82vh;
+  overflow-y: auto;
+}
+
+.modal-title {
+  font-size: 32rpx;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.form-label {
+  display: block;
+  font-size: 24rpx;
+  color: var(--text-2);
+  margin: 20rpx 0 10rpx;
+  font-weight: 500;
+}
+
+.form-input {
+  width: 100%;
+  background: var(--surface-muted);
+  border-radius: 18rpx;
+  padding: 18rpx 22rpx;
+  font-size: 27rpx;
+  color: var(--text);
+  box-sizing: border-box;
+}
+
+.form-textarea {
+  width: 100%;
+  min-height: 160rpx;
+  background: var(--surface-muted);
+  border-radius: 18rpx;
+  padding: 18rpx 22rpx;
+  font-size: 27rpx;
+  color: var(--text);
+  line-height: 1.55;
+  box-sizing: border-box;
+}
 </style>

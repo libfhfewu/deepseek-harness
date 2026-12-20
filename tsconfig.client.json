@@ -155,6 +155,8 @@
     { "path": "./packages/client/ui-sidebar-browser/tsconfig.client.json" },
     { "path": "./packages/client/ui-sidebar-files" },
     { "path": "./packages/client/ui-jobs" },
+    { "path": "./packages/client/ui-action-center" },
+    { "path": "./packages/client/ui-command-palette" },
     { "path": "./packages/client/ui-schedule" },
     { "path": "./packages/client/ui-session-panel" },
     { "path": "./packages/client/ui-device-info/tsconfig.client.json" },

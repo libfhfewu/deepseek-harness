@@ -1,43 +1,61 @@
 <template>
   <view :class="['shell page', theme === 'dark' ? 'theme-dark' : '']">
     <view v-if="task" class="paper-card">
-      <text class="title">{{ task.title }}</text>
-      <text class="muted block">{{ task.kind }} · {{ statusLabel(task.status) }}</text>
+      <view class="row-between mb8">
+        <text :class="['state-pill', statusTone(task.status)]">{{ statusLabel(task.status) }}</text>
+        <text class="text-link" @click="onToggleBookmark">{{ bookmarked ? '已收藏' : '收藏任务' }}</text>
+      </view>
+      <text class="title">{{ task.title || task.prompt }}</text>
+      <text class="muted block">
+        {{ kindLabel(task.kind) }}
+        <text v-if="task.updatedAt || task.createdAt"> · {{ formatRelativeTime(task.updatedAt || task.createdAt) }}</text>
+      </text>
       <text class="prompt-text">{{ task.prompt }}</text>
+
       <view v-if="task.resultText" class="result-box">
-        <text>{{ task.resultText }}</text>
+        <text class="box-label">执行结果</text>
+        <text class="box-body">{{ task.resultText }}</text>
       </view>
       <view v-if="task.error" class="error-box">
-        <text>{{ task.error }}</text>
+        <text class="box-label">失败原因</text>
+        <text class="box-body">{{ task.error }}</text>
       </view>
+
       <view class="btn-row">
-        <button v-if="task.resultText" class="btn-soft flex1" @click="copyText(task.resultText)">复制结果</button>
-        <button v-else class="btn-soft flex1" @click="copyText(task.prompt)">复制指令</button>
+        <button class="btn-soft flex1" @click="copyFullRecord">复制全文</button>
+        <button class="btn-soft flex1" @click="followUp">继续追问</button>
         <button
-          v-if="task.status === 'failed' || task.status === 'canceled'"
+          v-if="task.status === 'failed' || task.status === 'canceled' || task.status === 'succeeded'"
           class="btn-accent flex1"
           @click="retryCurrent"
         >
-          重试任务
+          再次执行
         </button>
       </view>
     </view>
 
+    <view v-else class="paper-card empty-row">
+      <text class="muted">正在加载任务详情…</text>
+    </view>
+
     <template v-if="task && task.artifacts && task.artifacts.length">
-      <text class="group-title">任务产物</text>
+      <text class="group-title">任务产物（{{ task.artifacts.length }}）</text>
       <view class="group-card">
         <view v-for="(art, idx) in task.artifacts" :key="idx" :class="['event-row', idx > 0 ? 'row-line' : '']">
           <view class="flex1">
             <text class="art-name">{{ art.title }}</text>
-            <text class="muted block">{{ art.kind }}</text>
+            <text class="muted block">{{ artifactKindLabel(art.kind) }}</text>
           </view>
-          <text class="text-link" @click="copyText(art.url)">复制链接</text>
+          <view class="art-actions">
+            <text v-if="art.kind === 'image' && art.url" class="text-link" @click="previewImage(art.url)">预览</text>
+            <text class="text-link" @click="copyTextWithToast(art.url, '已复制链接')">复制链接</text>
+          </view>
         </view>
       </view>
     </template>
 
     <view v-if="task && task.pendingApproval" class="paper-card approval-card">
-      <text class="approval-tag">待确认操作</text>
+      <text class="approval-tag">需要你确认</text>
       <text class="approval-title">{{ task.pendingApproval.title }}</text>
       <text class="muted block">{{ task.pendingApproval.detail }}</text>
       <view class="btn-row">
@@ -46,14 +64,20 @@
       </view>
     </view>
 
-    <text class="group-title">执行记录</text>
+    <view class="row-between section-bar">
+      <text class="group-title no-margin">执行时间轴（{{ events.length }}）</text>
+      <text class="text-link" @click="load(true)">刷新</text>
+    </view>
     <view class="group-card">
       <view v-if="events.length === 0" class="empty-row">
         <text class="muted">暂无执行日志</text>
       </view>
       <view v-for="(evt, idx) in events" :key="evt.seq" :class="['event-row', idx > 0 ? 'row-line' : '']">
-        <text class="seq">{{ String(evt.seq).padStart(2, '0') }}</text>
-        <text class="event-msg">{{ evt.message }}</text>
+        <view :class="['evt-dot', eventTone(evt.type)]" />
+        <view class="evt-content">
+          <text class="event-msg">{{ evt.message }}</text>
+          <text class="event-time">#{{ String(evt.seq).padStart(2, '0') }} · {{ formatClockTime(evt.createdAt) }}</text>
+        </view>
       </view>
     </view>
   </view>
@@ -61,7 +85,7 @@
 
 <script setup lang="ts">
 import { onLoad, onShow, onUnload } from '@dcloudio/uni-app'
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import {
   createTask,
   fetchTaskDetail,
@@ -69,47 +93,82 @@ import {
   type MobileTask,
   type MobileTaskEvent,
 } from '../../api/relay'
+import {
+  artifactKindLabel,
+  copyTextWithToast,
+  eventTone,
+  formatClockTime,
+  formatRelativeTime,
+  isActiveStatus,
+  kindLabel,
+  statusLabel,
+  statusTone,
+} from '../../utils/format'
+import { getBookmarkedTaskIds, toggleBookmarkTask } from '../../utils/storage'
 import { getTheme, type MobileTheme } from '../../utils/theme'
 
 const theme = ref<MobileTheme>('light')
 const taskId = ref('')
 const task = ref<MobileTask | null>(null)
 const events = ref<MobileTaskEvent[]>([])
+const bookmarks = ref<string[]>([])
 let timer: ReturnType<typeof setInterval> | null = null
 
-function statusLabel(status: string): string {
-  const map: Record<string, string> = {
-    queued: '排队中',
-    dispatched: '已领取',
-    running: '执行中',
-    waiting_approval: '待确认',
-    succeeded: '已完成',
-    failed: '失败',
-    canceled: '已取消',
+const bookmarked = computed(() => Boolean(taskId.value && bookmarks.value.includes(taskId.value)))
+
+function stopTimer() {
+  if (timer) {
+    clearInterval(timer)
+    timer = null
   }
-  return map[status] || status
 }
 
-async function load() {
+async function load(manual = false) {
   if (!taskId.value) return
   try {
     const res = await fetchTaskDetail(taskId.value)
     task.value = res.task
     events.value = res.events || []
-    if (['succeeded', 'failed', 'canceled'].includes(res.task.status) && timer) {
-      clearInterval(timer)
-      timer = null
-    }
+    if (!isActiveStatus(res.task.status)) stopTimer()
+    if (manual) uni.showToast({ title: '已刷新', icon: 'none' })
   } catch (err) {
-    uni.showToast({ title: (err as Error).message, icon: 'none' })
+    if (manual) uni.showToast({ title: (err as Error).message, icon: 'none' })
   }
 }
 
-function copyText(text: string) {
-  uni.setClipboardData({
-    data: text,
-    success: () => uni.showToast({ title: '已复制', icon: 'success' }),
+function onToggleBookmark() {
+  if (!taskId.value) return
+  bookmarks.value = toggleBookmarkTask(taskId.value)
+  uni.showToast({ title: bookmarked.value ? '已收藏' : '已取消收藏', icon: 'none' })
+}
+
+function copyFullRecord() {
+  if (!task.value) return
+  const parts = [
+    `【任务】${task.value.title || task.value.prompt}`,
+    `【类型】${kindLabel(task.value.kind)} · ${statusLabel(task.value.status)}`,
+    `【指令】${task.value.prompt}`,
+  ]
+  if (task.value.resultText) parts.push(`【结果】\n${task.value.resultText}`)
+  if (task.value.error) parts.push(`【错误】\n${task.value.error}`)
+  if (events.value.length > 0) {
+    parts.push(`【执行记录】\n${events.value.map((e) => `#${e.seq} ${e.message}`).join('\n')}`)
+  }
+  copyTextWithToast(parts.join('\n\n'), '已复制完整记录')
+}
+
+function followUp() {
+  if (!task.value) return
+  const snippet = (task.value.resultText || task.value.prompt).slice(0, 120)
+  uni.setStorageSync('wuli_chat_preset', {
+    kind: 'agent',
+    prompt: `基于任务「${snippet}」，请继续帮我：`,
   })
+  uni.switchTab({ url: '/pages/index/index' })
+}
+
+function previewImage(url: string) {
+  uni.previewImage({ urls: [url], current: url })
 }
 
 async function retryCurrent() {
@@ -123,6 +182,8 @@ async function retryCurrent() {
     uni.showToast({ title: '已重新下发', icon: 'success' })
     taskId.value = res.task.taskId
     await load()
+    stopTimer()
+    timer = setInterval(() => void load(), 2500)
   } catch (err) {
     uni.showToast({ title: (err as Error).message, icon: 'none' })
   }
@@ -142,6 +203,7 @@ async function handleApproval(approved: boolean) {
 
 onShow(() => {
   theme.value = getTheme()
+  bookmarks.value = getBookmarkedTaskIds()
 })
 
 onLoad((query) => {
@@ -150,30 +212,44 @@ onLoad((query) => {
   timer = setInterval(() => void load(), 2500)
 })
 
-onUnload(() => {
-  if (timer) clearInterval(timer)
-  timer = null
-})
+onUnload(stopTimer)
 </script>
 
 <style scoped>
 .page { padding: 24rpx 32rpx 48rpx; }
-.title { font-size: 34rpx; font-weight: 600; display: block; color: var(--text); }
+.mb8 { margin-bottom: 12rpx; }
+.state-pill { font-size: 21rpx; padding: 6rpx 16rpx; border-radius: 999rpx; font-weight: 500; }
+.state-pill.ok { background: var(--ok-soft); color: var(--ok); }
+.state-pill.bad { background: var(--danger-soft); color: var(--danger); }
+.state-pill.warn { background: var(--warn-soft); color: var(--warn); }
+.state-pill.neutral { background: var(--surface-muted); color: var(--text-2); }
+.title { font-size: 33rpx; font-weight: 600; display: block; color: var(--text); line-height: 1.35; }
 .block { display: block; margin-top: 8rpx; }
 .prompt-text { display: block; margin-top: 18rpx; color: var(--text-2); line-height: 1.6; font-size: 27rpx; }
-.result-box { margin-top: 20rpx; padding: 20rpx; border-radius: 18rpx; background: var(--ok-soft); color: var(--ok); font-size: 26rpx; line-height: 1.55; }
-.error-box { margin-top: 20rpx; padding: 20rpx; border-radius: 18rpx; background: var(--danger-soft); color: var(--danger); font-size: 26rpx; }
+.result-box { margin-top: 20rpx; padding: 20rpx 22rpx; border-radius: 18rpx; background: var(--ok-soft); color: var(--ok); }
+.error-box { margin-top: 20rpx; padding: 20rpx 22rpx; border-radius: 18rpx; background: var(--danger-soft); color: var(--danger); }
+.box-label { display: block; font-size: 21rpx; font-weight: 600; margin-bottom: 6rpx; opacity: 0.9; }
+.box-body { display: block; font-size: 26rpx; line-height: 1.6; }
 .approval-card { background: var(--warn-soft); box-shadow: none; }
 .approval-tag { font-size: 22rpx; font-weight: 600; color: var(--warn); }
 .approval-title { font-size: 30rpx; font-weight: 600; color: var(--text); display: block; margin-top: 10rpx; }
-.btn-row { display: flex; gap: 16rpx; margin-top: 22rpx; }
-.flex1 { flex: 1; margin: 0; }
+.btn-row { display: flex; gap: 12rpx; margin-top: 22rpx; }
+.flex1 { flex: 1; margin: 0; font-size: 25rpx; }
+.section-bar { margin: 8rpx 8rpx 14rpx; }
 .group-title { display: block; font-size: 24rpx; font-weight: 600; color: var(--muted); margin: 8rpx 8rpx 14rpx; }
-.event-row { display: flex; gap: 20rpx; padding: 22rpx 0; }
+.no-margin { margin: 0; }
+.event-row { display: flex; align-items: flex-start; gap: 18rpx; padding: 22rpx 0; }
 .row-line { border-top: 1rpx solid var(--line); }
-.seq { color: var(--muted); font-size: 22rpx; font-variant-numeric: tabular-nums; flex-shrink: 0; }
-.event-msg { flex: 1; font-size: 26rpx; color: var(--text-2); line-height: 1.5; }
+.evt-dot { width: 14rpx; height: 14rpx; border-radius: 50%; margin-top: 12rpx; flex-shrink: 0; background: var(--muted); }
+.evt-dot.ok { background: var(--ok); }
+.evt-dot.bad { background: var(--danger); }
+.evt-dot.warn { background: var(--warn); }
+.evt-dot.accent { background: var(--accent); }
+.evt-content { flex: 1; min-width: 0; }
+.event-msg { display: block; font-size: 26rpx; color: var(--text); line-height: 1.5; }
+.event-time { display: block; font-size: 21rpx; color: var(--muted); margin-top: 4rpx; font-variant-numeric: tabular-nums; }
 .empty-row { text-align: center; padding: 36rpx 0; }
 .art-name { font-size: 27rpx; font-weight: 500; color: var(--text); }
+.art-actions { display: flex; align-items: center; gap: 18rpx; flex-shrink: 0; }
 .text-link { color: var(--accent); font-size: 24rpx; font-weight: 500; flex-shrink: 0; }
 </style>

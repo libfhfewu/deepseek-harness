@@ -1,91 +1,180 @@
 <template>
   <view :class="['shell page', theme === 'dark' ? 'theme-dark' : '']">
-    <!-- 已绑定设备 -->
-    <text class="group-title">已连接设备</text>
-    <view v-if="bound" class="paper-card">
+    <!-- 顶部个人工作台概览 -->
+    <view class="paper-card profile-card">
       <view class="row-between">
         <view>
-          <text class="device-name">{{ bound.name }}</text>
-          <text class="muted block">{{ bound.deviceId }} · {{ bound.platform }}</text>
+          <text class="profile-name">{{ bound ? bound.name : 'WuLi 工作台' }}</text>
+          <text class="muted block">
+            {{ bound ? `${bound.platform} · ${bound.online ? '当前在线' : '当前离线'}` : '尚未连接电脑端设备' }}
+          </text>
         </view>
-        <text class="ok-pill">已绑定</text>
+        <text :class="['status-pill', bound ? (bound.online ? 'ok' : 'neutral') : 'warn']">
+          {{ bound ? (bound.online ? '在线' : '已绑定') : '未绑定' }}
+        </text>
       </view>
-      <view class="caps">
-        <text v-for="cap in bound.capabilities" :key="cap" class="cap">{{ cap }}</text>
-      </view>
-      <view class="btn-row">
-        <button class="btn-soft flex1" @click="syncDevice">刷新状态</button>
-        <button class="btn-danger-soft flex1" @click="unbind">解除绑定</button>
+      <view class="stats-row">
+        <view class="stat-item" @click="goChatFilter('bookmarked')">
+          <text class="stat-num">{{ bookmarkCount }}</text>
+          <text class="stat-label">收藏任务</text>
+        </view>
+        <view class="stat-sep" />
+        <view class="stat-item" @click="goTemplates">
+          <text class="stat-num">{{ customTplCount }}</text>
+          <text class="stat-label">自定义模板</text>
+        </view>
+        <view class="stat-sep" />
+        <view class="stat-item" @click="goMemories">
+          <text class="stat-num">{{ memoryCount }}</text>
+          <text class="stat-label">记忆条数</text>
+        </view>
+        <view class="stat-sep" />
+        <view class="stat-item" @click="goAllAssets">
+          <text class="stat-num">{{ outputTotal }}</text>
+          <text class="stat-label">产出文件</text>
+        </view>
       </view>
     </view>
 
-    <!-- 配对新设备（未绑定默认展开；已绑定折叠为一行点击展开，界面更清爽） -->
+    <!-- 已绑定设备操作 -->
+    <template v-if="bound">
+      <text class="group-title">已连接设备</text>
+      <view class="paper-card">
+        <view v-if="bound.capabilities && bound.capabilities.length" class="caps">
+          <text v-for="cap in bound.capabilities" :key="cap" class="cap">{{ cap }}</text>
+        </view>
+        <view class="btn-row">
+          <button class="btn-soft flex1" @click="syncDevice">刷新状态</button>
+          <button class="btn-danger-soft flex1" @click="confirmUnbind">解除绑定</button>
+        </view>
+      </view>
+    </template>
+
+    <!-- 配对设备 -->
     <view v-if="bound && !showRebind" class="group-card">
       <view class="list-row" @click="showRebind = true">
         <view class="row-main">
           <text class="row-name">更换绑定电脑</text>
-          <text class="row-desc">扫码或填入新的 6 位配对码</text>
+          <text class="row-desc">扫码或输入新的 6 位配对码</text>
         </view>
         <text class="chevron">›</text>
       </view>
     </view>
     <view v-else class="paper-card">
       <view class="row-between mb14">
-        <text class="section-title">{{ bound ? '更换绑定电脑' : '绑定我的电脑' }}</text>
+        <text class="section-title">{{ bound ? '更换绑定电脑' : '绑定电脑端' }}</text>
         <view class="row-actions">
           <text class="text-link" @click="scanPairCode">扫一扫</text>
           <text v-if="bound" class="muted cancel-link" @click="showRebind = false">收起</text>
         </view>
       </view>
-      <text class="muted block">在电脑端 `/bridge-api/pair` 获取 6 位配对码：</text>
+      <text class="muted block">在电脑端生成 6 位配对码后，直接扫码或填入下方即可连接：</text>
       <input
         v-model="pairCode"
         class="input code-input"
         type="number"
         maxlength="6"
-        placeholder="输入 6 位配对码"
+        placeholder="输入 6 位数字配对码"
       />
       <button class="btn-accent" :disabled="binding" @click="bindDevice">
         {{ binding ? '绑定中…' : (bound ? '更换并绑定' : '立即绑定') }}
       </button>
     </view>
 
-    <!-- 最近产出物 -->
-    <view class="row-between group-header">
-      <text class="group-title no-margin">产出归档</text>
-      <text class="text-link" @click="goAllAssets">查看全部</text>
-    </view>
+    <!-- 常用工具与帮助 -->
+    <text class="group-title">功能与帮助</text>
     <view class="group-card">
-      <view v-if="outputs.length === 0" class="empty-row">
-        <text class="muted">暂无产出，完成后会自动汇总在这里</text>
-      </view>
-      <view v-for="(item, idx) in outputs" :key="idx" :class="['list-row', idx > 0 ? 'row-line' : '']">
+      <view class="list-row" @click="goTemplates">
         <view class="row-main">
-          <text class="row-name ellipsis">{{ item.title }}</text>
-          <text class="row-desc">{{ item.kind }} · {{ item.taskTitle }}</text>
+          <text class="row-name">场景与指令中心</text>
+          <text class="row-desc">浏览精选模板，管理自定义指令</text>
         </view>
-        <text class="text-link" @click="copyUrl(item.url)">复制</text>
+        <text class="chevron">›</text>
+      </view>
+      <view class="list-row row-line" @click="goAllAssets">
+        <view class="row-main">
+          <text class="row-name">产出归档</text>
+          <text class="row-desc">搜索并管理全部文档、图片与视频</text>
+        </view>
+        <text class="chevron">›</text>
+      </view>
+      <view class="list-row row-line" @click="goGuide">
+        <view class="row-main">
+          <text class="row-name">使用指南与常见问题</text>
+          <text class="row-desc">查看 3 步连接指引与排查说明</text>
+        </view>
+        <text class="chevron">›</text>
       </view>
     </view>
 
-    <!-- 设置分组 -->
-    <text class="group-title">设置</text>
+    <!-- 最近产出预览 -->
+    <template v-if="outputs.length > 0">
+      <view class="row-between group-header">
+        <text class="group-title no-margin">最近产出</text>
+        <text class="text-link" @click="goAllAssets">查看全部</text>
+      </view>
+      <view class="group-card">
+        <view v-for="(item, idx) in outputs" :key="idx" :class="['list-row', idx > 0 ? 'row-line' : '']">
+          <view class="row-main">
+            <text class="row-name ellipsis">{{ item.title }}</text>
+            <text class="row-desc ellipsis">{{ artifactKindLabel(item.kind) }} · {{ item.taskTitle }}</text>
+          </view>
+          <text class="text-link" @click="copyTextWithToast(item.url, '已复制链接')">复制</text>
+        </view>
+      </view>
+    </template>
+
+    <!-- 偏好设置 -->
+    <text class="group-title">偏好设置</text>
+    <view class="group-card">
+      <view class="list-row" @click="cycleDefaultKind">
+        <view class="row-main">
+          <text class="row-name">默认对话模式</text>
+          <text class="row-desc">进入对话页时默认选中的任务类型</text>
+        </view>
+        <text class="value-text">{{ kindLabel(prefs.defaultKind) }} ›</text>
+      </view>
+      <view class="list-row row-line">
+        <view class="row-main">
+          <text class="row-name">自动同步任务状态</text>
+          <text class="row-desc">有执行中任务时自动定时刷新结果</text>
+        </view>
+        <switch :checked="prefs.autoPoll" color="#1F4E46" @change="onToggleAutoPoll" />
+      </view>
+      <view class="list-row row-line" @click="onToggleTheme">
+        <view class="row-main">
+          <text class="row-name">界面外观</text>
+          <text class="row-desc">支持温润浅色与炭灰深色</text>
+        </view>
+        <text class="value-text">{{ theme === 'dark' ? '深色炭灰' : '浅色纸感' }} ›</text>
+      </view>
+      <view class="list-row row-line" @click="confirmClearCache">
+        <view class="row-main">
+          <text class="row-name">清理临时缓存</text>
+          <text class="row-desc">清空搜索历史与未发送草稿（不影响绑定）</text>
+        </view>
+        <text class="chevron">›</text>
+      </view>
+    </view>
+
+    <!-- 服务连接配置 -->
+    <text class="group-title">中继服务</text>
     <view class="paper-card">
-      <text class="field-label">中继服务器地址</text>
+      <text class="field-label">服务器地址</text>
       <input
         v-model="relayUrl"
         class="input"
-        placeholder="例如：http://106.53.82.58:3090"
+        placeholder="输入你的 Relay 服务地址（如 https://...）"
       />
       <view class="btn-row">
         <button class="btn-soft flex1" @click="saveUrl">保存地址</button>
         <button class="btn-soft flex1" @click="testRelay">测试连通</button>
       </view>
-      <view class="btn-row mt14">
-        <button class="btn-soft flex1" @click="onToggleTheme">
-          {{ theme === 'dark' ? '切为浅色纸感' : '切为深色炭灰' }}
-        </button>
-      </view>
+      <text class="hint-text">微信小程序正式发布需使用已配置的 HTTPS 域名。</text>
+    </view>
+
+    <view class="footer-note">
+      <text class="muted">WuLi Mobile · v0.2.0</text>
     </view>
   </view>
 </template>
@@ -105,12 +194,25 @@ import {
   unbindClient,
   type MobileArtifact,
   type MobileDevice,
+  type RelayTaskKind,
 } from '../../api/relay'
+import { artifactKindLabel, copyTextWithToast, kindLabel } from '../../utils/format'
+import {
+  clearAuxCache,
+  getBookmarkedTaskIds,
+  getCustomTemplates,
+  getMemories,
+  getPrefs,
+  savePrefs,
+  type MobilePrefs,
+} from '../../utils/storage'
 import { getTheme, toggleTheme, type MobileTheme } from '../../utils/theme'
 
 interface OutputEntry extends MobileArtifact {
   taskTitle: string
 }
+
+const defaultKindCycle: RelayTaskKind[] = ['agent', 'kb_search', 'canvas_create', 'speech']
 
 const theme = ref<MobileTheme>('light')
 const relayUrl = ref('')
@@ -119,9 +221,38 @@ const binding = ref(false)
 const showRebind = ref(false)
 const bound = ref<MobileDevice | null>(null)
 const outputs = ref<OutputEntry[]>([])
+const outputTotal = ref(0)
+const bookmarkCount = ref(0)
+const customTplCount = ref(0)
+const memoryCount = ref(0)
+const prefs = ref<MobilePrefs>({ defaultKind: 'agent', autoPoll: true })
 
 function onToggleTheme() {
   theme.value = toggleTheme()
+}
+
+function cycleDefaultKind() {
+  const idx = defaultKindCycle.indexOf(prefs.value.defaultKind)
+  const next = defaultKindCycle[(idx + 1) % defaultKindCycle.length]
+  prefs.value = savePrefs({ defaultKind: next })
+  uni.showToast({ title: `默认模式：${kindLabel(next)}`, icon: 'none' })
+}
+
+function onToggleAutoPoll(evt: { detail?: { value?: boolean } }) {
+  prefs.value = savePrefs({ autoPoll: Boolean(evt?.detail?.value) })
+}
+
+function confirmClearCache() {
+  uni.showModal({
+    title: '清理临时缓存',
+    content: '将清空知识库搜索历史和对话草稿，不会影响设备绑定、收藏、模板或记忆。',
+    success: (res) => {
+      if (res.confirm) {
+        clearAuxCache()
+        uni.showToast({ title: '已清理缓存', icon: 'success' })
+      }
+    },
+  })
 }
 
 function saveUrl() {
@@ -132,7 +263,7 @@ function saveUrl() {
 function testRelay() {
   const url = relayUrl.value.trim().replace(/\/+$/, '')
   if (!url) {
-    uni.showToast({ title: '请先填写地址', icon: 'none' })
+    uni.showToast({ title: '请先填写服务地址', icon: 'none' })
     return
   }
   const start = Date.now()
@@ -166,15 +297,26 @@ async function syncDevice() {
   }
 }
 
+function goTemplates() {
+  uni.navigateTo({ url: '/pages/templates/templates' })
+}
+
+function goGuide() {
+  uni.navigateTo({ url: '/pages/guide/guide' })
+}
+
 function goAllAssets() {
   uni.navigateTo({ url: '/pages/assets/assets' })
 }
 
-function copyUrl(url: string) {
-  uni.setClipboardData({
-    data: url,
-    success: () => uni.showToast({ title: '已复制链接', icon: 'success' }),
-  })
+function goMemories() {
+  uni.setStorageSync('wuli_docs_tab', 'memory')
+  uni.switchTab({ url: '/pages/kb/kb' })
+}
+
+function goChatFilter(filter: string) {
+  uni.setStorageSync('wuli_chat_filter', filter)
+  uni.switchTab({ url: '/pages/index/index' })
 }
 
 function scanPairCode() {
@@ -195,6 +337,7 @@ function scanPairCode() {
 async function loadOutputs() {
   if (!bound.value) {
     outputs.value = []
+    outputTotal.value = 0
     return
   }
   try {
@@ -202,18 +345,20 @@ async function loadOutputs() {
     const collected: OutputEntry[] = []
     for (const task of res.items || []) {
       for (const art of task.artifacts || []) {
-        collected.push({ ...art, taskTitle: task.title })
+        collected.push({ ...art, taskTitle: task.title || task.prompt })
       }
     }
-    outputs.value = collected.slice(0, 4)
+    outputTotal.value = collected.length
+    outputs.value = collected.slice(0, 3)
   } catch {
     outputs.value = []
+    outputTotal.value = 0
   }
 }
 
 async function bindDevice() {
   if (!relayUrl.value.trim()) {
-    uni.showToast({ title: '请先填写中继地址', icon: 'none' })
+    uni.showToast({ title: '请先在下方填写服务器地址', icon: 'none' })
     return
   }
   setRelayUrl(relayUrl.value)
@@ -238,6 +383,16 @@ async function bindDevice() {
   }
 }
 
+function confirmUnbind() {
+  uni.showModal({
+    title: '解除绑定',
+    content: '解绑后将断开与当前电脑的连接，如需继续使用请重新配对。',
+    success: (res) => {
+      if (res.confirm) void unbind()
+    },
+  })
+}
+
 async function unbind() {
   try {
     await unbindClient()
@@ -248,44 +403,63 @@ async function unbind() {
   setBoundDevice(null)
   bound.value = null
   outputs.value = []
+  outputTotal.value = 0
   uni.showToast({ title: '已解绑', icon: 'none' })
+}
+
+function refreshStats() {
+  prefs.value = getPrefs()
+  bookmarkCount.value = getBookmarkedTaskIds().length
+  customTplCount.value = getCustomTemplates().length
+  memoryCount.value = getMemories().length
 }
 
 onShow(() => {
   theme.value = getTheme()
   relayUrl.value = getRelayUrl()
   bound.value = getBoundDevice()
+  refreshStats()
   void loadOutputs()
 })
 </script>
 
 <style scoped>
 .page { padding: 24rpx 32rpx 48rpx; }
+.profile-card { margin-bottom: 26rpx; }
+.profile-name { font-size: 36rpx; font-weight: 700; display: block; color: var(--text); }
+.stats-row { display: flex; align-items: center; margin-top: 26rpx; padding-top: 22rpx; border-top: 1rpx solid var(--line); }
+.stat-item { flex: 1; text-align: center; }
+.stat-num { display: block; font-size: 34rpx; font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; }
+.stat-label { display: block; font-size: 21rpx; color: var(--muted); margin-top: 4rpx; }
+.stat-sep { width: 1rpx; height: 36rpx; background: var(--line); }
+.status-pill { padding: 6rpx 18rpx; border-radius: 999rpx; font-size: 22rpx; font-weight: 500; flex-shrink: 0; }
+.status-pill.ok { background: var(--ok-soft); color: var(--ok); }
+.status-pill.warn { background: var(--warn-soft); color: var(--warn); }
+.status-pill.neutral { background: var(--surface-muted); color: var(--text-2); }
 .group-header { margin: 8rpx 8rpx 14rpx; }
-.group-title { display: block; font-size: 24rpx; font-weight: 600; color: var(--muted); margin: 8rpx 8rpx 14rpx; }
+.group-title { display: block; font-size: 24rpx; font-weight: 600; color: var(--muted); margin: 10rpx 8rpx 14rpx; }
 .no-margin { margin: 0; }
 .mb14 { margin-bottom: 14rpx; }
 .block { display: block; margin: 8rpx 0 18rpx; }
-.device-name { font-size: 34rpx; font-weight: 600; display: block; color: var(--text); }
-.ok-pill { background: var(--ok-soft); color: var(--ok); padding: 6rpx 18rpx; border-radius: 999rpx; font-size: 22rpx; font-weight: 500; }
-.caps { display: flex; flex-wrap: wrap; gap: 10rpx; margin: 20rpx 0 24rpx; }
+.caps { display: flex; flex-wrap: wrap; gap: 10rpx; margin-bottom: 22rpx; }
 .cap { background: var(--surface-muted); color: var(--text-2); padding: 6rpx 16rpx; border-radius: 999rpx; font-size: 22rpx; }
 .section-title { font-size: 30rpx; font-weight: 600; color: var(--text); }
 .field-label { display: block; font-size: 24rpx; color: var(--text-2); margin-bottom: 12rpx; }
+.hint-text { display: block; font-size: 21rpx; color: var(--muted); margin-top: 14rpx; line-height: 1.5; }
 .text-link { color: var(--accent); font-size: 24rpx; font-weight: 500; flex-shrink: 0; }
+.value-text { color: var(--text-2); font-size: 24rpx; flex-shrink: 0; }
 .input { background: var(--surface-muted); border-radius: 20rpx; padding: 20rpx 24rpx; margin-bottom: 18rpx; color: var(--text); font-size: 26rpx; }
 .code-input { letter-spacing: 6rpx; }
 .btn-row { display: flex; gap: 14rpx; }
 .row-actions { display: flex; align-items: center; gap: 20rpx; }
 .cancel-link { font-size: 24rpx; }
 .chevron { color: var(--muted); font-size: 36rpx; line-height: 1; }
-.mt14 { margin-top: 14rpx; }
 .flex1 { flex: 1; margin: 0; }
 .list-row { display: flex; align-items: center; gap: 16rpx; padding: 24rpx 0; }
 .row-line { border-top: 1rpx solid var(--line); }
 .row-main { flex: 1; min-width: 0; }
 .row-name { display: block; font-size: 27rpx; font-weight: 500; color: var(--text); }
-.row-desc { display: block; font-size: 23rpx; color: var(--muted); margin-top: 4rpx; }
+.row-desc { display: block; font-size: 22rpx; color: var(--muted); margin-top: 4rpx; }
 .ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.empty-row { text-align: center; padding: 32rpx 0; }
+.footer-note { text-align: center; margin-top: 16rpx; }
 </style>

@@ -197,7 +197,7 @@ export class StoryboardStore {
   /** 按更新时间倒序列出项目。 */
   listProjects(): Project[] {
     const rows = this.db
-      .prepare('SELECT * FROM canvas_projects ORDER BY updated_at DESC')
+      .prepare('SELECT * FROM canvas_projects ORDER BY updated_at DESC, rowid DESC')
       .all() as Array<Record<string, unknown>>
     return rows.map(toProject)
   }

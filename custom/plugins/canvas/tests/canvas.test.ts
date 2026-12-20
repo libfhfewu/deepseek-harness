@@ -25,6 +25,14 @@ function withStore(t: test.TestContext): StoryboardStore {
 
 test('项目按更新时间倒序，重命名与删除级联镜头', (t) => {
   const store = withStore(t)
+  // 使用严格递增的模拟时钟，避免同一毫秒内创建/更新导致 updated_at 相同而在 Linux CI 上抖动。
+  const originalNow = Date.now
+  let clock = 1_700_000_000_000
+  Date.now = () => (clock += 10)
+  t.after(() => {
+    Date.now = originalNow
+  })
+
   const first = store.createProject('第一条片子')
   const second = store.createProject('')
   assert.equal(second.title, '未命名项目')
