@@ -1,0 +1,12 @@
+{
+  "name": "dsh-custom-eval-engine",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Inspect AI 风格的 Agent 五维轨迹评测引擎与 SQLite 回归对比存储。",
+  "main": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./package.json": "./package.json"
+  }
+}

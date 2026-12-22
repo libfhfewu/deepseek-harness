@@ -93,7 +93,9 @@ jobs:
             custom/plugins/canvas/tests/canvas-ui.test.ts \
             custom/plugins/canvas/tests/critique.test.ts \
             custom/plugins/canvas/tests/plan.test.ts \
-            custom/relay/tests/relay.test.ts
+            custom/relay/tests/relay.test.ts \
+            custom/benchmarks/text2sql/tests/text2sql.test.ts \
+            custom/plugins/eval-engine/tests/eval-engine.test.ts
 
   # ============================================================
   # Job 2: CD 自动部署（仅 Tag wuli-v* 或手动勾选 deploy 时执行）
