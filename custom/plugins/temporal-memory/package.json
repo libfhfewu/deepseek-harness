@@ -1,0 +1,12 @@
+{
+  "name": "dsh-custom-temporal-memory",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Graphiti 双时序事实/规则记忆与 Reflexion 情景反思记忆引擎（node:sqlite 零运维落地）。",
+  "main": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./package.json": "./package.json"
+  }
+}
