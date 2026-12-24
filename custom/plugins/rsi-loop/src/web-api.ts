@@ -1,0 +1,117 @@
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { EvalStore } from '../../eval-engine/src/store.ts'
+import type { TemporalMemoryStore } from '../../temporal-memory/src/store.ts'
+import { runText2SqlDemoCycle } from './demo.ts'
+import type { RsiRegistryStore } from './registry.ts'
+
+export interface RsiApiDeps {
+  evalStore: EvalStore
+  memoryStore: TemporalMemoryStore
+  registry: RsiRegistryStore
+}
+
+function sendJson(res: ServerResponse, status: number, payload: unknown): void {
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+  })
+  res.end(JSON.stringify(payload))
+}
+
+async function readBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = []
+  let total = 0
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+    total += buf.length
+    if (total > 512 * 1024) throw new Error('请求体过大')
+    chunks.push(buf)
+  }
+  const raw = Buffer.concat(chunks).toString('utf8').trim()
+  if (!raw) return {}
+  return JSON.parse(raw) as Record<string, unknown>
+}
+
+/** 处理 `/rsi-api/*` 全部请求。 */
+export async function handleRsiApiRequest(
+  req: IncomingMessage,
+  res: ServerResponse,
+  deps: RsiApiDeps,
+): Promise<void> {
+  const method = (req.method ?? 'GET').toUpperCase()
+  const url = new URL(req.url ?? '/rsi-api/overview', 'http://127.0.0.1')
+  const pathname = url.pathname.replace(/\/+$/, '')
+
+  try {
+    if (pathname === '/rsi-api/overview' && method === 'GET') {
+      const domain = url.searchParams.get('domain') || 'text2sql'
+      const activeVersion = deps.registry.getActiveVersion(domain) ?? null
+      const versions = deps.registry.listVersions(domain)
+      const iterations = deps.registry.listIterations(domain, 15)
+      const evalRuns = deps.evalStore.listRuns({ domain, limit: 20 })
+      const activeFacts = deps.memoryStore.listActiveFacts({ domain })
+      const reflections = deps.memoryStore.listReflections(domain)
+      const timelines: Record<string, ReturnType<TemporalMemoryStore['getTopicTimeline']>> = {}
+      const keys = new Set(activeFacts.map((f) => f.topicKey))
+      keys.add('net_revenue_formula')
+      for (const key of keys) {
+        const list = deps.memoryStore.getTopicTimeline(domain, key)
+        if (list.length > 0) timelines[key] = list
+      }
+      return sendJson(res, 200, {
+        domain,
+        activeVersion,
+        versions,
+        iterations,
+        evalRuns,
+        activeFacts,
+        reflections,
+        timelines,
+      })
+    }
+
+    if (pathname === '/rsi-api/memory/fact' && method === 'POST') {
+      const body = await readBody(req)
+      const domain = String(body.domain || 'text2sql').trim()
+      const topicKey = String(body.topicKey || '').trim()
+      const content = String(body.content || '').trim()
+      if (!topicKey || !content) {
+        return sendJson(res, 400, { error: 'topicKey 与 content 不能为空' })
+      }
+      const resFact = deps.memoryStore.addFact({
+        domain,
+        topicKey,
+        content,
+        source: 'manual-ui',
+        confidence: 0.85,
+      })
+      return sendJson(res, 200, resFact)
+    }
+
+    if (pathname === '/rsi-api/memory/invalidate' && method === 'POST') {
+      const body = await readBody(req)
+      const id = String(body.id || '').trim()
+      if (!id) return sendJson(res, 400, { error: '缺少 id' })
+      const ok = deps.memoryStore.invalidateFact(id)
+      return sendJson(res, ok ? 200 : 404, { ok })
+    }
+
+    if (pathname === '/rsi-api/versions/rollback' && method === 'POST') {
+      const body = await readBody(req)
+      const domain = String(body.domain || 'text2sql').trim()
+      const versionId = String(body.versionId || '').trim()
+      if (!versionId) return sendJson(res, 400, { error: '缺少 versionId' })
+      const target = deps.registry.rollbackTo(domain, versionId)
+      return sendJson(res, 200, { activeVersion: target })
+    }
+
+    if (pathname === '/rsi-api/demo/run' && method === 'POST') {
+      const result = await runText2SqlDemoCycle(deps)
+      return sendJson(res, 200, result)
+    }
+
+    return sendJson(res, 404, { error: `未知接口: ${method} ${pathname}` })
+  } catch (error) {
+    return sendJson(res, 500, { error: error instanceof Error ? error.message : String(error) })
+  }
+}

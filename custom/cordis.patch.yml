@@ -106,3 +106,9 @@
         relayUrl: !!js process.env.RELAY_URL || ''
         deviceName: !!js process.env.BRIDGE_DEVICE_NAME || 'WuLi 云端工作站'
         statePath: '__REPO_ROOT__/custom/.dsh-dev/bridge/identity.json'
+
+    # 11. 评测与进化工作台（双时序记忆 + 五维轨迹评测 + 受控 RSI 门禁 + /rsi 原生侧边栏）
+    - id: custom-rsi
+      name: '__REPO_ROOT__/custom/plugins/rsi-loop/src/index.ts'
+      config:
+        dataDir: '__REPO_ROOT__/custom/.dsh-dev/rsi'

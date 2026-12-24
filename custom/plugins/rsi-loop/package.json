@@ -1,0 +1,22 @@
+{
+  "name": "dsh-custom-rsi-loop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "受控 RSI 自我改进闭环、隐藏验证集硬门禁、版本注册表与 /rsi 可视化评测与进化工作台。",
+  "main": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./client": "./src/client.js",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar"
+      ]
+    }
+  }
+}
