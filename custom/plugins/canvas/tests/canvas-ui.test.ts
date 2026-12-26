@@ -502,10 +502,11 @@ test('新建节点菜单列出全部类型，待接入项只给提示不建节�
   for (const label of ['图片', '视频', '音频', '文本', '便签', '表格', '主体', '从资产库选择', '本地上传']) {
     assert.ok(labels.some((text) => text?.startsWith(label)), `新建节点菜单缺少「${label}」`)
   }
-  assert.ok(labels.some((text) => text?.startsWith('时间线')), '缺少待接入分组')
+  assert.ok(labels.some((text) => text?.startsWith('多轨时间线')), '缺少多轨时间线入口')
+  assert.ok(labels.some((text) => text?.startsWith('导演台')), '缺少导演台入口')
   assert.ok(labels.some((text) => text?.startsWith('3D 模型')), '缺少 3D 模型项')
 
-  mouse(harness.window, buttonByText(menu, '时间线待接入'), 'click', { button: 0 })
+  mouse(harness.window, buttonByText(menu, '3D 模型待接入'), 'click', { button: 0 })
   await new Promise((resolve) => setTimeout(resolve, 20))
   assert.equal(harness.requests.filter((request) => request.path === '/canvas-api/shots').length, 0)
   assert.equal((document.getElementById('toast') as HTMLElement).hidden, false)
@@ -1086,4 +1087,116 @@ test('异步导出成片显示常驻进度条并支持取消导出', async (t) =
   mouse(harness.window, document.getElementById('renderCancelBtn') as HTMLElement, 'click', { button: 0 })
   await harness.waitFor(() => harness.requests.some((req) => req.path === '/canvas-api/render/cancel'))
   assert.equal(JSON.parse(harness.requests.find((req) => req.path === '/canvas-api/render/cancel')?.body || '{}').taskId, 'rt-1')
+})
+
+test('连线对齐端口圆心并带箭头，顶栏可直达导出成片，小地图实时绘制节点', async (t) => {
+  const harness = boot(t)
+  await harness.waitFor(() => harness.dom.window.document.querySelectorAll('.node').length === 3)
+  const document = harness.dom.window.document
+  const edge = document.querySelector('#links path.edge') as SVGPathElement
+  assert.ok(edge, '应渲染参考连线')
+  assert.match(edge.getAttribute('marker-end') || '', /url\(#arrowHead/)
+  assert.match(edge.getAttribute('d') || '', /^M 380 172 C /, '连线起点应精确落在 source.x+280, source.y+72')
+  assert.match(edge.getAttribute('d') || '', / 400 172$/, '连线终点应精确落在 target.x, target.y+72')
+
+  const minimapRects = document.querySelectorAll('#minimap rect')
+  assert.equal(minimapRects.length, 4, '小地图应渲染 3 个节点块 + 1 个视口框')
+
+  mouse(harness.window, document.getElementById('exportFilmBtn') as HTMLElement, 'click', { button: 0 })
+  assert.equal((document.getElementById('renderModal') as HTMLElement).hidden, false)
+})
+
+test('Prompt Pills 追加快捷风格词、多选浮条串联连线、属性检查器与连贯预演可用', async (t) => {
+  const harness = boot(t)
+  await harness.waitFor(() => harness.dom.window.document.querySelectorAll('.node').length === 3)
+  const document = harness.dom.window.document
+
+  // Prompt Pill 追加并保存
+  const node1 = document.querySelector('.node[data-id="shot-1"]') as HTMLElement
+  mouse(harness.window, node1, 'mousedown', { button: 0 })
+  const pill = buttonByText(node1, '+ 电影感')
+  mouse(harness.window, pill, 'click', { button: 0 })
+  await harness.waitFor(() =>
+    harness.requests.some((req) => req.path.includes('/canvas-api/shots/update') && req.body.includes('电影感')),
+  )
+
+  // 属性检查器 Tab
+  const inspectBtn = node1.querySelector('.cap-inspect') as HTMLButtonElement
+  mouse(harness.window, inspectBtn, 'click', { button: 0 })
+  assert.equal((document.getElementById('drawer') as HTMLElement).hidden, false)
+  assert.equal((document.getElementById('inspectorPane') as HTMLElement).hidden, false)
+  assert.match(document.getElementById('inspectorBody')?.textContent || '', /画面提示词/)
+
+  // 多选浮条与一键串联连线
+  key(harness.window, document.body, 'a')
+  mouse(harness.window, node1, 'mousedown', { button: 0 })
+  const node3 = document.querySelector('.node[data-id="shot-3"]') as HTMLElement
+  mouse(harness.window, node3, 'mousedown', { button: 0, shiftKey: true })
+  assert.equal((document.getElementById('multiBar') as HTMLElement).hidden, false)
+  mouse(harness.window, document.getElementById('multiChain') as HTMLElement, 'click', { button: 0 })
+  await harness.waitFor(() =>
+    harness.requests.some((req) => req.path.includes('/canvas-api/shots/update') && req.body.includes('"refShotId":"shot-1"')),
+  )
+
+  // 缩放预设菜单与连贯预演播放器
+  mouse(harness.window, document.getElementById('zoomLabel') as HTMLElement, 'click', { button: 0 })
+  assert.equal((document.getElementById('zoomMenu') as HTMLElement).hidden, false)
+  mouse(harness.window, document.getElementById('animaticBtn') as HTMLElement, 'click', { button: 0 })
+  assert.equal((document.getElementById('animaticModal') as HTMLElement).hidden, false)
+  assert.match(document.getElementById('animaticCounter')?.textContent || '', /^1 \/ 3$/)
+  mouse(harness.window, document.getElementById('animaticClose') as HTMLElement, 'click', { button: 0 })
+  assert.equal((document.getElementById('animaticModal') as HTMLElement).hidden, true)
+})
+
+test('多轨时间线、导演台、导出前自检、分镜搜索与本地修图全项菜单可用', async (t) => {
+  const harness = boot(t)
+  await harness.waitFor(() => harness.dom.window.document.querySelectorAll('.node').length === 3)
+  const document = harness.dom.window.document
+
+  // 时间线弹窗与调整时长
+  mouse(harness.window, document.getElementById('timelineBtn') as HTMLElement, 'click', { button: 0 })
+  assert.equal((document.getElementById('timelineModal') as HTMLElement).hidden, false)
+  assert.match(document.getElementById('timelineSummary')?.textContent || '', /画面 3 镜/)
+  const plusSec = buttonByText(document.getElementById('timelineTracks') as HTMLElement, '+1s')
+  mouse(harness.window, plusSec, 'click', { button: 0 })
+  await harness.waitFor(() =>
+    harness.requests.some((req) => req.path.includes('/canvas-api/shots/update') && req.body.includes('"duration":4')),
+  )
+  mouse(harness.window, document.getElementById('timelineClose') as HTMLElement, 'click', { button: 0 })
+
+  // 导演台可视化编排并创建视频节点
+  mouse(harness.window, document.getElementById('directorBtn') as HTMLElement, 'click', { button: 0 })
+  assert.equal((document.getElementById('directorModal') as HTMLElement).hidden, false)
+  mouse(harness.window, buttonByText(document.getElementById('directorGrid') as HTMLElement, '特写'), 'click', { button: 0 })
+  assert.match((document.getElementById('directorPreview') as HTMLTextAreaElement).value, /特写/)
+  mouse(harness.window, document.getElementById('directorCreateVideo') as HTMLElement, 'click', { button: 0 })
+  await harness.waitFor(() =>
+    harness.requests.some((req) => req.path === '/canvas-api/shots' && req.body.includes('"type":"video"')),
+  )
+
+  // 导出前自检摘要
+  mouse(harness.window, document.getElementById('exportFilmBtn') as HTMLElement, 'click', { button: 0 })
+  assert.equal((document.getElementById('renderPreflight') as HTMLElement).hidden, false)
+  assert.match(document.getElementById('renderPreflight')?.textContent || '', /导出自检：有效画面 2 镜/)
+  mouse(harness.window, document.getElementById('renderClose') as HTMLElement, 'click', { button: 0 })
+
+  // 分镜抽屉搜索过滤
+  mouse(harness.window, document.getElementById('toggleDrawer') as HTMLElement, 'click', { button: 0 })
+  const searchInput = document.getElementById('storyboardSearch') as HTMLInputElement
+  searchInput.value = '便利店'
+  searchInput.dispatchEvent(new harness.window.Event('input', { bubbles: true }))
+  assert.equal(document.querySelectorAll('.strip-card').length, 1)
+
+  // 本地修图菜单含新增的智能多尺寸与封面文字标注
+  const node1 = document.querySelector('.node[data-id="shot-1"]') as HTMLElement
+  mouse(harness.window, node1, 'mousedown', { button: 0 })
+  mouse(harness.window, node1.querySelector('button[aria-label="AI 修图"]') as HTMLButtonElement, 'click', { button: 0 })
+  const retouchMenu = document.getElementById('menu')?.textContent || ''
+  assert.match(retouchMenu, /智能多尺寸（4 比例）/)
+  assert.match(retouchMenu, /封面文字标注/)
+
+  // 导出项目备份 JSON 触发下载 Blob
+  mouse(harness.window, document.getElementById('projectMenuBtn') as HTMLElement, 'click', { button: 0 })
+  mouse(harness.window, document.getElementById('exportProjectJson') as HTMLElement, 'click', { button: 0 })
+  assert.ok(harness.blobs.length >= 1, '导出项目 JSON 应生成下载 Blob')
 })

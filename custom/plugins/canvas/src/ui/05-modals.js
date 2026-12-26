@@ -388,11 +388,65 @@ function drawRetouchPreview() {
     ctx.restore()
     return
   }
+  if (rt.mode === 'multiSize') {
+    drawFittedRatio(ctx, canvas, img, 1280, 720, rt.fitMode)
+    return
+  }
+  if (rt.mode === 'label') {
+    canvas.width = w
+    canvas.height = h
+    ctx.drawImage(img, 0, 0, w, h)
+    var text = String(rt.labelText || '').trim()
+    if (text) {
+      var fontPx = Math.max(24, Math.round(Math.min(w, h) * (rt.fontScale / 100)))
+      ctx.font = '700 ' + fontPx + 'px "PingFang SC", "Microsoft YaHei", sans-serif'
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      var yPos = rt.labelPos === 'top' ? fontPx * 1.15 : rt.labelPos === 'center' ? h / 2 : h - fontPx * 1.15
+      if (rt.labelBg) {
+        var boxH = Math.round(fontPx * 1.6)
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.56)'
+        ctx.fillRect(0, yPos - boxH / 2, w, boxH)
+      }
+      ctx.lineWidth = Math.max(3, Math.round(fontPx / 10))
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.78)'
+      ctx.fillStyle = '#ffffff'
+      ctx.strokeText(text, w / 2, yPos, w - 32)
+      ctx.fillText(text, w / 2, yPos, w - 32)
+    }
+    return
+  }
   canvas.width = w
   canvas.height = h
   ctx.filter = 'brightness(' + rt.brightness + '%) contrast(' + rt.contrast + '%) saturate(' + rt.saturate + '%)'
   ctx.drawImage(img, 0, 0, w, h)
   ctx.filter = 'none'
+}
+
+/** 按指定目标画幅绘制图片：blur 为毛玻璃背景填充，cover 为居中裁切。 */
+function drawFittedRatio(ctx, canvas, img, targetW, targetH, fitMode) {
+  canvas.width = targetW
+  canvas.height = targetH
+  var iw = img.naturalWidth || img.width
+  var ih = img.naturalHeight || img.height
+  if (fitMode === 'blur') {
+    var bgScale = Math.max(targetW / iw, targetH / ih)
+    var bw = iw * bgScale
+    var bh = ih * bgScale
+    ctx.save()
+    ctx.filter = 'blur(26px) brightness(0.72)'
+    ctx.drawImage(img, (targetW - bw) / 2, (targetH - bh) / 2, bw, bh)
+    ctx.restore()
+    var fgScale = Math.min(targetW / iw, targetH / ih)
+    var fw = iw * fgScale
+    var fh = ih * fgScale
+    ctx.drawImage(img, (targetW - fw) / 2, (targetH - fh) / 2, fw, fh)
+  } else {
+    var coverScale = Math.max(targetW / iw, targetH / ih)
+    var cw = iw * coverScale
+    var ch = ih * coverScale
+    ctx.drawImage(img, (targetW - cw) / 2, (targetH - ch) / 2, cw, ch)
+  }
 }
 
 function buildRetouchControls() {
@@ -436,6 +490,68 @@ function buildRetouchControls() {
     host.appendChild(el('p', 'drawer-note', '将按绿色虚线把当前图片等分为 4 张独立图片节点（左上 / 右上 / 左下 / 右下），适合四宫格分镜拆图。'))
     return
   }
+  if (rt.mode === 'multiSize') {
+    var modeRow = el('div', 'chips')
+    ;[['blur', '毛玻璃填充（不裁主体）'], ['cover', '居中铺满裁切']].forEach(function (pair) {
+      var btn = el('button', 'chip' + (rt.fitMode === pair[0] ? ' on' : ''), pair[1])
+      btn.type = 'button'
+      btn.addEventListener('click', function () {
+        rt.fitMode = pair[0]
+        buildRetouchControls()
+        drawRetouchPreview()
+      })
+      modeRow.appendChild(btn)
+    })
+    host.appendChild(modeRow)
+    host.appendChild(el('p', 'drawer-note', '一键在画布新增 4 个节点：16:9 横屏（1280×720）、9:16 竖屏（720×1280）、1:1 方形（1024×1024）、3:4 封面（900×1200）。'))
+    return
+  }
+  if (rt.mode === 'label') {
+    var txt = document.createElement('input')
+    txt.placeholder = '输入封面大标题或角标文字…'
+    txt.value = rt.labelText || ''
+    txt.addEventListener('input', function () {
+      rt.labelText = txt.value
+      drawRetouchPreview()
+    })
+    host.appendChild(txt)
+    var posRow = el('div', 'chips')
+    ;[['top', '顶部'], ['center', '居中'], ['bottom', '底部']].forEach(function (pair) {
+      var btn = el('button', 'chip' + (rt.labelPos === pair[0] ? ' on' : ''), pair[1])
+      btn.type = 'button'
+      btn.addEventListener('click', function () {
+        rt.labelPos = pair[0]
+        buildRetouchControls()
+        drawRetouchPreview()
+      })
+      posRow.appendChild(btn)
+    })
+    var bgBtn = el('button', 'chip' + (rt.labelBg ? ' on' : ''), '半透明底条')
+    bgBtn.type = 'button'
+    bgBtn.addEventListener('click', function () {
+      rt.labelBg = !rt.labelBg
+      buildRetouchControls()
+      drawRetouchPreview()
+    })
+    posRow.appendChild(bgBtn)
+    host.appendChild(posRow)
+    var scaleWrap = el('label', 'retouch-slider')
+    var scaleTitle = el('span', '', '字号比例：' + rt.fontScale + '%')
+    var scaleInput = document.createElement('input')
+    scaleInput.type = 'range'
+    scaleInput.min = '4'
+    scaleInput.max = '14'
+    scaleInput.value = String(rt.fontScale)
+    scaleInput.addEventListener('input', function () {
+      rt.fontScale = Number(scaleInput.value)
+      scaleTitle.textContent = '字号比例：' + rt.fontScale + '%'
+      drawRetouchPreview()
+    })
+    scaleWrap.appendChild(scaleTitle)
+    scaleWrap.appendChild(scaleInput)
+    host.appendChild(scaleWrap)
+    return
+  }
   ;[['brightness', '亮度'], ['contrast', '对比度'], ['saturate', '饱和度']].forEach(function (pair) {
     var wrap = el('label', 'retouch-slider')
     var title = el('span', '', pair[1] + '：' + rt[pair[0]] + '%')
@@ -458,7 +574,13 @@ function buildRetouchControls() {
 async function openRetouchModal(shot, mode) {
   var assetId = mediaAsset(shot)
   if (!assetId) return
-  var titles = { crop: '本地修图 · 裁剪与旋转', grid: '本地修图 · 2×2 宫格切分', color: '本地修图 · 图片调色' }
+  var titles = {
+    crop: '本地修图 · 裁剪与旋转',
+    grid: '本地修图 · 2×2 宫格切分',
+    color: '本地修图 · 图片调色',
+    multiSize: '本地修图 · 智能多尺寸（4 比例）',
+    label: '本地修图 · 封面文字标注',
+  }
   state.retouch = {
     shot: shot,
     mode: mode,
@@ -469,9 +591,15 @@ async function openRetouchModal(shot, mode) {
     brightness: 100,
     contrast: 100,
     saturate: 100,
+    fitMode: 'blur',
+    labelText: shot.text || '点击输入封面标题',
+    labelPos: 'bottom',
+    labelBg: true,
+    fontScale: 8,
   }
   q('retouchTitle').textContent = titles[mode] || '本地修图'
-  q('retouchApply').textContent = mode === 'grid' ? '拆分为 4 个节点' : '保存到画布'
+  q('retouchApply').textContent =
+    mode === 'grid' ? '拆分为 4 个节点' : mode === 'multiSize' ? '生成 4 种尺寸节点' : '保存到画布'
   q('retouchApply').disabled = true
   buildRetouchControls()
   q('retouchModal').hidden = false
@@ -532,8 +660,34 @@ async function applyRetouch() {
       toast('已切分为 4 个独立图片节点')
       return
     }
+    if (rt.mode === 'multiSize') {
+      var presets = [
+        ['16x9', 1280, 720, '16:9'],
+        ['9x16', 720, 1280, '9:16'],
+        ['1x1', 1024, 1024, '1:1'],
+        ['3x4', 900, 1200, '3:4'],
+      ]
+      for (var p = 0; p < presets.length; p += 1) {
+        var mc = document.createElement('canvas')
+        drawFittedRatio(mc.getContext('2d'), mc, rt.image, presets[p][1], presets[p][2], rt.fitMode)
+        var col2 = p % 2
+        var row2 = Math.floor(p / 2)
+        var nodeAdded = await uploadCanvasSlice(
+          mc,
+          'size-' + presets[p][0] + '.png',
+          rt.shot.x + NODE_WIDTH + 80 + col2 * (NODE_WIDTH + 40),
+          rt.shot.y + row2 * (NODE_HEIGHT + 30),
+        )
+        await patchShot(nodeAdded.id, { params: { ratio: presets[p][3] } })
+        state.shots.push(nodeAdded)
+      }
+      renderNodes()
+      closeRetouchModal()
+      toast('已生成 4 种尺寸节点（16:9 / 9:16 / 1:1 / 3:4）')
+      return
+    }
     var canvas = q('retouchCanvas')
-    var suffix = rt.mode === 'crop' ? 'cropped' : 'graded'
+    var suffix = rt.mode === 'crop' ? 'cropped' : rt.mode === 'label' ? 'labeled' : 'graded'
     var saved = await uploadCanvasSlice(canvas, suffix + '.png', rt.shot.x + NODE_WIDTH + 80, rt.shot.y)
     state.shots.push(saved)
     renderNodes()
@@ -544,6 +698,337 @@ async function applyRetouch() {
     toast('保存修图失败：' + error.message, true)
   } finally {
     btn.disabled = false
+  }
+}
+
+/** 将当前多选的 2~4 张图片节点合成为一张宫格/横向拼图并上传为新节点。 */
+async function collageSelectedShots() {
+  var picked = state.shots.filter(function (shot) {
+    return isSelected(shot.id) && typeOf(shot) === 'image' && Boolean(mediaAsset(shot))
+  }).slice(0, 4)
+  if (picked.length < 2) {
+    toast('请至少选中 2 个已有图片素材的图片节点后再拼图', true)
+    return
+  }
+  try {
+    var imgs = []
+    for (var i = 0; i < picked.length; i += 1) {
+      imgs.push(await loadImageElement(assetUrl(mediaAsset(picked[i]))))
+    }
+    var cols = picked.length <= 2 ? 2 : 2
+    var rows = picked.length <= 2 ? 1 : 2
+    var cellW = 640
+    var cellH = 640
+    var canvas = document.createElement('canvas')
+    canvas.width = cols * cellW
+    canvas.height = rows * cellH
+    var ctx = canvas.getContext('2d')
+    ctx.fillStyle = '#141413'
+    ctx.fillRect(0, 0, canvas.width, canvas.height)
+    imgs.forEach(function (img, idx) {
+      var col = idx % cols
+      var row = Math.floor(idx / cols)
+      var tile = document.createElement('canvas')
+      drawFittedRatio(tile.getContext('2d'), tile, img, cellW - 12, cellH - 12, 'cover')
+      ctx.drawImage(tile, col * cellW + 6, row * cellH + 6)
+    })
+    var last = picked[picked.length - 1]
+    var created = await uploadCanvasSlice(canvas, 'collage-' + picked.length + '.png', last.x + NODE_WIDTH + 80, last.y)
+    state.shots.push(created)
+    renderNodes()
+    selectOnly(created.id)
+    toast('已生成 ' + picked.length + ' 图拼接新节点')
+  } catch (error) {
+    toast('多图拼图失败：' + error.message, true)
+  }
+}
+
+/* ---------- 轻量多轨时间线编排 ---------- */
+
+function openTimelineModal() {
+  if (!state.project) {
+    toast('请先新建项目', true)
+    return
+  }
+  renderTimeline()
+  q('timelineModal').hidden = false
+}
+
+function renderTimeline() {
+  var host = q('timelineTracks')
+  if (!host) return
+  host.textContent = ''
+  var items = orderedShots()
+  var visuals = items.filter(function (s) {
+    var t = typeOf(s)
+    return t === 'image' || t === 'video'
+  })
+  var audios = items.filter(function (s) { return typeOf(s) === 'audio' })
+  if (!visuals.length && !audios.length) {
+    host.appendChild(el('div', 'empty-note', '当前画布没有画面或音频镜头。'))
+    q('timelineSummary').textContent = '0 镜 · 0s'
+    return
+  }
+  var totalSec = 0
+  visuals.forEach(function (s) { totalSec += Number(s.duration || (typeOf(s) === 'video' ? 6 : 3)) })
+  var missing = visuals.filter(function (s) { return !mediaAsset(s) }).length
+  q('timelineSummary').textContent =
+    '画面 ' + visuals.length + ' 镜 · 旁白 ' + audios.length + ' 条 · 总时长 ' + totalSec + 's' +
+    (missing ? ' · 缺素材 ' + missing + ' 镜' : '')
+
+  var vRow = el('div', 'tl-row')
+  vRow.appendChild(el('div', 'tl-label', '画面轨'))
+  visuals.forEach(function (shot, index) {
+    var dur = Number(shot.duration || (typeOf(shot) === 'video' ? 6 : 3))
+    var clip = el('div', 'tl-clip' + (isSelected(shot.id) ? ' on' : '') + (!mediaAsset(shot) ? ' missing' : ''))
+    clip.style.width = Math.max(128, Math.min(340, dur * 28)) + 'px'
+    clip.appendChild(el('div', 'tl-clip-title', '#' + (index + 1) + ' ' + shotLine(shot)))
+    var ctrl = el('div', 'tl-clip-controls')
+    var leftBtn = el('button', '', '←')
+    leftBtn.type = 'button'
+    leftBtn.disabled = index === 0
+    leftBtn.addEventListener('click', function (e) {
+      e.stopPropagation()
+      moveShotBy(shot.id, -1).then(renderTimeline)
+    })
+    var minusBtn = el('button', '', '-1s')
+    minusBtn.type = 'button'
+    minusBtn.addEventListener('click', function (e) {
+      e.stopPropagation()
+      patchShot(shot.id, { duration: Math.max(1, dur - 1) }).then(renderTimeline)
+    })
+    var plusBtn = el('button', '', '+1s')
+    plusBtn.type = 'button'
+    plusBtn.addEventListener('click', function (e) {
+      e.stopPropagation()
+      patchShot(shot.id, { duration: Math.min(60, dur + 1) }).then(renderTimeline)
+    })
+    var rightBtn = el('button', '', '→')
+    rightBtn.type = 'button'
+    rightBtn.disabled = index === visuals.length - 1
+    rightBtn.addEventListener('click', function (e) {
+      e.stopPropagation()
+      moveShotBy(shot.id, 1).then(renderTimeline)
+    })
+    ctrl.appendChild(leftBtn)
+    ctrl.appendChild(el('span', '', dur + 's'))
+    ctrl.appendChild(minusBtn)
+    ctrl.appendChild(plusBtn)
+    ctrl.appendChild(rightBtn)
+    clip.appendChild(ctrl)
+    clip.addEventListener('click', function () {
+      selectOnly(shot.id)
+      renderTimeline()
+    })
+    vRow.appendChild(clip)
+  })
+  host.appendChild(vRow)
+
+  if (audios.length) {
+    var aRow = el('div', 'tl-row')
+    aRow.appendChild(el('div', 'tl-label', '旁白轨'))
+    audios.forEach(function (shot) {
+      var dur = Number(shot.duration || 3)
+      var clip = el('div', 'tl-clip audio' + (isSelected(shot.id) ? ' on' : ''))
+      clip.style.width = Math.max(120, Math.min(320, dur * 28)) + 'px'
+      clip.appendChild(el('div', 'tl-clip-title', '🔊 ' + shotLine(shot)))
+      var src = shot.refShotId ? shotById(shot.refShotId) : null
+      clip.appendChild(el('div', 'tl-clip-controls', dur + 's' + (src ? ' · 绑 #' + src.seq : '')))
+      clip.addEventListener('click', function () {
+        selectOnly(shot.id)
+        renderTimeline()
+      })
+      aRow.appendChild(clip)
+    })
+    host.appendChild(aRow)
+  }
+}
+
+/* ---------- 导演台（景别 / 视角 / 运镜 / 光影可视化编排） ---------- */
+
+var DIRECTOR_OPTIONS = [
+  ['shot', '景别', ['远景', '全景', '中景', '近景', '特写', '微距']],
+  ['angle', '视角', ['平视', '仰拍', '俯拍', '航拍', '过肩视角']],
+  ['move', '运镜', ['固定机位', '缓慢推近', '平稳拉远', '环绕运镜', '跟随拍摄', '横摇镜头']],
+  ['light', '光影氛围', ['自然日光', '黄金时刻逆光', '影棚柔光', '雨夜霓虹冷调', '电影感暗调']],
+]
+
+var directorState = { shot: '中景', angle: '平视', move: '缓慢推近', light: '电影感暗调' }
+
+function updateDirectorPreview() {
+  var subj = (q('directorSubject').value || '').trim()
+  var parts = [directorState.shot, directorState.angle, subj || '画面主体清晰居中', directorState.move, directorState.light]
+  q('directorPreview').value = parts.filter(Boolean).join('，')
+}
+
+function openDirectorModal() {
+  var host = q('directorGrid')
+  host.textContent = ''
+  DIRECTOR_OPTIONS.forEach(function (group) {
+    var row = el('div', 'director-row')
+    row.appendChild(el('span', '', group[1]))
+    var chips = el('div', 'chips')
+    group[2].forEach(function (label) {
+      var btn = el('button', 'chip' + (directorState[group[0]] === label ? ' on' : ''), label)
+      btn.type = 'button'
+      btn.addEventListener('click', function () {
+        directorState[group[0]] = label
+        openDirectorModal()
+      })
+      chips.appendChild(btn)
+    })
+    row.appendChild(chips)
+    host.appendChild(row)
+  })
+  updateDirectorPreview()
+  q('directorModal').hidden = false
+}
+
+async function applyDirectorToSelected() {
+  if (!state.selected.length) {
+    toast('请先在画布选中一个节点', true)
+    return
+  }
+  var prompt = q('directorPreview').value.trim()
+  if (!prompt) return
+  var id = state.selected[state.selected.length - 1]
+  await patchShot(id, { prompt: prompt })
+  renderNodes()
+  q('directorModal').hidden = true
+  toast('已把导演台镜头语言写入选中节点')
+}
+
+async function createNodeFromDirector(type) {
+  if (!state.project) {
+    toast('请先新建项目', true)
+    return
+  }
+  var prompt = q('directorPreview').value.trim()
+  var x = 160
+  if (state.shots.length) x = Math.max.apply(null, state.shots.map(function (s) { return s.x })) + NODE_WIDTH + 80
+  var shot = await createNodeAt(type, x, 120, { prompt: prompt })
+  if (shot) {
+    q('directorModal').hidden = true
+    toast('已创建' + (type === 'video' ? '视频' : '图片') + '节点')
+  }
+}
+
+/* ---------- 分镜连贯预演播放器（声画同步 Animatic Preview） ---------- */
+
+function stopAnimaticTimer() {
+  if (state.animatic && state.animatic.timer) {
+    window.clearTimeout(state.animatic.timer)
+    state.animatic.timer = 0
+  }
+}
+
+function closeAnimatic() {
+  stopAnimaticTimer()
+  var vid = q('animaticVideo')
+  if (vid && vid.src && typeof vid.pause === 'function') {
+    try { vid.pause() } catch (error) { /* jsdom 未实现媒体 pause */ }
+  }
+  var aud = q('animaticAudio')
+  if (aud && aud.src && typeof aud.pause === 'function') {
+    try { aud.pause() } catch (error) { /* jsdom 未实现媒体 pause */ }
+  }
+  if (q('animaticModal')) q('animaticModal').hidden = true
+  state.animatic.playing = false
+}
+
+function openAnimatic() {
+  var visualShots = orderedShots().filter(function (shot) {
+    var t = typeOf(shot)
+    return t === 'image' || t === 'video'
+  })
+  if (!visualShots.length) {
+    toast('当前画布没有可预演的图片或视频镜头', true)
+    return
+  }
+  state.animatic = { items: visualShots, index: 0, playing: true, muted: state.animatic.muted || false, timer: 0 }
+  q('animaticModal').hidden = false
+  renderAnimaticFrame()
+}
+
+function renderAnimaticFrame() {
+  stopAnimaticTimer()
+  var items = state.animatic.items
+  if (!items.length) return
+  var idx = Math.max(0, Math.min(state.animatic.index, items.length - 1))
+  state.animatic.index = idx
+  var shot = items[idx]
+  var type = typeOf(shot)
+  var assetId = mediaAsset(shot)
+  var img = q('animaticImage')
+  var vid = q('animaticVideo')
+  var aud = q('animaticAudio')
+  var empty = q('animaticEmpty')
+  var sub = q('animaticSubtitle')
+
+  img.hidden = true
+  vid.hidden = true
+  empty.hidden = true
+  if (vid.src && typeof vid.pause === 'function') {
+    try { vid.pause() } catch (error) { /* jsdom 未实现媒体 pause */ }
+  }
+  if (aud && aud.src && typeof aud.pause === 'function') {
+    try { aud.pause() } catch (error) { /* jsdom 未实现媒体 pause */ }
+  }
+
+  var muted = Boolean(state.animatic.muted)
+  vid.muted = muted
+  if (q('animaticMute')) q('animaticMute').textContent = muted ? '已静音' : '声音开'
+
+  if (!assetId) {
+    empty.hidden = false
+    empty.textContent = '镜头 #' + (idx + 1) + ' 尚未生成素材：' + shotLine(shot)
+  } else if (type === 'video') {
+    vid.hidden = false
+    vid.src = assetUrl(assetId)
+    if (state.animatic.playing && typeof vid.play === 'function') {
+      try { var p = vid.play(); if (p && p.catch) p.catch(function () {}) } catch (error) { /* 忽略自动播放限制 */ }
+    }
+  } else {
+    img.hidden = false
+    img.src = assetUrl(assetId)
+  }
+
+  var linkedAudio = state.shots.find(function (s) {
+    return typeOf(s) === 'audio' && s.refShotId === shot.id
+  })
+  if (aud && linkedAudio && mediaAsset(linkedAudio) && !muted) {
+    aud.src = assetUrl(mediaAsset(linkedAudio))
+    aud.muted = false
+    if (state.animatic.playing && typeof aud.play === 'function') {
+      try { var ap = aud.play(); if (ap && ap.catch) ap.catch(function () {}) } catch (error) { /* 忽略自动播放限制 */ }
+    }
+  }
+
+  var caption = (shot.text || '').trim() || (linkedAudio && linkedAudio.text ? linkedAudio.text.trim() : '')
+  if (caption) {
+    sub.hidden = false
+    sub.textContent = caption
+  } else {
+    sub.hidden = true
+  }
+
+  var durationSec = Number(shot.duration || (type === 'video' ? 6 : 3))
+  q('animaticCounter').textContent = (idx + 1) + ' / ' + items.length
+  q('animaticHint').textContent = nodeName(shot) + ' · ' + durationSec + 's'
+  q('animaticToggle').textContent = state.animatic.playing ? '暂停' : '播放'
+  q('animaticBarFill').style.width = Math.round(((idx + 1) / items.length) * 100) + '%'
+
+  if (state.animatic.playing) {
+    state.animatic.timer = window.setTimeout(function () {
+      if (!state.animatic.playing) return
+      if (state.animatic.index + 1 < items.length) {
+        state.animatic.index += 1
+        renderAnimaticFrame()
+      } else {
+        state.animatic.playing = false
+        q('animaticToggle').textContent = '重播'
+      }
+    }, Math.max(1200, Math.min(durationSec * 1000, 12000)))
   }
 }
 
@@ -573,6 +1058,19 @@ function exportFilm() {
     opt.value = assetId
     bgmSelect.appendChild(opt)
   })
+  var preflight = q('renderPreflight')
+  if (preflight) {
+    var visuals = orderedShots().filter(function (s) { return s.type === 'image' || s.type === 'video' })
+    var readyVisuals = visuals.filter(function (s) { return Boolean(mediaAsset(s)) })
+    var missingCount = visuals.length - readyVisuals.length
+    var totalSec = readyVisuals.reduce(function (sum, s) { return sum + Number(s.duration || (s.type === 'video' ? 6 : 3)) }, 0)
+    var audioCount = state.shots.filter(function (s) { return s.type === 'audio' && Boolean(mediaAsset(s)) }).length
+    preflight.hidden = false
+    preflight.textContent =
+      '导出自检：有效画面 ' + readyVisuals.length + ' 镜 · 预计 ' + totalSec + 's · 可用配音 ' + audioCount + ' 条' +
+      (missingCount ? ' · 跳过无素材 ' + missingCount + ' 镜' : '')
+    preflight.className = 'story-summary' + (!readyVisuals.length || missingCount ? ' has-warn' : '')
+  }
   q('renderModal').hidden = false
 }
 

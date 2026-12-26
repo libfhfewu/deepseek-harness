@@ -94,6 +94,8 @@ function buildNode(shot) {
   node.dataset.id = shot.id
   node.dataset.type = type
   node.dataset.status = shot.status
+  var ratioVal = paramsOf(shot).ratio || ''
+  if (ratioVal && ratioVal !== 'auto') node.dataset.ratio = ratioVal
   node.style.left = shot.x + 'px'
   node.style.top = shot.y + 'px'
 
@@ -117,12 +119,25 @@ function buildNode(shot) {
   cap.appendChild(el('span', 'type-chip ' + type, TYPE_INFO[type].short))
   cap.appendChild(el('strong', '', nodeName(shot)))
   cap.appendChild(el('span', 'badge ' + STATUS_CLASS[shot.status], STATUS_TEXT[shot.status] || shot.status))
+  var inspectBtn = el('button', 'cap-inspect', '⚙')
+  inspectBtn.type = 'button'
+  inspectBtn.title = '在右侧宽屏属性检查器中编辑'
+  inspectBtn.addEventListener('mousedown', function (event) { event.stopPropagation() })
+  inspectBtn.addEventListener('click', function (event) {
+    event.stopPropagation()
+    selectOnly(shot.id)
+    setDrawer(true)
+    setDrawerPane('inspector')
+  })
+  cap.appendChild(inspectBtn)
   node.appendChild(cap)
 
   var card = el('div', 'node-card')
-  card.appendChild(buildMedia(shot, type))
+  var mediaEl = buildMedia(shot, type)
+  card.appendChild(mediaEl)
   card.appendChild(buildBody(shot, type))
   node.appendChild(card)
+  node.appendChild(buildTools(shot, type))
 
   node.addEventListener('mousedown', function (event) {
     if (event.button !== 0) return
@@ -139,6 +154,14 @@ function buildNode(shot) {
     openMenu(event.clientX - rect.left, event.clientY - rect.top, shot)
   })
   cap.addEventListener('mousedown', function (event) { startDrag(event, shot) })
+  // 画面主体区域也支持直接拖拽移动节点，避免用户必须瞄准顶部细标题栏。
+  mediaEl.addEventListener('mousedown', function (event) {
+    if (event.button !== 0 || state.spacePan || event.shiftKey || event.metaKey || event.ctrlKey) return
+    var tag = event.target && event.target.tagName
+    if (tag === 'BUTTON' || tag === 'VIDEO' || tag === 'AUDIO' || tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return
+    if (!isSelected(shot.id)) selectOnly(shot.id)
+    startDrag(event, shot)
+  })
   return node
 }
 
@@ -167,7 +190,6 @@ function buildMedia(shot, type) {
   else if (type === 'subject') buildSubjectMedia(media, shot)
   else buildPlainMedia(media, shot)
   if (shot.status === 'generating') media.appendChild(buildProgress(shot))
-  media.appendChild(buildTools(shot, type))
   return media
 }
 
@@ -419,6 +441,22 @@ function promptField(parent, shot, label, placeholder) {
   area.placeholder = placeholder
   area.addEventListener('change', function () { patchShot(shot.id, { prompt: area.value }) })
   parent.appendChild(area)
+  var type = typeOf(shot)
+  if (type === 'image' || type === 'video') {
+    var pills = el('div', 'prompt-pills')
+    var words = type === 'video' ? VIDEO_PROMPT_PILLS : IMAGE_PROMPT_PILLS
+    words.forEach(function (word) {
+      var btn = el('button', 'pill-tag', '+ ' + word)
+      btn.type = 'button'
+      btn.addEventListener('mousedown', function (event) { event.stopPropagation() })
+      btn.addEventListener('click', function (event) {
+        event.stopPropagation()
+        appendPromptPill(shot, word, area)
+      })
+      pills.appendChild(btn)
+    })
+    parent.appendChild(pills)
+  }
 }
 
 function textField(parent, shot, label, placeholder) {
@@ -791,18 +829,62 @@ function buildActions(shot, type) {
 }
 /* ---------- 连线与选择 ---------- */
 
+function hideEdgeDelete() {
+  var btn = q('edgeDeleteBtn')
+  if (btn) btn.hidden = true
+  state.hoveredEdgeTargetId = ''
+}
+
+function showEdgeDeleteFor(source, shot) {
+  var btn = q('edgeDeleteBtn')
+  if (!btn) return
+  var midWorldX = (source.x + NODE_WIDTH + shot.x) / 2
+  var midWorldY = (source.y + PORT_Y + shot.y + PORT_Y) / 2
+  var sx = midWorldX * state.zoom + state.panX
+  var sy = midWorldY * state.zoom + state.panY
+  btn.style.left = sx + 'px'
+  btn.style.top = sy + 'px'
+  btn.hidden = false
+  state.hoveredEdgeTargetId = shot.id
+}
+
 function renderLinks() {
   var svg = q('links')
   var temp = q('tempLink')
-  while (svg.firstChild && svg.firstChild !== temp) svg.removeChild(svg.firstChild)
+  Array.prototype.slice.call(svg.querySelectorAll('path.edge, path.edge-hit')).forEach(function (edge) {
+    svg.removeChild(edge)
+  })
+  hideEdgeDelete()
   state.shots.forEach(function (shot) {
     var source = shot.refShotId ? shotById(shot.refShotId) : null
     if (!source) return
+    var active = isSelected(shot.id) || isSelected(source.id)
+    var d = curve(source.x + NODE_WIDTH, source.y + PORT_Y, shot.x, shot.y + PORT_Y)
     var path = document.createElementNS('http://www.w3.org/2000/svg', 'path')
-    path.setAttribute('class', 'edge' + (isSelected(shot.id) || isSelected(source.id) ? ' active' : ''))
-    path.setAttribute('d', curve(source.x + NODE_WIDTH, source.y + 108, shot.x, shot.y + 108))
+    path.setAttribute('class', 'edge' + (active ? ' active' : ''))
+    path.setAttribute('marker-end', active ? 'url(#arrowHeadActive)' : 'url(#arrowHead)')
+    path.setAttribute('d', d)
     svg.insertBefore(path, temp)
+
+    var hit = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+    hit.setAttribute('class', 'edge-hit')
+    hit.setAttribute('d', d)
+    hit.addEventListener('mouseenter', function () {
+      path.classList.add('active')
+      path.setAttribute('marker-end', 'url(#arrowHeadActive)')
+      showEdgeDeleteFor(source, shot)
+    })
+    hit.addEventListener('mouseleave', function (event) {
+      if (event.relatedTarget === q('edgeDeleteBtn')) return
+      if (!active) {
+        path.classList.remove('active')
+        path.setAttribute('marker-end', 'url(#arrowHead)')
+      }
+      hideEdgeDelete()
+    })
+    svg.insertBefore(hit, temp)
   })
+  if (typeof renderMinimap === 'function') renderMinimap()
 }
 
 function curve(x1, y1, x2, y2) {
@@ -818,6 +900,10 @@ function renderSelection() {
   })
   measureNodes()
   renderLinks()
+  if (typeof updateMultiBar === 'function') updateMultiBar()
+  if (typeof renderInspector === 'function' && !q('drawer').hidden && state.drawerPane === 'inspector') {
+    renderInspector()
+  }
 }
 
 function selectOnly(id) {

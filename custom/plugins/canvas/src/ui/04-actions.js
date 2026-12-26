@@ -49,9 +49,36 @@ function renderEmpty() {
     return
   }
   empty.hidden = false
-  empty.textContent = state.project
-    ? '这张画布还没有节点。点「＋ 新建节点」，或在空白处双击。'
-    : '还没有项目。点「新建项目」开始一张视频创作画布。'
+  empty.textContent = ''
+  var card = el('div', 'empty-card')
+  if (!state.project) {
+    card.appendChild(el('h3', '', '开始你的第一个视频项目'))
+    card.appendChild(el('p', '', '新建项目后，你可以一键铺开工作流模板、用 AI 生成分镜，或自由拼装多模态节点。'))
+    var row0 = el('div', 'empty-actions')
+    var createBtn = el('button', 'primary', '新建项目')
+    createBtn.type = 'button'
+    createBtn.addEventListener('click', createProject)
+    row0.appendChild(createBtn)
+    card.appendChild(row0)
+  } else {
+    card.appendChild(el('h3', '', '这张画布还是空的'))
+    card.appendChild(el('p', '', '推荐先套用一套工作流模板，或用一句话让 AI 帮你拆出分镜草稿。'))
+    var row1 = el('div', 'empty-actions')
+    var tplBtn = el('button', 'primary', '从工作流模板开始')
+    tplBtn.type = 'button'
+    tplBtn.addEventListener('click', openTemplateModal)
+    var planBtn = el('button', '', 'AI 一句话分镜')
+    planBtn.type = 'button'
+    planBtn.addEventListener('click', openPlan)
+    var addBtn = el('button', 'ghost', '新建图片节点')
+    addBtn.type = 'button'
+    addBtn.addEventListener('click', addShotAtRight)
+    row1.appendChild(tplBtn)
+    row1.appendChild(planBtn)
+    row1.appendChild(addBtn)
+    card.appendChild(row1)
+  }
+  empty.appendChild(card)
 }
 
 async function askTitle(title, value) {

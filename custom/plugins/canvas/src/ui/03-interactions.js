@@ -136,12 +136,15 @@ function startDrag(event, shot) {
 function bindViewport() {
   var viewport = q('viewport')
   viewport.addEventListener('mousedown', function (event) {
+    closeHeaderMenus()
     var target = event.target
-    if (target !== viewport && target.id !== 'links' && target.tagName !== 'svg') return
+    var onCanvas = target === viewport || target.id === 'links' || target.tagName === 'svg'
+    if (!onCanvas && !state.spacePan) return
     closeMenu()
-    if (event.shiftKey) return startMarquee(event)
+    if (event.shiftKey && !state.spacePan) return startMarquee(event)
     if (event.button !== 0) return
-    clearSelection()
+    if (state.spacePan) event.preventDefault()
+    if (!state.spacePan) clearSelection()
     viewport.classList.add('panning')
     var startX = event.clientX
     var startY = event.clientY
@@ -163,7 +166,15 @@ function bindViewport() {
   viewport.addEventListener('wheel', function (event) {
     if (event.target.closest && event.target.closest('.drawer')) return
     event.preventDefault()
-    zoomAt(event.clientX, event.clientY, event.deltaY < 0 ? 1.08 : 1 / 1.08)
+    // Shift+滚轮 或 带明显横向位移的触控板双指滑动执行平移，其余顺滑缩放。
+    if (!event.ctrlKey && !event.metaKey && (event.shiftKey || Math.abs(event.deltaX) > Math.abs(event.deltaY))) {
+      state.panX -= event.deltaX || event.deltaY
+      state.panY -= event.shiftKey ? 0 : event.deltaY
+      applyTransform()
+      return
+    }
+    var factor = event.deltaY < 0 ? 1.1 : 1 / 1.1
+    zoomAt(event.clientX, event.clientY, factor)
   }, { passive: false })
   viewport.addEventListener('dblclick', function (event) {
     var target = event.target
@@ -187,13 +198,21 @@ function bindViewport() {
     var point = toWorld(event.clientX, event.clientY)
     var temp = q('tempLink')
     temp.hidden = false
-    temp.setAttribute('d', curve(from.x + NODE_WIDTH, from.y + 108, point.x, point.y))
+    temp.setAttribute('d', curve(from.x + NODE_WIDTH, from.y + PORT_Y, point.x, point.y))
+    var hovered = event.target.closest ? event.target.closest('.node') : null
+    document.querySelectorAll('.node.link-target').forEach(function (elNode) {
+      elNode.classList.remove('link-target')
+    })
+    if (hovered && hovered.dataset.id !== state.linking.from) hovered.classList.add('link-target')
   })
   window.addEventListener('mouseup', function (event) {
     if (!state.linking) return
     var fromId = state.linking.from
     state.linking = null
     q('tempLink').hidden = true
+    document.querySelectorAll('.node.link-target').forEach(function (elNode) {
+      elNode.classList.remove('link-target')
+    })
     var node = event.target.closest ? event.target.closest('.node') : null
     if (!node || node.dataset.id === fromId) return
     patchShot(node.dataset.id, { refShotId: fromId, refAssetId: '' }).then(function () { renderNodes() })
@@ -321,6 +340,8 @@ function openRetouchMenu(event, shot) {
     ['crop', '裁剪与旋转'],
     ['grid', '2×2 宫格切分'],
     ['color', '图片调色'],
+    ['multiSize', '智能多尺寸（4 比例）'],
+    ['label', '封面文字标注'],
   ].forEach(function (item) {
     menuItem(menu, item[1], function () {
       if (!hasImage) {
@@ -331,7 +352,7 @@ function openRetouchMenu(event, shot) {
     }, { tail: '本地' })
   })
   menu.appendChild(el('div', 'group-title', 'AI 修图（待接入）'))
-  ;['消除笔', '多图融合', '智能多尺寸', '智能打光'].forEach(function (label) {
+  ;['消除笔', '智能打光'].forEach(function (label) {
     menuItem(menu, label, function () {
       toast('「' + label + '」需要接入第三方修图服务后才能使用')
     }, { tail: '待接入', pending: true })
@@ -433,6 +454,12 @@ function openNewMenu(x, y, anchor, side) {
     }
     if (group.action === 'templates') {
       menuItem(menu, group.label, openTemplateModal, { tail: '一键' })
+    }
+    if (group.action === 'director') {
+      menuItem(menu, group.label, openDirectorModal, { tail: '工具' })
+    }
+    if (group.action === 'timeline') {
+      menuItem(menu, group.label, openTimelineModal, { tail: '轨道' })
     }
     if (group.pending) {
       group.pending.forEach(function (entry) {

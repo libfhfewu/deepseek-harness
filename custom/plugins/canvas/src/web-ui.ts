@@ -47,46 +47,113 @@ ${CANVAS_CSS}  </style>
 <body>
   <div class="app">
     <header class="bar">
-      <h1>视频创作画布</h1>
-      <select id="projectSelect" title="选择项目"></select>
-      <button type="button" id="newProject">新建项目</button>
-      <button type="button" id="renameProject" class="ghost">重命名</button>
-      <button type="button" id="deleteProject" class="ghost danger">删除项目</button>
-      <span class="sep"></span>
-      <button type="button" id="addShot" class="primary">＋ 新建节点</button>
-      <button type="button" id="openTemplates" title="一键铺开常用视频创作工作流">工作流模板</button>
-      <button type="button" id="insertAsset">插入素材</button>
-      <span class="group">
-        <button type="button" id="generateSelected">生成选中</button>
-        <button type="button" id="generateAll">生成全部</button>
-        <button type="button" id="autoLayout">自动整理</button>
-      </span>
-      <button type="button" id="aiPlan" title="用一句话生成镜头序列">AI 分镜</button>
-      <button type="button" id="toggleDrawer" title="按镜头顺序查看分镜与生成任务">分镜</button>
-      <button type="button" id="refreshStatus" class="ghost" title="立即拉取生成结果，不会改动节点">刷新状态</button>
-      <button type="button" id="deleteSelected" class="ghost danger">删除选中</button>
-      <span class="spacer"></span>
-      <span class="status" id="capabilityLine"></span>
+      <div class="bar-left">
+        <h1>视频创作画布</h1>
+        <select id="projectSelect" title="选择项目"></select>
+        <div class="pop-wrap">
+          <button type="button" id="projectMenuBtn" class="ghost" aria-expanded="false">项目 ▾</button>
+          <div class="pop-menu" id="projectMenu" hidden>
+            <button type="button" id="newProject">新建项目</button>
+            <button type="button" id="renameProject">重命名当前项目</button>
+            <button type="button" id="exportProjectJson">导出项目备份（JSON）</button>
+            <button type="button" id="importProjectJson">导入项目备份（JSON）</button>
+            <button type="button" id="deleteProject" class="danger">删除当前项目</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="bar-center">
+        <button type="button" id="addShot" class="primary">＋ 新建节点</button>
+        <button type="button" id="openTemplates" title="一键铺开常用视频创作工作流">模板</button>
+        <button type="button" id="directorBtn" title="可视化选景别、运镜与光影生成镜头提示词">导演台</button>
+        <button type="button" id="aiPlan" title="用一句话生成镜头序列">AI 分镜</button>
+        <button type="button" id="timelineBtn" title="打开横向多轨时间线编排镜头与旁白时长">时间线</button>
+        <button type="button" id="animaticBtn" title="按镜头顺序连贯预演画面与台词">预演</button>
+        <button type="button" id="generateAll" title="将所有未生成的镜头加入队列">生成全部</button>
+        <button type="button" id="exportFilmBtn" class="accent" title="把画布镜头合成导出 MP4 成片">导出成片</button>
+      </div>
+
+      <div class="bar-right">
+        <button type="button" id="toggleDrawer" title="按镜头顺序查看分镜与生成任务">分镜</button>
+        <div class="pop-wrap">
+          <button type="button" id="moreMenuBtn" class="ghost" aria-expanded="false">更多 ▾</button>
+          <div class="pop-menu align-right" id="moreMenu" hidden>
+            <button type="button" id="generateSelected">生成选中节点</button>
+            <button type="button" id="insertAsset">从素材库插入</button>
+            <button type="button" id="autoLayout">自动整理排版</button>
+            <button type="button" id="refreshStatus">刷新生成状态</button>
+            <button type="button" id="deleteSelected" class="danger">删除选中节点</button>
+          </div>
+        </div>
+        <span class="cap-pill" id="capabilityLine" title="当前模型配置"></span>
+      </div>
     </header>
+
     <div class="viewport" id="viewport">
       <div class="world" id="world">
         <svg class="links" id="links">
-          <path class="temp" id="tempLink" hidden></path>
+          <defs>
+            <marker id="arrowHead" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="var(--muted)" opacity="0.85"></path>
+            </marker>
+            <marker id="arrowHeadActive" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="var(--primary)"></path>
+            </marker>
+          </defs>
+          <path class="temp" id="tempLink" marker-end="url(#arrowHeadActive)" hidden></path>
         </svg>
         <div id="nodes"></div>
         <div class="guides" id="guides"></div>
       </div>
+
       <div class="marquee" id="marquee" hidden></div>
+      <div class="multi-bar" id="multiBar" hidden>
+        <span class="multi-count" id="multiCount">已选 0 个</span>
+        <button type="button" id="multiChain" title="按序号把选中的节点依次连成参考链">串联连线</button>
+        <button type="button" id="multiCollage" title="把选中的多张图片节点本地拼图合成为一张新节点">多图拼图</button>
+        <button type="button" id="multiAlignLeft">左对齐</button>
+        <button type="button" id="multiAlignTop">顶对齐</button>
+        <button type="button" id="multiSpreadX">水平等距</button>
+        <button type="button" id="multiGenerate" class="primary">生成选中</button>
+        <button type="button" id="multiDelete" class="danger">删除</button>
+      </div>
+      <button type="button" class="edge-delete" id="edgeDeleteBtn" title="断开这条参考连线" hidden>×</button>
       <div class="empty" id="emptyState" hidden></div>
       <div class="menu" id="menu" hidden></div>
       <div class="menu" id="newMenu" hidden></div>
-      <div class="hint">拖空白处平移 · 滚轮缩放 · Shift+拖拽框选 · 拖节点圆点连线 · 双击空白新建 · Delete 删除</div>
-      <div class="floating">
-        <button type="button" id="zoomOut">－</button>
-        <span class="zoom" id="zoomLabel">100%</span>
-        <button type="button" id="zoomIn">＋</button>
-        <button type="button" id="fitView">适应</button>
+
+      <div class="help-badge" tabindex="0" aria-label="画布快捷键说明">
+        <span>?</span>
+        <div class="help-tip">
+          <div><b>拖动卡片 / 空白</b>：挪动节点或平移画布</div>
+          <div><b>Space + 拖拽</b>：任意位置平移视口</div>
+          <div><b>滚轮 / Ctrl+滚轮</b>：缩放画布</div>
+          <div><b>Shift + 拖拽</b>：框选多个节点</div>
+          <div><b>拖圆点到目标</b>：建立参考连线</div>
+          <div><b>双击空白</b>：快速新建图片节点</div>
+          <div><b>Ctrl+Z / D / A</b>：撤销 / 复制 / 全选</div>
+        </div>
       </div>
+
+      <div class="nav-dock">
+        <svg class="minimap" id="minimap" viewBox="0 0 144 90" role="img" aria-label="画布小地图：点击快速跳转视图"></svg>
+        <div class="floating">
+          <button type="button" id="zoomOut" title="缩小">－</button>
+          <button type="button" class="zoom" id="zoomLabel" title="点击选择缩放比例">100%</button>
+          <button type="button" id="zoomIn" title="放大">＋</button>
+          <button type="button" id="fitView" title="适应画布（F）">适应</button>
+          <div class="zoom-menu" id="zoomMenu" hidden>
+            <button type="button" data-zoom="0.25">25% 总览</button>
+            <button type="button" data-zoom="0.5">50%</button>
+            <button type="button" data-zoom="1">100% 标准</button>
+            <button type="button" data-zoom="1.5">150%</button>
+            <button type="button" data-zoom="2">200% 细节</button>
+            <button type="button" data-zoom="fit">适应全部（F）</button>
+            <button type="button" data-zoom="selection">聚焦选中（Shift+2）</button>
+          </div>
+        </div>
+      </div>
+
       <div class="render-progress" id="renderProgress" hidden>
         <div class="render-progress-info">
           <span id="renderProgressText">正在导出成片…</span>
@@ -96,9 +163,13 @@ ${CANVAS_CSS}  </style>
           <div class="render-progress-bar" id="renderProgressBar"></div>
         </div>
       </div>
-      <div class="composer" id="composer">
+
+      <div class="composer compact" id="composer">
         <div class="chips" id="composerChips"></div>
-        <textarea id="composerInput" rows="2" placeholder="描述你想生成的画面；输入 @ 引用画布里的素材，例如「@图片1 的动作，音色参考 @音频1」"></textarea>
+        <div class="composer-main">
+          <textarea id="composerInput" rows="1" placeholder="描述想生成的画面；输入 @ 引用画布素材，Ctrl+Enter 直接生成…"></textarea>
+          <button type="button" id="composerSend" class="primary">生成</button>
+        </div>
         <div class="composer-foot">
           <button type="button" id="composerRef" class="round" title="引用画布素材">@</button>
           <button type="button" id="composerUpload" class="round" title="本地上传">＋</button>
@@ -122,20 +193,25 @@ ${CANVAS_CSS}  </style>
           </select>
           <span class="spacer"></span>
           <span class="summary" id="composerSummary"></span>
-          <button type="button" id="composerSend" class="primary">生成</button>
         </div>
       </div>
+
       <div class="drawer" id="drawer" hidden>
         <div class="drawer-head">
           <div class="drawer-tabs" id="drawerTabs">
             <button type="button" data-pane="storyboard" class="on">分镜</button>
             <button type="button" data-pane="tasks">任务</button>
+            <button type="button" data-pane="inspector">属性</button>
           </div>
           <button type="button" id="drawerClose" class="ghost close">收起</button>
         </div>
         <div class="drawer-pane" id="storyboardPane">
+          <input id="storyboardSearch" class="story-search" placeholder="搜索镜头提示词或台词…" />
           <div class="story-summary" id="storyboardSummary" hidden></div>
           <div id="storyboardStrip" style="display:flex;flex-direction:column;gap:6px"></div>
+        </div>
+        <div class="drawer-pane" id="inspectorPane" hidden>
+          <div id="inspectorBody"></div>
         </div>
         <div class="drawer-pane" id="tasksPane" hidden>
           <p class="drawer-note" id="taskSummary"></p>
@@ -236,6 +312,7 @@ ${CANVAS_CSS}  </style>
     <div class="modal" id="renderModal" hidden>
       <div class="modal-card render-card">
         <h3>导出成片（mp4）</h3>
+        <div class="story-summary" id="renderPreflight" hidden></div>
         <div class="render-grid">
           <label class="render-field">
             <span>画幅比例</span>
@@ -291,6 +368,67 @@ ${CANVAS_CSS}  </style>
         </div>
       </div>
     </div>
+    <div class="modal" id="animaticModal" hidden>
+      <div class="modal-card animatic-card">
+        <div class="animatic-head">
+          <h3 id="animaticTitle">分镜连贯预演</h3>
+          <span class="status" id="animaticCounter">0 / 0</span>
+        </div>
+        <div class="animatic-stage" id="animaticStage">
+          <img id="animaticImage" alt="预演画面" hidden />
+          <video id="animaticVideo" controls hidden></video>
+          <audio id="animaticAudio" hidden></audio>
+          <div class="animatic-empty" id="animaticEmpty" hidden></div>
+          <div class="animatic-sub" id="animaticSubtitle" hidden></div>
+        </div>
+        <div class="animatic-bar"><div class="animatic-bar-fill" id="animaticBarFill"></div></div>
+        <div class="modal-actions">
+          <button type="button" id="animaticPrev" class="ghost">上一镜</button>
+          <button type="button" id="animaticToggle" class="primary">暂停</button>
+          <button type="button" id="animaticNext" class="ghost">下一镜</button>
+          <button type="button" id="animaticMute" class="ghost" title="静音/取消静音">声音开</button>
+          <span class="status" id="animaticHint"></span>
+          <button type="button" id="animaticExport" class="accent">导出 MP4</button>
+          <button type="button" id="animaticClose" class="ghost">关闭</button>
+        </div>
+      </div>
+    </div>
+    <div class="modal" id="timelineModal" hidden>
+      <div class="modal-card timeline-card">
+        <div class="animatic-head">
+          <h3>轻量多轨时间线</h3>
+          <span class="status" id="timelineSummary"></span>
+        </div>
+        <div class="timeline-tracks" id="timelineTracks"></div>
+        <div class="modal-actions">
+          <span class="status">点击镜头块定位 · 用箭头重排顺序 · 修改秒数即时保存</span>
+          <button type="button" id="timelineAnimatic" class="ghost">声画预演</button>
+          <button type="button" id="timelineExport" class="accent">导出 MP4</button>
+          <button type="button" id="timelineClose" class="ghost">关闭</button>
+        </div>
+      </div>
+    </div>
+    <div class="modal" id="directorModal" hidden>
+      <div class="modal-card director-card">
+        <h3>导演台 · 运镜与景别编排</h3>
+        <div class="director-grid" id="directorGrid"></div>
+        <label class="render-field">
+          <span>主体与动作补充</span>
+          <input id="directorSubject" placeholder="例如：穿风衣的女生在雨夜霓虹街头回头" />
+        </label>
+        <label class="render-field">
+          <span>生成结果预览</span>
+          <textarea id="directorPreview" rows="3"></textarea>
+        </label>
+        <div class="modal-actions">
+          <button type="button" id="directorApplySelected" class="ghost">填入选中节点</button>
+          <button type="button" id="directorCreateImage">新建图片节点</button>
+          <button type="button" id="directorCreateVideo" class="primary">新建视频节点</button>
+          <button type="button" id="directorClose" class="ghost">关闭</button>
+        </div>
+      </div>
+    </div>
+    <input type="file" id="importJsonInput" accept="application/json,.json" hidden />
     <input type="file" id="fileInput" accept="image/*,video/mp4,audio/mpeg,audio/wav" hidden />
   </div>
   <script>

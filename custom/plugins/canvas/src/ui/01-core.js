@@ -1,5 +1,7 @@
 /** 右侧分镜抽屉宽度，与样式表里的 .drawer 保持一致。 */
 var DRAWER_WIDTH = 320
+/** 节点左右端口圆心纵坐标，与 CSS `.dot { top: 66px; height: 12px }` 严格对齐。 */
+var PORT_Y = 72
 var state = {
   projects: [],
   project: null,
@@ -14,6 +16,7 @@ var state = {
   history: { past: [], future: [], busy: false },
   pollFails: 0,
   dragging: false,
+  spacePan: false,
   toastTimer: 0,
   fitted: {},
   linking: null,
@@ -26,6 +29,10 @@ var state = {
   rendering: false,
   renderTaskId: '',
   retouch: null,
+  hoveredEdgeTargetId: '',
+  clipboard: [],
+  storyboardQuery: '',
+  animatic: { items: [], index: 0, playing: false, muted: false, timer: 0 },
   plan: { count: 5, shots: [], loading: false }
 }
 
@@ -77,6 +84,7 @@ window.addEventListener('message', function (event) {
 function applyTransform() {
   q('world').style.transform = 'translate(' + state.panX + 'px,' + state.panY + 'px) scale(' + state.zoom + ')'
   q('zoomLabel').textContent = Math.round(state.zoom * 100) + '%'
+  if (typeof renderMinimap === 'function') renderMinimap()
 }
 
 function toWorld(clientX, clientY) {
@@ -95,6 +103,40 @@ function zoomAt(clientX, clientY, factor) {
   state.zoom = Math.min(Math.max(state.zoom * factor, 0.2), 2)
   state.panX = mx - world.x * state.zoom
   state.panY = my - world.y * state.zoom
+  applyTransform()
+}
+
+var IMAGE_PROMPT_PILLS = ['电影感', '柔光', '浅景深', '广角构图', '特写镜头', '自然光']
+var VIDEO_PROMPT_PILLS = ['缓慢推近', '环绕运镜', '固定机位', '跟随拍摄', '平滑摇镜', '慢动作']
+
+/** 将快捷风格/运镜词无重复追加到提示词末尾。 */
+function appendPromptPill(shot, pill, targetTextarea) {
+  var current = String(shot.prompt || '').trim()
+  if (current.indexOf(pill) >= 0) return
+  var next = current ? current + '，' + pill : pill
+  if (targetTextarea) targetTextarea.value = next
+  shot.prompt = next
+  patchShot(shot.id, { prompt: next }).then(function () {
+    if (typeof renderInspector === 'function' && state.drawerPane === 'inspector') renderInspector()
+  })
+}
+
+/** 缩放到当前选中节点（Shift+2）。 */
+function zoomToSelection() {
+  var picked = state.shots.filter(function (shot) { return isSelected(shot.id) })
+  if (!picked.length) return fitView()
+  var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+  picked.forEach(function (shot) {
+    minX = Math.min(minX, shot.x)
+    minY = Math.min(minY, shot.y)
+    maxX = Math.max(maxX, shot.x + NODE_WIDTH)
+    maxY = Math.max(maxY, shot.y + nodeHeight(shot))
+  })
+  var rect = q('viewport').getBoundingClientRect()
+  var scale = Math.min(rect.width / (maxX - minX + 160), rect.height / (maxY - minY + 180), 1.5)
+  state.zoom = Math.max(scale, 0.25)
+  state.panX = (rect.width - (maxX - minX) * state.zoom) / 2 - minX * state.zoom
+  state.panY = (rect.height - (maxY - minY) * state.zoom) / 2 - minY * state.zoom
   applyTransform()
 }
 
@@ -134,18 +176,18 @@ var TYPE_INFO = {
 var STATUS_TEXT = { draft: '未生成', generating: '生成中', ready: '已就绪', failed: '失败' }
 var STATUS_CLASS = { draft: 'idle', generating: 'generating', ready: 'ready', failed: 'failed' }
 
-/* 新建节点菜单：generative/content 可创建，模板一键铺开，pending 仅作未来能力说明。 */
+/* 新建节点菜单：generative/content 可创建，模板/导演台/时间线已真落地，pending 仅保留需重型引擎的能力。 */
 var NEW_MENU = [
   { title: '生成', items: ['image', 'video', 'audio'] },
   { title: '内容', items: ['text', 'note', 'table', 'subject'] },
-  { title: '模板', action: 'templates', label: '工作流模板（一键铺图）' },
+  { title: '工具', action: 'templates', label: '工作流模板（一键铺图）' },
+  { title: '编排', action: 'director', label: '导演台（景别/运镜/光影）' },
+  { title: '编排', action: 'timeline', label: '多轨时间线编排' },
   {
     title: '待接入',
     pending: [
-      ['3D 模型', '3D 模型查看与摆放尚未接入'],
-      ['时间线', '多轨时间线剪辑尚未接入'],
-      ['导演台', '多机位导演台尚未接入'],
-      ['图层编辑', '图层级编辑尚未接入']
+      ['3D 模型', '3D 场景查看与摆放需 WebGL 引擎支持'],
+      ['图层编辑', 'PSD 多图层级编辑尚未接入']
     ]
   }
 ]

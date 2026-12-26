@@ -144,8 +144,9 @@ function setDrawer(open) {
 }
 
 function setDrawerPane(pane) {
-  state.drawerPane = pane === 'tasks' ? 'tasks' : 'storyboard'
+  state.drawerPane = pane === 'tasks' ? 'tasks' : pane === 'inspector' ? 'inspector' : 'storyboard'
   q('storyboardPane').hidden = state.drawerPane !== 'storyboard'
+  if (q('inspectorPane')) q('inspectorPane').hidden = state.drawerPane !== 'inspector'
   q('tasksPane').hidden = state.drawerPane !== 'tasks'
   Array.prototype.forEach.call(q('drawerTabs').querySelectorAll('button'), function (button) {
     button.classList.toggle('on', button.dataset.pane === state.drawerPane)
@@ -156,7 +157,190 @@ function setDrawerPane(pane) {
 function renderDrawer() {
   if (q('drawer').hidden) return
   if (state.drawerPane === 'tasks') renderTasks()
+  else if (state.drawerPane === 'inspector') renderInspector()
   else renderStoryboard()
+}
+
+/** 右侧宽屏属性检查器（Inspector）：聚焦编辑当前选中节点，避免画布上表单遮挡邻近节点。 */
+function renderInspector() {
+  var host = q('inspectorBody')
+  if (!host) return
+  host.textContent = ''
+  if (!state.selected.length) {
+    host.appendChild(el('div', 'empty-note', '点击画布上的任意节点，可在这里宽屏编辑提示词、快捷风格词、台词与参考关系。'))
+    return
+  }
+  var shot = shotById(state.selected[state.selected.length - 1])
+  if (!shot) return
+  var type = typeOf(shot)
+
+  var head = el('div', 'inspector-section')
+  head.appendChild(el('h4', '', nodeName(shot) + ' · ' + TYPE_INFO[type].label))
+  head.appendChild(el('div', 'strip-sub', '状态：' + (STATUS_TEXT[shot.status] || shot.status) + ' · 序号 #' + shot.seq))
+  host.appendChild(head)
+
+  if (type === 'image' || type === 'video' || type === 'audio' || type === 'subject') {
+    var sec = el('div', 'inspector-section')
+    sec.appendChild(el('h4', '', type === 'audio' ? '音色描述' : '画面提示词'))
+    var area = el('textarea')
+    area.value = shot.prompt || ''
+    area.placeholder = '输入更完整的画面描述、光影与运镜…'
+    area.addEventListener('change', function () {
+      patchShot(shot.id, { prompt: area.value }).then(function () { renderNodes() })
+    })
+    sec.appendChild(area)
+    if (type === 'image' || type === 'video') {
+      var pills = el('div', 'prompt-pills')
+      var words = type === 'video' ? VIDEO_PROMPT_PILLS : IMAGE_PROMPT_PILLS
+      words.forEach(function (word) {
+        var btn = el('button', 'pill-tag', '+ ' + word)
+        btn.type = 'button'
+        btn.addEventListener('click', function () { appendPromptPill(shot, word, area) })
+        pills.appendChild(btn)
+      })
+      sec.appendChild(pills)
+    }
+    host.appendChild(sec)
+  }
+
+  var textSec = el('div', 'inspector-section')
+  textSec.appendChild(el('h4', '', type === 'text' ? '文案正文' : type === 'note' ? '便签内容' : '台词 / 字幕'))
+  var textArea = el('textarea')
+  textArea.value = shot.text || ''
+  textArea.placeholder = '用于字幕烧录或旁白配音的台词'
+  textArea.addEventListener('change', function () {
+    patchShot(shot.id, { text: textArea.value }).then(function () { renderNodes() })
+  })
+  textSec.appendChild(textArea)
+  if (type === 'image') {
+    textSec.appendChild(el('label', '', '反向提示词（规避内容）'))
+    var neg = document.createElement('input')
+    neg.value = shot.negativePrompt || ''
+    neg.placeholder = '例如：模糊、多余手指、水印、畸形'
+    neg.addEventListener('change', function () {
+      patchShot(shot.id, { negativePrompt: neg.value })
+    })
+    textSec.appendChild(neg)
+  }
+  host.appendChild(textSec)
+
+  var refSec = el('div', 'inspector-section')
+  refSec.appendChild(el('h4', '', '参考关系、参数与时长'))
+  var refLabel = el('label', '', '上游参考节点')
+  var refSelect = document.createElement('select')
+  var emptyRef = el('option', '', '无上游参考')
+  emptyRef.value = ''
+  refSelect.appendChild(emptyRef)
+  state.shots.forEach(function (other) {
+    if (other.id === shot.id) return
+    var opt = el('option', '', nodeName(other) + ' · ' + shotLine(other).slice(0, 14))
+    opt.value = other.id
+    if (shot.refShotId === other.id) opt.selected = true
+    refSelect.appendChild(opt)
+  })
+  refSelect.addEventListener('change', function () {
+    patchShot(shot.id, { refShotId: refSelect.value, refAssetId: '' }).then(function () {
+      renderNodes()
+      renderInspector()
+    })
+  })
+  refSec.appendChild(refLabel)
+  refSec.appendChild(refSelect)
+
+  if (type === 'image') {
+    var ratioSelLabel = el('label', '', '画幅比例')
+    var ratioSel = document.createElement('select')
+    capabilityRatios(shot).forEach(function (item) {
+      var opt = el('option', '', item.label)
+      opt.value = item.value
+      if ((paramsOf(shot).ratio || 'auto') === item.value) opt.selected = true
+      ratioSel.appendChild(opt)
+    })
+    ratioSel.addEventListener('change', function () {
+      patchParams(shot, { ratio: ratioSel.value }).then(function () { renderNodes() })
+    })
+    refSec.appendChild(ratioSelLabel)
+    refSec.appendChild(ratioSel)
+  }
+
+  var durLabel = el('label', '', '时长（秒）')
+  var durInput = document.createElement('input')
+  durInput.type = 'number'
+  durInput.min = '1'
+  durInput.max = '60'
+  durInput.value = String(shot.duration || (type === 'video' ? 6 : 3))
+  durInput.addEventListener('change', function () {
+    patchShot(shot.id, { duration: Math.min(Math.max(Number(durInput.value) || 3, 1), 60) }).then(function () {
+      renderDrawer()
+    })
+  })
+  refSec.appendChild(durLabel)
+  refSec.appendChild(durInput)
+  host.appendChild(refSec)
+
+  var quickBox = el('div', 'inspector-section')
+  quickBox.appendChild(el('h4', '', '快捷操作'))
+  var actGrid = el('div', 'inspector-actions')
+  if (type === 'image' && mediaAsset(shot)) {
+    var retouchBtn = el('button', '', '本地修图')
+    retouchBtn.type = 'button'
+    retouchBtn.addEventListener('click', function () { openRetouchModal(shot, 'crop') })
+    actGrid.appendChild(retouchBtn)
+    var multiBtn = el('button', '', '4 尺寸导出')
+    multiBtn.type = 'button'
+    multiBtn.addEventListener('click', function () { openRetouchModal(shot, 'multiSize') })
+    actGrid.appendChild(multiBtn)
+  }
+  if (type === 'image' || type === 'video') {
+    var critBtn = el('button', '', 'AI 评审')
+    critBtn.type = 'button'
+    critBtn.addEventListener('click', function () { openCritique(shot.id) })
+    actGrid.appendChild(critBtn)
+  }
+  var dupBtn = el('button', '', '复制节点')
+  dupBtn.type = 'button'
+  dupBtn.addEventListener('click', function () { duplicateShot(shot.id) })
+  actGrid.appendChild(dupBtn)
+  var delBtn = el('button', 'danger', '删除节点')
+  delBtn.type = 'button'
+  delBtn.addEventListener('click', function () { deleteShots([shot.id]) })
+  actGrid.appendChild(delBtn)
+  quickBox.appendChild(actGrid)
+  host.appendChild(quickBox)
+
+  if (isGenerative(shot)) {
+    var genBtn = el('button', 'primary', type === 'audio' ? '生成配音' : type === 'video' ? '生成视频' : '生成画面')
+    genBtn.type = 'button'
+    genBtn.style.width = '100%'
+    genBtn.addEventListener('click', function () { generateShot(shot.id) })
+    host.appendChild(genBtn)
+  }
+}
+
+/** 更新顶部多选上下文浮条显隐。 */
+function updateMultiBar() {
+  var bar = q('multiBar')
+  if (!bar) return
+  var count = state.selected.length
+  bar.hidden = count < 2
+  if (count >= 2 && q('multiCount')) q('multiCount').textContent = '已选 ' + count + ' 个'
+}
+
+/** 按序号顺序把当前选中的节点依次串成参考链（1 → 2 → 3）。 */
+async function chainSelectedShots() {
+  var picked = state.shots
+    .filter(function (shot) { return isSelected(shot.id) })
+    .sort(function (a, b) { return a.seq - b.seq || a.x - b.x })
+  if (picked.length < 2) return
+  try {
+    for (var i = 1; i < picked.length; i += 1) {
+      await patchShot(picked[i].id, { refShotId: picked[i - 1].id, refAssetId: '' })
+    }
+    renderNodes()
+    toast('已按顺序串联 ' + picked.length + ' 个节点')
+  } catch (error) {
+    toast('串联连线失败：' + error.message, true)
+  }
 }
 
 /** 按 seq 排列镜头卡：顶部给出成片自检概览，点击定位，上下箭头或拖拽调整顺序。 */
@@ -165,10 +349,23 @@ function renderStoryboard() {
   var summary = q('storyboardSummary')
   host.textContent = ''
   var items = orderedShots()
+  var query = String(state.storyboardQuery || '').trim().toLowerCase()
   if (!items.length) {
     if (summary) summary.hidden = true
     host.appendChild(el('div', 'empty-note', '还没有镜头。在画布上双击或点「＋ 新建节点」开始第一个镜头。'))
     return
+  }
+  var filtered = query
+    ? items.filter(function (s) {
+        return (
+          nodeName(s).toLowerCase().indexOf(query) >= 0 ||
+          String(s.prompt || '').toLowerCase().indexOf(query) >= 0 ||
+          String(s.text || '').toLowerCase().indexOf(query) >= 0
+        )
+      })
+    : items
+  if (!filtered.length) {
+    host.appendChild(el('div', 'empty-note', '没有匹配「' + query + '」的镜头。'))
   }
   var visualTotalSec = 0
   var missingCount = 0
@@ -192,7 +389,7 @@ function renderStoryboard() {
       (missingCount ? ' · 缺素材 ' + missingCount + ' 个' : ' · 素材已齐备')
     summary.className = 'story-summary' + (missingCount ? ' has-warn' : '')
   }
-  items.forEach(function (shot, index) {
+  filtered.forEach(function (shot, index) {
     var type = typeOf(shot)
     var info = TYPE_INFO[type] || TYPE_INFO.image
     var card = el('div', 'strip-card' + (isSelected(shot.id) ? ' on' : ''))
@@ -298,10 +495,10 @@ function moveShotBy(id, delta) {
   var index = -1
   items.forEach(function (shot, position) { if (shot.id === id) index = position })
   var next = index + delta
-  if (index < 0 || next < 0 || next >= items.length) return
+  if (index < 0 || next < 0 || next >= items.length) return Promise.resolve()
   var moved = items.splice(index, 1)[0]
   items.splice(next, 0, moved)
-  commitOrder(items)
+  return commitOrder(items)
 }
 
 /**
@@ -538,13 +735,308 @@ async function sendComposer() {
   }
 }
 
+/* ---------- 顶栏菜单与小地图 ---------- */
+
+function closeHeaderMenus() {
+  if (q('projectMenu')) q('projectMenu').hidden = true
+  if (q('moreMenu')) q('moreMenu').hidden = true
+  if (q('projectMenuBtn')) q('projectMenuBtn').setAttribute('aria-expanded', 'false')
+  if (q('moreMenuBtn')) q('moreMenuBtn').setAttribute('aria-expanded', 'false')
+}
+
+function toggleHeaderMenu(btnId, menuId) {
+  var menu = q(menuId)
+  var btn = q(btnId)
+  if (!menu || !btn) return
+  var opening = menu.hidden
+  closeHeaderMenus()
+  menu.hidden = !opening
+  btn.setAttribute('aria-expanded', opening ? 'true' : 'false')
+}
+
+function minimapBounds() {
+  var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+  state.shots.forEach(function (shot) {
+    minX = Math.min(minX, shot.x)
+    minY = Math.min(minY, shot.y)
+    maxX = Math.max(maxX, shot.x + NODE_WIDTH)
+    maxY = Math.max(maxY, shot.y + nodeHeight(shot))
+  })
+  if (!isFinite(minX)) return { minX: 0, minY: 0, maxX: 1200, maxY: 800, scale: 0.1 }
+  var pad = 260
+  minX -= pad; minY -= pad; maxX += pad; maxY += pad
+  var w = Math.max(maxX - minX, 400)
+  var h = Math.max(maxY - minY, 260)
+  var scale = Math.min(144 / w, 90 / h)
+  return { minX: minX, minY: minY, maxX: maxX, maxY: maxY, scale: scale }
+}
+
+function renderMinimap() {
+  var svg = q('minimap')
+  if (!svg) return
+  var cw = 144
+  var ch = 90
+  svg.textContent = ''
+  var b = minimapBounds()
+  var isLight = document.documentElement.getAttribute('data-theme') === 'light'
+  var offX = (cw - (b.maxX - b.minX) * b.scale) / 2
+  var offY = (ch - (b.maxY - b.minY) * b.scale) / 2
+  var ns = 'http://www.w3.org/2000/svg'
+  state.shots.forEach(function (shot) {
+    var box = document.createElementNS(ns, 'rect')
+    box.setAttribute('x', String(offX + (shot.x - b.minX) * b.scale))
+    box.setAttribute('y', String(offY + (shot.y - b.minY) * b.scale))
+    box.setAttribute('width', String(Math.max(4, NODE_WIDTH * b.scale)))
+    box.setAttribute('height', String(Math.max(3, nodeHeight(shot) * b.scale)))
+    box.setAttribute('rx', '1.5')
+    var fill = isLight ? 'rgba(28,25,23,0.28)' : 'rgba(242,240,236,0.28)'
+    if (isSelected(shot.id)) fill = isLight ? '#1f4e46' : '#7eb5a6'
+    else if (shot.status === 'ready') fill = isLight ? '#25604d' : '#65a888'
+    else if (shot.status === 'generating') fill = '#d49a3a'
+    else if (shot.status === 'failed') fill = '#c95c5c'
+    box.setAttribute('fill', fill)
+    svg.appendChild(box)
+  })
+  var rect = q('viewport').getBoundingClientRect()
+  if (rect.width > 0 && rect.height > 0) {
+    var vp = document.createElementNS(ns, 'rect')
+    vp.setAttribute('x', String(offX + (-state.panX / state.zoom - b.minX) * b.scale))
+    vp.setAttribute('y', String(offY + (-state.panY / state.zoom - b.minY) * b.scale))
+    vp.setAttribute('width', String((rect.width / state.zoom) * b.scale))
+    vp.setAttribute('height', String((rect.height / state.zoom) * b.scale))
+    vp.setAttribute('fill', isLight ? 'rgba(31,78,70,0.08)' : 'rgba(126,181,166,0.09)')
+    vp.setAttribute('stroke', isLight ? '#1f4e46' : '#7eb5a6')
+    vp.setAttribute('stroke-width', '1.2')
+    svg.appendChild(vp)
+  }
+}
+
+/* ---------- 项目 JSON 完整备份导出 / 导入 ---------- */
+
+function exportProjectJsonBackup() {
+  if (!state.project) {
+    toast('请先打开一个项目', true)
+    return
+  }
+  var payload = {
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    project: { title: state.project.title, ratio: state.project.ratio || '16:9' },
+    shots: orderedShots().map(function (s) {
+      return {
+        oldId: s.id,
+        seq: s.seq,
+        type: s.type,
+        x: s.x,
+        y: s.y,
+        prompt: s.prompt || '',
+        negativePrompt: s.negativePrompt || '',
+        text: s.text || '',
+        duration: s.duration,
+        size: s.size || '',
+        params: s.params || {},
+        refOldId: s.refShotId || '',
+      }
+    }),
+  }
+  downloadText(JSON.stringify(payload, null, 2), safeFileName(state.project.title) + '-backup.json')
+  toast('已导出项目备份 JSON')
+}
+
+async function importProjectJsonFile(file) {
+  if (!file) return
+  try {
+    var text = await file.text()
+    var data = JSON.parse(text)
+    if (!data || !Array.isArray(data.shots)) throw new Error('无效的项目备份 JSON')
+    var title = (data.project && data.project.title ? data.project.title : '导入项目') + '（导入）'
+    var created = await api('/canvas-api/projects', { method: 'POST', body: JSON.stringify({ title: title }) })
+    var projectId = created.project.id
+    var idMap = {}
+    for (var i = 0; i < data.shots.length; i += 1) {
+      var spec = data.shots[i]
+      var shotRes = await api('/canvas-api/shots', {
+        method: 'POST',
+        body: JSON.stringify({
+          projectId: projectId,
+          type: spec.type || 'image',
+          x: Number(spec.x) || 100 + i * 320,
+          y: Number(spec.y) || 100,
+          prompt: spec.prompt || '',
+          text: spec.text || '',
+          size: spec.size || '',
+          params: spec.params || {},
+        }),
+      })
+      var newShot = shotRes.shot
+      idMap[spec.oldId] = newShot.id
+      var extra = {}
+      if (spec.duration) extra.duration = spec.duration
+      if (spec.negativePrompt) extra.negativePrompt = spec.negativePrompt
+      if (spec.seq) extra.seq = spec.seq
+      if (Object.keys(extra).length) await patchShot(newShot.id, extra)
+    }
+    for (var j = 0; j < data.shots.length; j += 1) {
+      var row = data.shots[j]
+      if (row.refOldId && idMap[row.oldId] && idMap[row.refOldId]) {
+        await api('/canvas-api/shots/update', {
+          method: 'POST',
+          body: JSON.stringify({ id: idMap[row.oldId], refShotId: idMap[row.refOldId] }),
+        })
+      }
+    }
+    await refreshProjects()
+    await openProject(projectId)
+    toast('已导入项目（' + data.shots.length + ' 个节点）')
+  } catch (error) {
+    toast('导入失败：' + error.message, true)
+  } finally {
+    if (q('importJsonInput')) q('importJsonInput').value = ''
+  }
+}
+
 /* ---------- 绑定 ---------- */
 
 function bind() {
+  if (q('projectMenuBtn')) {
+    q('projectMenuBtn').addEventListener('click', function (event) {
+      event.stopPropagation()
+      toggleHeaderMenu('projectMenuBtn', 'projectMenu')
+    })
+  }
+  if (q('moreMenuBtn')) {
+    q('moreMenuBtn').addEventListener('click', function (event) {
+      event.stopPropagation()
+      toggleHeaderMenu('moreMenuBtn', 'moreMenu')
+    })
+  }
+  if (q('exportProjectJson')) q('exportProjectJson').addEventListener('click', function () {
+    closeHeaderMenus()
+    exportProjectJsonBackup()
+  })
+  if (q('importProjectJson')) q('importProjectJson').addEventListener('click', function () {
+    closeHeaderMenus()
+    if (q('importJsonInput')) q('importJsonInput').click()
+  })
+  if (q('importJsonInput')) q('importJsonInput').addEventListener('change', function (event) {
+    var file = event.target.files && event.target.files[0]
+    if (file) importProjectJsonFile(file)
+  })
+  if (q('timelineBtn')) q('timelineBtn').addEventListener('click', openTimelineModal)
+  if (q('timelineClose')) q('timelineClose').addEventListener('click', function () { q('timelineModal').hidden = true })
+  if (q('timelineAnimatic')) q('timelineAnimatic').addEventListener('click', function () {
+    q('timelineModal').hidden = true
+    openAnimatic()
+  })
+  if (q('timelineExport')) q('timelineExport').addEventListener('click', function () {
+    q('timelineModal').hidden = true
+    exportFilm()
+  })
+  if (q('directorBtn')) q('directorBtn').addEventListener('click', openDirectorModal)
+  if (q('directorClose')) q('directorClose').addEventListener('click', function () { q('directorModal').hidden = true })
+  if (q('directorSubject')) q('directorSubject').addEventListener('input', updateDirectorPreview)
+  if (q('directorApplySelected')) q('directorApplySelected').addEventListener('click', applyDirectorToSelected)
+  if (q('directorCreateImage')) q('directorCreateImage').addEventListener('click', function () { createNodeFromDirector('image') })
+  if (q('directorCreateVideo')) q('directorCreateVideo').addEventListener('click', function () { createNodeFromDirector('video') })
+  if (q('animaticMute')) q('animaticMute').addEventListener('click', function () {
+    state.animatic.muted = !state.animatic.muted
+    renderAnimaticFrame()
+  })
+  if (q('multiCollage')) q('multiCollage').addEventListener('click', collageSelectedShots)
+  if (q('storyboardSearch')) q('storyboardSearch').addEventListener('input', function (event) {
+    state.storyboardQuery = event.target.value || ''
+    renderStoryboard()
+  })
+  if (q('exportFilmBtn')) q('exportFilmBtn').addEventListener('click', exportFilm)
+  if (q('animaticBtn')) q('animaticBtn').addEventListener('click', openAnimatic)
+  if (q('animaticClose')) q('animaticClose').addEventListener('click', closeAnimatic)
+  if (q('animaticPrev')) q('animaticPrev').addEventListener('click', function () {
+    state.animatic.index = Math.max(0, state.animatic.index - 1)
+    renderAnimaticFrame()
+  })
+  if (q('animaticNext')) q('animaticNext').addEventListener('click', function () {
+    state.animatic.index = Math.min(state.animatic.items.length - 1, state.animatic.index + 1)
+    renderAnimaticFrame()
+  })
+  if (q('animaticToggle')) q('animaticToggle').addEventListener('click', function () {
+    if (!state.animatic.playing && state.animatic.index + 1 >= state.animatic.items.length) {
+      state.animatic.index = 0
+    }
+    state.animatic.playing = !state.animatic.playing
+    renderAnimaticFrame()
+  })
+  if (q('animaticExport')) q('animaticExport').addEventListener('click', function () {
+    closeAnimatic()
+    exportFilm()
+  })
+  if (q('edgeDeleteBtn')) {
+    q('edgeDeleteBtn').addEventListener('click', function (event) {
+      event.stopPropagation()
+      var targetId = state.hoveredEdgeTargetId
+      if (!targetId) return
+      hideEdgeDelete()
+      patchShot(targetId, { refShotId: '' }).then(function () {
+        renderNodes()
+        toast('已断开参考连线')
+      })
+    })
+    q('edgeDeleteBtn').addEventListener('mouseleave', hideEdgeDelete)
+  }
+  if (q('multiChain')) q('multiChain').addEventListener('click', chainSelectedShots)
+  if (q('multiAlignLeft')) q('multiAlignLeft').addEventListener('click', function () { alignSelection('left') })
+  if (q('multiAlignTop')) q('multiAlignTop').addEventListener('click', function () { alignSelection('top') })
+  if (q('multiSpreadX')) q('multiSpreadX').addEventListener('click', function () { alignSelection('spreadX') })
+  if (q('multiGenerate')) q('multiGenerate').addEventListener('click', generateSelected)
+  if (q('multiDelete')) q('multiDelete').addEventListener('click', function () { deleteShots(state.selected.slice()) })
+  if (q('zoomLabel')) {
+    q('zoomLabel').addEventListener('click', function (event) {
+      event.stopPropagation()
+      if (q('zoomMenu')) q('zoomMenu').hidden = !q('zoomMenu').hidden
+    })
+  }
+  if (q('zoomMenu')) {
+    Array.prototype.forEach.call(q('zoomMenu').querySelectorAll('button'), function (btn) {
+      btn.addEventListener('click', function () {
+        var val = btn.getAttribute('data-zoom')
+        q('zoomMenu').hidden = true
+        if (val === 'fit') return fitView()
+        if (val === 'selection') return zoomToSelection()
+        var targetZoom = Number(val)
+        if (!targetZoom) return
+        var rect = q('viewport').getBoundingClientRect()
+        zoomAt(rect.left + rect.width / 2, rect.top + rect.height / 2, targetZoom / state.zoom)
+      })
+    })
+  }
+  if (q('minimap')) {
+    var panFromMap = function (clientX, clientY) {
+      var rect = q('minimap').getBoundingClientRect()
+      var b = minimapBounds()
+      var offX = (144 - (b.maxX - b.minX) * b.scale) / 2
+      var offY = (90 - (b.maxY - b.minY) * b.scale) / 2
+      var wx = (clientX - rect.left - offX) / b.scale + b.minX
+      var wy = (clientY - rect.top - offY) / b.scale + b.minY
+      var view = q('viewport').getBoundingClientRect()
+      state.panX = view.width / 2 - wx * state.zoom
+      state.panY = view.height / 2 - wy * state.zoom
+      applyTransform()
+    }
+    q('minimap').addEventListener('mousedown', function (event) {
+      event.stopPropagation()
+      panFromMap(event.clientX, event.clientY)
+      function move(moveEvent) { panFromMap(moveEvent.clientX, moveEvent.clientY) }
+      function up() {
+        window.removeEventListener('mousemove', move)
+        window.removeEventListener('mouseup', up)
+      }
+      window.addEventListener('mousemove', move)
+      window.addEventListener('mouseup', up)
+    })
+  }
   q('projectSelect').addEventListener('change', function (event) {
     if (event.target.value) openProject(event.target.value)
   })
-  q('newProject').addEventListener('click', createProject)
+  q('newProject').addEventListener('click', function () { closeHeaderMenus(); createProject() })
   q('renameProject').addEventListener('click', async function () {
     if (!state.project) return
     var title = await askTitle('重命名项目', state.project.title)
@@ -676,9 +1168,43 @@ function bind() {
     if (file) uploadFile(file)
   })
 
+  var composerBox = q('composer')
+  var composerInput = q('composerInput')
+  function expandComposer() {
+    if (!composerBox) return
+    composerBox.classList.remove('compact')
+    if (composerInput) composerInput.rows = 2
+  }
+  function maybeCollapseComposer() {
+    if (!composerBox || !composerInput) return
+    if (composerInput.value.trim() || state.composer.mentions.length) return
+    composerBox.classList.add('compact')
+    composerInput.rows = 1
+  }
+  if (composerInput) {
+    composerInput.addEventListener('focus', expandComposer)
+    composerInput.addEventListener('blur', function () {
+      window.setTimeout(function () {
+        if (composerBox && !composerBox.contains(document.activeElement)) maybeCollapseComposer()
+      }, 120)
+    })
+  }
+  if (composerBox) {
+    composerBox.addEventListener('mousedown', expandComposer)
+  }
+
   document.addEventListener('mousedown', function (event) {
-    if (q('menu').hidden && q('newMenu').hidden) return
     var target = event.target
+    if (q('projectMenu') && !q('projectMenu').hidden && !q('projectMenu').contains(target) && target !== q('projectMenuBtn')) {
+      closeHeaderMenus()
+    }
+    if (q('moreMenu') && !q('moreMenu').hidden && !q('moreMenu').contains(target) && target !== q('moreMenuBtn')) {
+      closeHeaderMenus()
+    }
+    if (q('zoomMenu') && !q('zoomMenu').hidden && !q('zoomMenu').contains(target) && target !== q('zoomLabel')) {
+      q('zoomMenu').hidden = true
+    }
+    if (q('menu').hidden && q('newMenu').hidden) return
     if (q('menu').contains(target) || q('newMenu').contains(target)) return
     closeMenu()
   })
@@ -686,9 +1212,28 @@ function bind() {
   window.addEventListener('keydown', function (event) {
     var editing = document.activeElement
     if (editing && (editing.tagName === 'TEXTAREA' || editing.tagName === 'INPUT')) return
+    if (event.code === 'Space' && !event.repeat) {
+      state.spacePan = true
+      q('viewport').classList.add('panning')
+      return
+    }
     if (!q('titleModal').hidden || !q('pickerModal').hidden || !q('previewModal').hidden) return
     if (event.key === 'Escape') {
+      closeHeaderMenus()
+      if (q('zoomMenu')) q('zoomMenu').hidden = true
       closeMenu()
+      if (q('timelineModal') && !q('timelineModal').hidden) {
+        q('timelineModal').hidden = true
+        return
+      }
+      if (q('directorModal') && !q('directorModal').hidden) {
+        q('directorModal').hidden = true
+        return
+      }
+      if (q('animaticModal') && !q('animaticModal').hidden) {
+        closeAnimatic()
+        return
+      }
       if (q('retouchModal') && !q('retouchModal').hidden) {
         closeRetouchModal()
         return
@@ -721,8 +1266,47 @@ function bind() {
       deleteShots(state.selected.slice())
       return
     }
+    if (event.shiftKey && (event.key === '@' || event.key === '2')) {
+      event.preventDefault()
+      zoomToSelection()
+      return
+    }
     if (event.key === 'f' || event.key === 'F') {
       fitView()
+      return
+    }
+    if ((event.ctrlKey || event.metaKey) && (event.key === 'c' || event.key === 'C') && state.selected.length) {
+      state.clipboard = state.selected.map(shotById).filter(Boolean).map(function (s) {
+        return {
+          type: s.type, x: s.x, y: s.y, prompt: s.prompt || '', text: s.text || '',
+          negativePrompt: s.negativePrompt || '', size: s.size || '', duration: s.duration,
+          params: s.params ? JSON.parse(JSON.stringify(s.params)) : {},
+        }
+      })
+      toast('已复制 ' + state.clipboard.length + ' 个节点')
+      return
+    }
+    if ((event.ctrlKey || event.metaKey) && (event.key === 'v' || event.key === 'V') && state.clipboard && state.clipboard.length) {
+      if (!state.project) return
+      event.preventDefault()
+      ;(async function () {
+        var ids = []
+        for (var k = 0; k < state.clipboard.length; k += 1) {
+          var item = state.clipboard[k]
+          var created = await createNodeAt(item.type, item.x + 48, item.y + 48, {
+            prompt: item.prompt, text: item.text, params: item.params,
+          })
+          if (created) {
+            if (item.duration || item.negativePrompt) {
+              await patchShot(created.id, { duration: item.duration, negativePrompt: item.negativePrompt })
+            }
+            ids.push(created.id)
+          }
+        }
+        state.selected = ids
+        renderNodes()
+        toast('已粘贴 ' + ids.length + ' 个节点')
+      })()
       return
     }
     if ((event.ctrlKey || event.metaKey) && (event.key === 'd' || event.key === 'D')) {
@@ -745,6 +1329,12 @@ function bind() {
       event.preventDefault()
       state.selected = state.shots.map(function (row) { return row.id })
       renderSelection()
+    }
+  })
+  window.addEventListener('keyup', function (event) {
+    if (event.code === 'Space') {
+      state.spacePan = false
+      q('viewport').classList.remove('panning')
     }
   })
 }
