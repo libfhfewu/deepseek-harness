@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { EvalStore } from '../../eval-engine/src/store.ts'
 import { TemporalMemoryStore } from '../../temporal-memory/src/store.ts'
-import type { RsiLlmCaller } from './real-runner.ts'
+import { collectLlmStream, type LlmStreamChunk, type RsiLlmCaller } from './real-runner.ts'
 import { RsiRegistryStore } from './registry.ts'
 import { handleRsiApiRequest } from './web-api.ts'
 import { renderRsiHtml } from './web-ui.ts'
@@ -41,11 +41,7 @@ interface ChatRuntime {
       messages: Array<{ role: 'user'; content: Array<{ type: 'text'; text: string }> }>
       maxTokens: number
       signal: AbortSignal
-    }): AsyncIterable<{
-      type: string
-      text?: string
-      usage?: { inputTokens?: number; outputTokens?: number }
-    }>
+    }): AsyncIterable<LlmStreamChunk>
   }
 }
 
@@ -103,20 +99,19 @@ export function apply(ctx: Context, config: RsiPluginConfig = {}): void {
     signal?.addEventListener('abort', onAbort, { once: true })
 
     try {
-      for await (const chunk of chat.llm.stream({
-        provider: resolved.provider,
-        model: resolved.model,
-        system,
-        messages: [{ role: 'user', content: [{ type: 'text', text: user }] }],
-        maxTokens,
-        signal: abortController.signal,
-      })) {
-        if (typeof chunk.text === 'string') text += chunk.text
-        if (chunk.usage) {
-          if (typeof chunk.usage.inputTokens === 'number') inputTokens = chunk.usage.inputTokens
-          if (typeof chunk.usage.outputTokens === 'number') outputTokens = chunk.usage.outputTokens
-        }
-      }
+      const collected = await collectLlmStream(
+        chat.llm.stream({
+          provider: resolved.provider,
+          model: resolved.model,
+          system,
+          messages: [{ role: 'user', content: [{ type: 'text', text: user }] }],
+          maxTokens,
+          signal: abortController.signal,
+        }),
+      )
+      text = collected.text
+      inputTokens = collected.inputTokens
+      outputTokens = collected.outputTokens
     } finally {
       signal?.removeEventListener('abort', onAbort)
     }

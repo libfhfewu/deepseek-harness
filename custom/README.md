@@ -96,22 +96,24 @@ custom/
 │   └── custom-dev-guide/
 │       └── SKILL.md
 ├── plugins/                    # 自研 Cordis 插件目录
+│   ├── wuli/                   # 品牌换肤、技能中心、模型管理与本地模拟账号
 │   ├── hello-starter/          # 最小样板插件（Service + Config + defineTool + effect）
-│   │   └── src/index.ts
+│   ├── workbench/              # 行动中心、今日概览与全局 Ctrl+K 命令面板（/workbench）
 │   ├── kb/                     # Agentic RAG 知识库插件（node:sqlite + FTS5 + 向量混合检索 + 6 个工具）
-│   │   ├── src/
-│   │   └── tests/kb.test.ts
 │   ├── assets/                 # 统一素材库插件（SQLite 元数据 + 内容寻址文件存储）
-│   │   ├── src/
-│   │   └── tests/assets.test.ts
-│   ├── studio/                 # 创作中心插件（图片生成队列 + /studio 工作台 + 侧栏入口）
-│   │   ├── src/                # index.ts / presets.ts / image-client.ts / jobs.ts / web-api.ts / web-ui.ts / client.js
-│   │   └── tests/studio.test.ts
-│   └── canvas/                 # 视频创作画布插件（多模态节点画布 + 逐镜生图 + 侧栏入口）
-│       ├── src/                # index.ts / store.ts / types.ts / web-api.ts / web-ui.ts / client.js
-│       └── tests/              # canvas.test.ts（数据层）/ canvas-ui.test.ts（jsdom 页面交互）
+│   ├── studio/                 # 创作中心插件（生图/生视频/配音队列 + /studio 工作台 + 侧栏入口）
+│   ├── canvas/                 # 视频创作画布插件（多模态节点画布 + AI 分镜/评审/导出 + 侧栏入口）
+│   ├── bridge/                 # 跨端联动 Bridge（心跳、任务执行、审批拦截与记忆双向同步）
+│   ├── temporal-memory/        # 双时序四时间戳事实/规则记忆与情景反思库（4 个 mem_* 工具 + pre-step）
+│   ├── eval-engine/            # Inspect AI 风格五维轨迹评测引擎与 Session JSONL 回流
+│   └── rsi-loop/               # 受控 RSI 闭环、隐藏验证集门禁、双领域 /rsi 工作台与真实 LLM 闭环
+├── benchmarks/                 # 垂直客观评测基准（text2sql 12+8、code-repair 6+4）
+├── relay/                      # 独立跨端中继网关（配对/隔离/记忆同步/多用户认证/BYOK 加密）
+├── mobile/                     # uni-app Vue 3 个人工作台移动端（8 个页面 + 双主题）
+├── deploy/                     # 腾讯云 Docker Compose 部署套件与 SQLite 热备脚本 backup.sh
 └── scripts/
-    └── dev.ps1                 # Windows 隔离开发一键启动脚本
+    ├── dev.ps1                 # Windows 隔离开发一键启动脚本
+    └── deploy.ps1              # 应急白名单打包部署脚本
 ```
 
 ## 常用命令

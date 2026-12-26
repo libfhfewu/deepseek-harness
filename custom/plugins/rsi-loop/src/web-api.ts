@@ -1,8 +1,9 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { importSessionJsonl } from '../../eval-engine/src/session-import.ts'
 import type { EvalStore } from '../../eval-engine/src/store.ts'
 import type { TemporalMemoryStore } from '../../temporal-memory/src/store.ts'
-import { runText2SqlDemoCycle } from './demo.ts'
-import { runRealText2SqlRsiCycle, type RsiLlmCaller } from './real-runner.ts'
+import { runCodeRepairDemoCycle, runText2SqlDemoCycle } from './demo.ts'
+import { runRealCodeRepairRsiCycle, runRealText2SqlRsiCycle, type RsiLlmCaller } from './real-runner.ts'
 import type { RsiRegistryStore } from './registry.ts'
 
 export interface RsiApiDeps {
@@ -110,8 +111,50 @@ export async function handleRsiApiRequest(
     }
 
     if (pathname === '/rsi-api/demo/run' && method === 'POST') {
-      const result = await runText2SqlDemoCycle(deps)
+      const body = await readBody(req)
+      const domain = String(body.domain || 'text2sql').trim()
+      const result = domain === 'code-repair'
+        ? await runCodeRepairDemoCycle(deps)
+        : await runText2SqlDemoCycle(deps)
       return sendJson(res, 200, result)
+    }
+
+    if (pathname === '/rsi-api/versions/diff' && method === 'GET') {
+      const baseId = url.searchParams.get('base')?.trim() || ''
+      const targetId = url.searchParams.get('target')?.trim() || ''
+      const baseVer = deps.registry.getVersion(baseId)
+      const targetVer = deps.registry.getVersion(targetId)
+      if (!baseVer || !targetVer) {
+        return sendJson(res, 404, { error: '未找到要对比的版本快照' })
+      }
+      return sendJson(res, 200, {
+        base: baseVer,
+        target: targetVer,
+        deltaSuccessRate: (targetVer.metrics?.successRate ?? 0) - (baseVer.metrics?.successRate ?? 0),
+        deltaLoopRate: (targetVer.metrics?.loopRate ?? 0) - (baseVer.metrics?.loopRate ?? 0),
+        deltaTokens: (targetVer.metrics?.avgTokensPerTask ?? 0) - (baseVer.metrics?.avgTokensPerTask ?? 0),
+      })
+    }
+
+    if (pathname === '/rsi-api/sessions/import' && method === 'POST') {
+      const body = await readBody(req)
+      const filePath = String(body.filePath || '').trim()
+      const domain = String(body.domain || 'text2sql').trim()
+      if (!filePath) return sendJson(res, 400, { error: '请填写 Session JSONL 文件路径' })
+      const imported = importSessionJsonl(filePath)
+      if (!imported) return sendJson(res, 404, { error: '文件不存在或无法解析出有效轨迹' })
+      let reflectionId: string | null = null
+      if (imported.hasToolErrors) {
+        const errMsgs = imported.transcript.toolCalls.filter((c) => !c.ok).map((c) => c.error || c.toolName).join('；')
+        const refl = deps.memoryStore.recordReflection({
+          domain,
+          failureSignature: 'session_tool_error',
+          rootCause: `回流会话出现工具调用报错：${errMsgs.slice(0, 160)}`,
+          lessonRule: `排查工具参数与前置条件后再执行（来源：${filePath.slice(-32)}）。`,
+        })
+        reflectionId = refl.id
+      }
+      return sendJson(res, 200, { imported, reflectionId })
     }
 
     if (pathname === '/rsi-api/real/run' && method === 'POST') {
@@ -120,14 +163,23 @@ export async function handleRsiApiRequest(
         return sendJson(res, 400, { error: '尚未检测到可用的默认对话模型，请先在设置中配置模型与 API 密钥。' })
       }
       const body = await readBody(req)
+      const domain = String(body.domain || 'text2sql').trim()
       const maxCandidates = typeof body.maxCandidates === 'number' ? Math.max(1, Math.min(3, Math.trunc(body.maxCandidates))) : 2
-      const result = await runRealText2SqlRsiCycle({
-        callLlm: llmInfo.callLlm,
-        evalStore: deps.evalStore,
-        memoryStore: deps.memoryStore,
-        registry: deps.registry,
-        maxCandidates,
-      })
+      const result = domain === 'code-repair'
+        ? await runRealCodeRepairRsiCycle({
+            callLlm: llmInfo.callLlm,
+            evalStore: deps.evalStore,
+            memoryStore: deps.memoryStore,
+            registry: deps.registry,
+            maxCandidates,
+          })
+        : await runRealText2SqlRsiCycle({
+            callLlm: llmInfo.callLlm,
+            evalStore: deps.evalStore,
+            memoryStore: deps.memoryStore,
+            registry: deps.registry,
+            maxCandidates,
+          })
       return sendJson(res, 200, result)
     }
 

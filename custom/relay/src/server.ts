@@ -45,12 +45,42 @@ function clientToken(req: IncomingMessage): string {
   return typeof header === 'string' ? header.trim() : ''
 }
 
+function userBearerToken(req: IncomingMessage): string {
+  const auth = typeof req.headers.authorization === 'string' ? req.headers.authorization : ''
+  const match = auth.match(/^Bearer\s+(.+)$/i)
+  return match?.[1]?.trim() ?? ''
+}
+
+function resolveMasterKey(): string {
+  return process.env.RELAY_MASTER_KEY?.trim() || 'wuli-dev-only-change-in-production'
+}
+
+/** 轻量内存滑动窗口限流器，防止公网暴刷与暴力破解密码。 */
+function createRateLimiter(maxPerMinute: number) {
+  const buckets = new Map<string, number[]>()
+  return (key: string): boolean => {
+    const now = Date.now()
+    const windowStart = now - 60_000
+    const list = (buckets.get(key) ?? []).filter((ts) => ts > windowStart)
+    if (list.length >= maxPerMinute) {
+      buckets.set(key, list)
+      return false
+    }
+    list.push(now)
+    buckets.set(key, list)
+    return true
+  }
+}
+
 function authorizedClientDevice(store: RelayStore, req: IncomingMessage): string | undefined {
   return store.resolveClientDeviceId(clientToken(req))
 }
 
 /** 创建 Relay HTTP 请求处理器，便于独立部署与集成测试复用。 */
 export function createRelayHandler(store: RelayStore) {
+  const generalLimiter = createRateLimiter(180)
+  const authLimiter = createRateLimiter(20)
+
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const method = (req.method ?? 'GET').toUpperCase()
     if (method === 'OPTIONS') {
@@ -64,10 +94,24 @@ export function createRelayHandler(store: RelayStore) {
     }
     const url = new URL(req.url ?? '/', 'http://127.0.0.1')
     const pathname = url.pathname.replace(/\/+$/, '') || '/'
+    const clientIp = (typeof req.headers['x-real-ip'] === 'string' && req.headers['x-real-ip']) || req.socket.remoteAddress || 'unknown'
+
+    if (pathname !== '/health') {
+      const allowed = pathname.startsWith('/api/auth/')
+        ? authLimiter(`${clientIp}:auth`)
+        : generalLimiter(clientIp)
+      if (!allowed) {
+        return sendJson(res, 429, { error: '请求过于频繁，请稍后再试' })
+      }
+    }
 
     try {
       if (pathname === '/health' && method === 'GET') {
-        return sendJson(res, 200, { ok: true, service: 'wuli-relay' })
+        return sendJson(res, 200, {
+          ok: true,
+          service: 'wuli-relay',
+          features: ['pairing', 'memory-sync', 'auth', 'byok', 'sse', 'audit', 'rate-limit'],
+        })
       }
 
       // 1. 设备注册与心跳（本地 DSH Bridge 调用）
@@ -246,6 +290,180 @@ export function createRelayHandler(store: RelayStore) {
         const approval = store.resolveApproval(approvalId, body.approved === true)
         if (!approval) return sendJson(res, 404, { error: '审批请求不存在或已处理' })
         return sendJson(res, 200, { approval })
+      }
+
+      // 5. Phase 8 跨端长期记忆同步（支持客户端 X-Client-Token 与设备端 X-Device-Token）
+      if (pathname === '/api/memory/list' && method === 'GET') {
+        const boundDeviceId = authorizedClientDevice(store, req)
+        const devId = url.searchParams.get('deviceId')?.trim() || ''
+        const isDeviceAuth = devId && store.verifyDeviceToken(devId, deviceToken(req))
+        const targetDeviceId = boundDeviceId || (isDeviceAuth ? devId : '')
+        if (!targetDeviceId) return sendJson(res, 401, { error: '未授权：请提供有效 X-Client-Token 或设备凭证' })
+        const includeDeleted = url.searchParams.get('includeDeleted') === '1'
+        return sendJson(res, 200, { items: store.listMemories(targetDeviceId, includeDeleted) })
+      }
+
+      if (pathname === '/api/memory/upsert' && method === 'POST') {
+        const boundDeviceId = authorizedClientDevice(store, req)
+        const body = await readJson(req)
+        const devId = typeof body.deviceId === 'string' ? body.deviceId.trim() : ''
+        const isDeviceAuth = devId && store.verifyDeviceToken(devId, deviceToken(req))
+        const targetDeviceId = boundDeviceId || (isDeviceAuth ? devId : '')
+        if (!targetDeviceId) return sendJson(res, 401, { error: '未授权：请提供有效 X-Client-Token 或设备凭证' })
+        if (boundDeviceId && devId && devId !== boundDeviceId) {
+          return sendJson(res, 403, { error: '无权操作其他设备的记忆' })
+        }
+        const topicKey = typeof body.topicKey === 'string' ? body.topicKey.trim() : ''
+        const content = typeof body.content === 'string' ? body.content.trim() : ''
+        if (!topicKey || !content) return sendJson(res, 400, { error: '缺少 topicKey 或 content' })
+        const item = store.upsertMemory({
+          deviceId: targetDeviceId,
+          topicKey,
+          category: typeof body.category === 'string' ? body.category : 'personal',
+          content,
+        })
+        return sendJson(res, 200, { item })
+      }
+
+      if (pathname === '/api/memory/delete' && method === 'POST') {
+        const boundDeviceId = authorizedClientDevice(store, req)
+        if (!boundDeviceId) return sendJson(res, 401, { error: '未绑定设备或客户端凭证无效' })
+        const body = await readJson(req)
+        const topicKey = typeof body.topicKey === 'string' ? body.topicKey.trim() : ''
+        if (!topicKey) return sendJson(res, 400, { error: '缺少 topicKey' })
+        const ok = store.deleteMemory(boundDeviceId, topicKey)
+        return sendJson(res, ok ? 200 : 404, { ok })
+      }
+
+      // 6. Phase 10 多用户账号体系与 BYOK 密钥管理
+      if (pathname === '/api/auth/register' && method === 'POST') {
+        const body = await readJson(req)
+        const username = typeof body.username === 'string' ? body.username : ''
+        const password = typeof body.password === 'string' ? body.password : ''
+        const displayName = typeof body.displayName === 'string' ? body.displayName : undefined
+        try {
+          const result = store.registerUser(username, password, displayName)
+          store.logAudit({ actorType: 'user', actorId: result.user.userId, action: 'auth.register', target: result.user.username })
+          return sendJson(res, 201, result)
+        } catch (err) {
+          return sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) })
+        }
+      }
+
+      if (pathname === '/api/auth/login' && method === 'POST') {
+        const body = await readJson(req)
+        const username = typeof body.username === 'string' ? body.username : ''
+        const password = typeof body.password === 'string' ? body.password : ''
+        const result = store.loginUser(username, password)
+        if (!result) return sendJson(res, 401, { error: '用户名或密码不正确' })
+        store.logAudit({ actorType: 'user', actorId: result.user.userId, action: 'auth.login', target: result.user.username })
+        return sendJson(res, 200, result)
+      }
+
+      if (pathname === '/api/auth/logout' && method === 'POST') {
+        store.revokeUserSession(userBearerToken(req))
+        return sendJson(res, 200, { ok: true })
+      }
+
+      if (pathname === '/api/auth/me' && method === 'GET') {
+        const user = store.resolveUserByToken(userBearerToken(req))
+        if (!user) return sendJson(res, 401, { error: '未登录或会话已过期' })
+        return sendJson(res, 200, { user })
+      }
+
+      if (pathname === '/api/user/keys' && method === 'GET') {
+        const user = store.resolveUserByToken(userBearerToken(req))
+        if (!user) return sendJson(res, 401, { error: '未登录或会话已过期' })
+        return sendJson(res, 200, { items: store.listUserSecrets(user.userId) })
+      }
+
+      if (pathname === '/api/user/keys' && method === 'POST') {
+        const user = store.resolveUserByToken(userBearerToken(req))
+        if (!user) return sendJson(res, 401, { error: '未登录或会话已过期' })
+        const body = await readJson(req)
+        const provider = typeof body.provider === 'string' ? body.provider : ''
+        const apiKey = typeof body.apiKey === 'string' ? body.apiKey : ''
+        if (!provider.trim() || !apiKey.trim()) return sendJson(res, 400, { error: '缺少 provider 或 apiKey' })
+        const saved = store.setUserSecret(user.userId, provider, apiKey, resolveMasterKey())
+        store.logAudit({ actorType: 'user', actorId: user.userId, action: 'byok.upsert', target: saved.provider, detail: saved.masked })
+        return sendJson(res, 200, { item: saved })
+      }
+
+      if (pathname === '/api/user/keys' && method === 'DELETE') {
+        const user = store.resolveUserByToken(userBearerToken(req))
+        if (!user) return sendJson(res, 401, { error: '未登录或会话已过期' })
+        const provider = url.searchParams.get('provider') || ''
+        if (!provider.trim()) return sendJson(res, 400, { error: '缺少 provider 参数' })
+        const ok = store.deleteUserSecret(user.userId, provider)
+        if (ok) store.logAudit({ actorType: 'user', actorId: user.userId, action: 'byok.delete', target: provider })
+        return sendJson(res, ok ? 200 : 404, { ok })
+      }
+
+      // 7. 用户设备归属、审计日志与任务 SSE 实时推送
+      if (pathname === '/api/user/devices' && method === 'GET') {
+        const user = store.resolveUserByToken(userBearerToken(req))
+        if (!user) return sendJson(res, 401, { error: '未登录或会话已过期' })
+        return sendJson(res, 200, { items: store.listUserDevices(user.userId) })
+      }
+
+      if (pathname === '/api/user/devices/bind' && method === 'POST') {
+        const user = store.resolveUserByToken(userBearerToken(req))
+        const boundDeviceId = authorizedClientDevice(store, req)
+        if (!user) return sendJson(res, 401, { error: '未登录或会话已过期' })
+        if (!boundDeviceId) return sendJson(res, 401, { error: '请同时提供已配对设备的 X-Client-Token' })
+        store.bindDeviceToUser(user.userId, boundDeviceId)
+        store.logAudit({ actorType: 'user', actorId: user.userId, action: 'device.bind', target: boundDeviceId })
+        return sendJson(res, 200, { ok: true, deviceId: boundDeviceId })
+      }
+
+      if (pathname === '/api/audit' && method === 'GET') {
+        const user = store.resolveUserByToken(userBearerToken(req))
+        if (!user) return sendJson(res, 401, { error: '未登录或会话已过期' })
+        const limit = Number(url.searchParams.get('limit') ?? '50')
+        return sendJson(res, 200, { items: store.listAuditLogs(user.userId, Number.isFinite(limit) ? limit : 50) })
+      }
+
+      if (pathname === '/api/tasks/stream' && method === 'GET') {
+        const boundDeviceId = authorizedClientDevice(store, req)
+        if (!boundDeviceId) return sendJson(res, 401, { error: '未绑定设备或客户端凭证无效' })
+        const taskId = url.searchParams.get('taskId')?.trim() || ''
+        const task = store.getTask(taskId)
+        if (!task) return sendJson(res, 404, { error: '任务不存在' })
+        if (task.deviceId !== boundDeviceId) return sendJson(res, 403, { error: '无权订阅其他设备的任务' })
+
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache',
+          Connection: 'keep-alive',
+          'Access-Control-Allow-Origin': '*',
+        })
+        let cursor = Number(url.searchParams.get('afterSeq') ?? '0') || 0
+        let timer: ReturnType<typeof setInterval> | undefined
+        let closed = false
+        const push = () => {
+          if (closed) return
+          const fresh = store.getTask(taskId)
+          const events = store.listEvents(taskId, cursor)
+          for (const ev of events) {
+            cursor = Math.max(cursor, ev.seq)
+            res.write(`event: task_event\ndata: ${JSON.stringify(ev)}\n\n`)
+          }
+          if (fresh && ['succeeded', 'failed', 'canceled'].includes(fresh.status)) {
+            closed = true
+            res.write(`event: done\ndata: ${JSON.stringify({ status: fresh.status })}\n\n`)
+            if (timer) clearInterval(timer)
+            res.end()
+          }
+        }
+        push()
+        if (!closed) {
+          timer = setInterval(push, 1000)
+          req.on('close', () => {
+            closed = true
+            if (timer) clearInterval(timer)
+          })
+        }
+        return
       }
 
       return sendJson(res, 404, { error: `未知接口: ${method} ${pathname}` })

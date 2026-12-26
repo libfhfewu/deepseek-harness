@@ -1,0 +1,22 @@
+{
+  "name": "dsh-custom-workbench",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "个人工作台总览、行动中心与全局 Ctrl+K 命令面板（零侵入迁入 custom/plugins/，支持随 wuli-v* 自动发布上线）。",
+  "main": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./client": "./src/client.js",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar"
+      ]
+    }
+  }
+}

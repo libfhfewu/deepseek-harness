@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { scoreCodeRepair } from '../../../benchmarks/code-repair/scorer.ts'
 import { createEcommerceEvalDb, ECOMMERCE_SCHEMA_PROMPT } from '../../../benchmarks/text2sql/schema.ts'
 import { scoreText2Sql } from '../../../benchmarks/text2sql/scorer.ts'
 import { runEvalSuite, type EvalRunRecord, type EvalTask, type EvalTranscript } from '../../eval-engine/src/index.ts'
@@ -8,6 +9,35 @@ import type { TemporalMemoryStore } from '../../temporal-memory/src/store.ts'
 import { runRsiIteration } from './loop.ts'
 import type { RsiRegistryStore } from './registry.ts'
 import type { CandidatePatch, RsiIterationRecord, RsiVersionSnapshot } from './types.ts'
+
+/** 流式模型响应分片最小结构。 */
+export interface LlmStreamChunk {
+  readonly type: string
+  readonly text?: string
+  readonly usage?: { readonly inputTokens?: number; readonly outputTokens?: number }
+}
+
+/**
+ * 聚合流式模型响应，仅累加 `type === 'text-delta'` 的增量文本，
+ * 避免供应商结束帧重复携带全文导致输出拼接翻倍。
+ */
+export async function collectLlmStream(
+  stream: AsyncIterable<LlmStreamChunk>,
+): Promise<{ text: string; inputTokens: number; outputTokens: number }> {
+  let text = ''
+  let inputTokens = 0
+  let outputTokens = 0
+  for await (const chunk of stream) {
+    if (chunk.type === 'text-delta' && typeof chunk.text === 'string') {
+      text += chunk.text
+    }
+    if (chunk.usage) {
+      if (typeof chunk.usage.inputTokens === 'number') inputTokens = chunk.usage.inputTokens
+      if (typeof chunk.usage.outputTokens === 'number') outputTokens = chunk.usage.outputTokens
+    }
+  }
+  return { text, inputTokens, outputTokens }
+}
 
 /** 真实 LLM 调用结果（用于汇总真实 Token 成本与延迟）。 */
 export interface RsiLlmResponse {
@@ -378,5 +408,101 @@ export async function runRealText2SqlRsiCycle(deps: {
     }
   } finally {
     db.close()
+  }
+}
+
+interface RawCodeTask {
+  id: string
+  prompt: string
+  buggyCode: string
+  goldCode: string
+  testCode: string
+  expectedSteps: number
+  tags: string[]
+}
+
+/**
+ * 运行一轮接入真实对话模型的 code-repair（pass@1）RSI 闭环：
+ * 严格隔离 hidden_val，仅用 train 失败样本反思提案并在 hidden_val 客观跑断言门禁。
+ */
+export async function runRealCodeRepairRsiCycle(deps: {
+  callLlm: RsiLlmCaller
+  evalStore: EvalStore
+  memoryStore: TemporalMemoryStore
+  registry: RsiRegistryStore
+  maxCandidates?: number
+}): Promise<RealRsiCycleResult> {
+  const path = join(import.meta.dirname, '..', '..', '..', 'benchmarks', 'code-repair', 'dataset.json')
+  const raw = JSON.parse(readFileSync(path, 'utf8')) as { train: RawCodeTask[]; hidden_val: RawCodeTask[] }
+  const trainTasks: EvalTask<RawCodeTask>[] = raw.train.map((item) => ({
+    id: item.id, domain: 'code-repair', split: 'train', prompt: item.prompt, expectedSteps: item.expectedSteps, tags: item.tags, meta: item,
+  }))
+  const valTasks: EvalTask<RawCodeTask>[] = raw.hidden_val.map((item) => ({
+    id: item.id, domain: 'code-repair', split: 'hidden_val', prompt: item.prompt, expectedSteps: item.expectedSteps, tags: item.tags, meta: item,
+  }))
+  const scorer = (task: EvalTask<RawCodeTask>, t: { finalOutput: string }) =>
+    scoreCodeRepair(t.finalOutput, task.meta.testCode)
+
+  const existingCount = deps.registry.listVersions('code-repair').length
+  const prefix = `cr-real-v${existingCount + 1}`
+  const currentActive = deps.registry.getActiveVersion('code-repair')
+  const basePromptPatch = currentActive?.promptPatch ?? ''
+  const baseToolHint = currentActive?.toolHintPatch ?? ''
+
+  const makeSolver = (promptPatch: string, toolHintPatch: string, extraRules: ReadonlyArray<{ topicKey: string; content: string }> = []) =>
+    async (task: EvalTask<RawCodeTask>): Promise<EvalTranscript> => {
+      const memCtx = deps.memoryStore.buildPreStepContext(task.prompt, { domain: 'code-repair', topK: 3 })
+      const system = [
+        '你是严谨的 JavaScript/TypeScript 缺陷修复专家。只输出修复后的完整 ESM 模块代码，不要解释。',
+        promptPatch ? `策略补充：\n${promptPatch}` : '',
+        toolHintPatch ? `工具提示：\n${toolHintPatch}` : '',
+        memCtx,
+        extraRules.length ? '候选规则：\n' + extraRules.map((r) => `- [${r.topicKey}] ${r.content}`).join('\n') : '',
+      ].filter(Boolean).join('\n\n')
+      const resp = await deps.callLlm({
+        system,
+        user: `任务：${task.prompt}\n\n缺陷代码：\n\`\`\`js\n${task.meta.buggyCode}\n\`\`\`\n请只输出修复后的代码：`,
+        maxTokens: 500,
+      })
+      const check = await scoreCodeRepair(resp.text, task.meta.testCode)
+      return {
+        finalOutput: resp.text,
+        steps: 1,
+        inputTokens: resp.inputTokens,
+        outputTokens: resp.outputTokens,
+        latencyMs: resp.latencyMs,
+        toolCalls: [{ step: 1, toolName: 'node_test', args: { id: task.id }, ok: check.passed, error: check.passed ? undefined : check.reason }],
+      }
+    }
+
+  const baseSolver = makeSolver(basePromptPatch, baseToolHint)
+  const baseTrain = await runEvalSuite({ domain: 'code-repair', split: 'train', versionId: `${prefix}-base`, tasks: trainTasks, store: deps.evalStore, solver: baseSolver, scorer })
+  const baseVal = await runEvalSuite({ domain: 'code-repair', split: 'hidden_val', versionId: `${prefix}-base`, tasks: valTasks, store: deps.evalStore, solver: baseSolver, scorer })
+
+  const baseVersion: RsiVersionSnapshot = {
+    versionId: `${prefix}-base`, domain: 'code-repair', parentVersionId: currentActive?.versionId ?? null,
+    status: 'baseline', promptPatch: basePromptPatch, toolHintPatch: baseToolHint, rulesSummary: 'code-repair 真实模型基线',
+    createdAt: Date.now(), metrics: baseVal.summary,
+    note: `Train ${baseTrain.summary.passedTasks}/${baseTrain.summary.totalTasks}，Hidden Val ${baseVal.summary.passedTasks}/${baseVal.summary.totalTasks}`,
+  }
+  deps.registry.saveVersion(baseVersion, true)
+
+  if (baseTrain.summary.passedTasks === baseTrain.summary.totalTasks && baseVal.summary.passedTasks === baseVal.summary.totalTasks) {
+    return {
+      status: 'already_optimal', baselineVersionId: baseVersion.versionId, promotedVersionId: baseVersion.versionId,
+      iteration: null, message: 'code-repair 真实模型在 Train 与 Hidden Val 全部通过，无需改写。',
+    }
+  }
+
+  const candidates = await proposeCandidatesFromTrain(deps.callLlm, baseTrain, baseVersion, prefix, deps.maxCandidates ?? 2)
+  const iteration = await runRsiIteration({
+    domain: 'code-repair', baseVersion, baseValRun: baseVal, trainRun: baseTrain, valTasks, candidates,
+    evalStore: deps.evalStore, memoryStore: deps.memoryStore, registry: deps.registry, scorer,
+    createSolver: (c) => makeSolver(c.promptPatch || basePromptPatch, c.toolHintPatch || baseToolHint, c.rulesDelta),
+  })
+
+  return {
+    status: 'completed', baselineVersionId: baseVersion.versionId, promotedVersionId: iteration.selectedVersionId, iteration,
+    message: iteration.selectedVersionId ? `门禁通过，已晋升 ${iteration.selectedVersionId}` : `候选未通过门禁，保持基线 ${baseVersion.versionId}`,
   }
 }

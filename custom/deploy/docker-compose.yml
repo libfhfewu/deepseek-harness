@@ -17,6 +17,7 @@ services:
     environment:
       RELAY_DB_PATH: /data/relay/relay.sqlite
       RELAY_PORT: "3090"
+      RELAY_MASTER_KEY: ${RELAY_MASTER_KEY:-wuli-dev-only-change-in-production}
     volumes:
       - ./data/relay:/data/relay
       - ../../custom/relay:/app/custom/relay:ro
@@ -58,6 +59,7 @@ services:
       - ../../custom/plugins/eval-engine:/app/custom/plugins/eval-engine:ro
       - ../../custom/plugins/temporal-memory:/app/custom/plugins/temporal-memory:ro
       - ../../custom/plugins/rsi-loop:/app/custom/plugins/rsi-loop:ro
+      - ../../custom/plugins/workbench:/app/custom/plugins/workbench:ro
       - ../../custom/benchmarks:/app/custom/benchmarks:ro
       - ../../custom/relay:/app/custom/relay:ro
     mem_limit: 2g

@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { encryptSecret, hashPassword, hashToken, maskSecret, verifyPassword } from './crypto.ts'
 import {
   generatePairCode,
   type RelayApproval,
@@ -58,6 +59,59 @@ export class RelayStore {
         last_seen_at INTEGER NOT NULL,
         created_at INTEGER NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS relay_users (
+        user_id TEXT PRIMARY KEY,
+        username TEXT NOT NULL UNIQUE,
+        display_name TEXT NOT NULL,
+        password_hash TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS relay_user_sessions (
+        token_hash TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES relay_users(user_id) ON DELETE CASCADE,
+        expires_at INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS relay_user_secrets (
+        user_id TEXT NOT NULL REFERENCES relay_users(user_id) ON DELETE CASCADE,
+        provider TEXT NOT NULL,
+        ciphertext TEXT NOT NULL,
+        masked TEXT NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (user_id, provider)
+      );
+
+      CREATE TABLE IF NOT EXISTS relay_memories (
+        device_id TEXT NOT NULL,
+        topic_key TEXT NOT NULL,
+        category TEXT NOT NULL DEFAULT 'personal',
+        content TEXT NOT NULL,
+        deleted INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (device_id, topic_key)
+      );
+
+      CREATE TABLE IF NOT EXISTS relay_user_devices (
+        user_id TEXT NOT NULL REFERENCES relay_users(user_id) ON DELETE CASCADE,
+        device_id TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (user_id, device_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS relay_audit_logs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        actor_type TEXT NOT NULL,
+        actor_id TEXT NOT NULL,
+        action TEXT NOT NULL,
+        target TEXT NOT NULL DEFAULT '',
+        detail TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_relay_audit_actor ON relay_audit_logs(actor_id, created_at DESC);
       CREATE TABLE IF NOT EXISTS relay_pair_codes (
         code TEXT PRIMARY KEY,
         device_id TEXT NOT NULL REFERENCES relay_devices(device_id) ON DELETE CASCADE,
@@ -451,6 +505,236 @@ export class RelayStore {
       lastSeenAt,
       createdAt: Number(row.created_at),
     }
+  }
+
+  // ========== Phase 8: 跨端长期记忆同步（按 device_id 隔离） ==========
+
+  upsertMemory(input: {
+    deviceId: string
+    topicKey: string
+    category?: string
+    content: string
+    updatedAt?: number
+  }): { deviceId: string; topicKey: string; category: string; content: string; deleted: boolean; updatedAt: number } {
+    const updatedAt = input.updatedAt ?? Date.now()
+    const category = (input.category ?? 'personal').trim() || 'personal'
+    const topicKey = input.topicKey.trim()
+    const content = input.content.trim()
+    this.db
+      .prepare(
+        `INSERT INTO relay_memories (device_id, topic_key, category, content, deleted, updated_at)
+         VALUES (?, ?, ?, ?, 0, ?)
+         ON CONFLICT(device_id, topic_key) DO UPDATE SET
+           category = excluded.category,
+           content = excluded.content,
+           deleted = 0,
+           updated_at = excluded.updated_at`,
+      )
+      .run(input.deviceId, topicKey, category, content, updatedAt)
+    return { deviceId: input.deviceId, topicKey, category, content, deleted: false, updatedAt }
+  }
+
+  deleteMemory(deviceId: string, topicKey: string): boolean {
+    const info = this.db
+      .prepare('UPDATE relay_memories SET deleted = 1, updated_at = ? WHERE device_id = ? AND topic_key = ?')
+      .run(Date.now(), deviceId, topicKey)
+    return Number(info.changes) > 0
+  }
+
+  listMemories(deviceId: string, includeDeleted = false): Array<{
+    deviceId: string
+    topicKey: string
+    category: string
+    content: string
+    deleted: boolean
+    updatedAt: number
+  }> {
+    const rows = includeDeleted
+      ? (this.db
+          .prepare('SELECT * FROM relay_memories WHERE device_id = ? ORDER BY updated_at DESC')
+          .all(deviceId) as Array<Record<string, unknown>>)
+      : (this.db
+          .prepare('SELECT * FROM relay_memories WHERE device_id = ? AND deleted = 0 ORDER BY updated_at DESC')
+          .all(deviceId) as Array<Record<string, unknown>>)
+    return rows.map((row) => ({
+      deviceId: String(row.device_id),
+      topicKey: String(row.topic_key),
+      category: String(row.category),
+      content: String(row.content),
+      deleted: Number(row.deleted) === 1,
+      updatedAt: Number(row.updated_at),
+    }))
+  }
+
+  // ========== Phase 10: 多用户账号体系与 BYOK 加密密钥 ==========
+
+  registerUser(username: string, password: string, displayName?: string): {
+    user: { userId: string; username: string; displayName: string; createdAt: number }
+    accessToken: string
+  } {
+    const normalized = username.trim().toLowerCase()
+    if (!/^[a-z0-9_.-]{3,32}$/.test(normalized)) {
+      throw new Error('用户名仅支持 3–32 位字母、数字、点、下划线或连字符')
+    }
+    const existing = this.db.prepare('SELECT user_id FROM relay_users WHERE username = ?').get(normalized)
+    if (existing) throw new Error('用户名已被注册')
+    const userId = `usr-${randomUUID().slice(0, 12)}`
+    const createdAt = Date.now()
+    const name = displayName?.trim() || normalized
+    const passwordHash = hashPassword(password)
+    this.db
+      .prepare('INSERT INTO relay_users (user_id, username, display_name, password_hash, created_at) VALUES (?, ?, ?, ?, ?)')
+      .run(userId, normalized, name, passwordHash, createdAt)
+    const accessToken = this.createUserSession(userId)
+    return { user: { userId, username: normalized, displayName: name, createdAt }, accessToken }
+  }
+
+  loginUser(username: string, password: string): {
+    user: { userId: string; username: string; displayName: string; createdAt: number }
+    accessToken: string
+  } | undefined {
+    const normalized = username.trim().toLowerCase()
+    const row = this.db
+      .prepare('SELECT * FROM relay_users WHERE username = ?')
+      .get(normalized) as Record<string, unknown> | undefined
+    if (!row || !verifyPassword(password, String(row.password_hash))) return undefined
+    const userId = String(row.user_id)
+    const accessToken = this.createUserSession(userId)
+    return {
+      user: {
+        userId,
+        username: String(row.username),
+        displayName: String(row.display_name),
+        createdAt: Number(row.created_at),
+      },
+      accessToken,
+    }
+  }
+
+  private createUserSession(userId: string): string {
+    const raw = `wlt_${randomBytes(24).toString('base64url')}`
+    const now = Date.now()
+    const expiresAt = now + 30 * 86_400_000
+    this.db
+      .prepare('INSERT INTO relay_user_sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)')
+      .run(hashToken(raw), userId, expiresAt, now)
+    return raw
+  }
+
+  resolveUserByToken(token: string): { userId: string; username: string; displayName: string; createdAt: number } | undefined {
+    if (!token) return undefined
+    const row = this.db
+      .prepare(
+        `SELECT u.user_id, u.username, u.display_name, u.created_at, s.expires_at
+         FROM relay_user_sessions s
+         JOIN relay_users u ON u.user_id = s.user_id
+         WHERE s.token_hash = ?`,
+      )
+      .get(hashToken(token)) as Record<string, unknown> | undefined
+    if (!row) return undefined
+    if (Number(row.expires_at) < Date.now()) {
+      this.revokeUserSession(token)
+      return undefined
+    }
+    return {
+      userId: String(row.user_id),
+      username: String(row.username),
+      displayName: String(row.display_name),
+      createdAt: Number(row.created_at),
+    }
+  }
+
+  revokeUserSession(token: string): void {
+    if (!token) return
+    this.db.prepare('DELETE FROM relay_user_sessions WHERE token_hash = ?').run(hashToken(token))
+  }
+
+  setUserSecret(userId: string, provider: string, secretValue: string, masterKey: string): { provider: string; masked: string; updatedAt: number } {
+    const cleanProvider = provider.trim().toLowerCase()
+    const cleanValue = secretValue.trim()
+    if (!cleanProvider || !cleanValue) throw new Error('provider 与 apiKey 不能为空')
+    const ciphertext = encryptSecret(cleanValue, masterKey)
+    const masked = maskSecret(cleanValue)
+    const updatedAt = Date.now()
+    this.db
+      .prepare(
+        `INSERT INTO relay_user_secrets (user_id, provider, ciphertext, masked, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(user_id, provider) DO UPDATE SET
+           ciphertext = excluded.ciphertext,
+           masked = excluded.masked,
+           updated_at = excluded.updated_at`,
+      )
+      .run(userId, cleanProvider, ciphertext, masked, updatedAt)
+    return { provider: cleanProvider, masked, updatedAt }
+  }
+
+  listUserSecrets(userId: string): Array<{ provider: string; masked: string; updatedAt: number }> {
+    const rows = this.db
+      .prepare('SELECT provider, masked, updated_at FROM relay_user_secrets WHERE user_id = ? ORDER BY provider ASC')
+      .all(userId) as Array<Record<string, unknown>>
+    return rows.map((row) => ({
+      provider: String(row.provider),
+      masked: String(row.masked),
+      updatedAt: Number(row.updated_at),
+    }))
+  }
+
+  deleteUserSecret(userId: string, provider: string): boolean {
+    const info = this.db
+      .prepare('DELETE FROM relay_user_secrets WHERE user_id = ? AND provider = ?')
+      .run(userId, provider.trim().toLowerCase())
+    return Number(info.changes) > 0
+  }
+
+  bindDeviceToUser(userId: string, deviceId: string): void {
+    this.db
+      .prepare('INSERT OR IGNORE INTO relay_user_devices (user_id, device_id, created_at) VALUES (?, ?, ?)')
+      .run(userId, deviceId, Date.now())
+  }
+
+  listUserDevices(userId: string): RelayDevice[] {
+    const rows = this.db
+      .prepare(
+        `SELECT d.* FROM relay_user_devices ud
+         JOIN relay_devices d ON d.device_id = ud.device_id
+         WHERE ud.user_id = ?
+         ORDER BY d.last_seen_at DESC`,
+      )
+      .all(userId) as Array<Record<string, unknown>>
+    return rows.map((row) => this.toDevice(row))
+  }
+
+  logAudit(entry: { actorType: string; actorId: string; action: string; target?: string; detail?: string }): void {
+    this.db
+      .prepare(
+        'INSERT INTO relay_audit_logs (actor_type, actor_id, action, target, detail, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+      )
+      .run(entry.actorType, entry.actorId, entry.action, entry.target ?? '', (entry.detail ?? '').slice(0, 240), Date.now())
+  }
+
+  listAuditLogs(actorId: string, limit = 50): Array<{
+    id: number
+    actorType: string
+    actorId: string
+    action: string
+    target: string
+    detail: string
+    createdAt: number
+  }> {
+    const safeLimit = Math.max(1, Math.min(200, limit))
+    const rows = this.db
+      .prepare('SELECT * FROM relay_audit_logs WHERE actor_id = ? ORDER BY created_at DESC, id DESC LIMIT ?')
+      .all(actorId, safeLimit) as Array<Record<string, unknown>>
+    return rows.map((row) => ({
+      id: Number(row.id),
+      actorType: String(row.actor_type),
+      actorId: String(row.actor_id),
+      action: String(row.action),
+      target: String(row.target),
+      detail: String(row.detail),
+      createdAt: Number(row.created_at),
+    }))
   }
 
   close(): void {

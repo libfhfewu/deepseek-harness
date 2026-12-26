@@ -3,11 +3,24 @@ import test from 'node:test'
 import { EvalStore } from '../../eval-engine/src/store.ts'
 import { TemporalMemoryStore } from '../../temporal-memory/src/store.ts'
 import {
+  collectLlmStream,
   parseProposedCandidates,
   RsiRegistryStore,
   runRealText2SqlRsiCycle,
   type RsiLlmCaller,
 } from '../src/index.ts'
+
+test('collectLlmStream 仅累加 text-delta，避免结束帧重复携带 text 导致翻倍', async () => {
+  async function* mockStream() {
+    yield { type: 'text-delta', text: 'SELECT ' }
+    yield { type: 'text-delta', text: '1' }
+    yield { type: 'done', text: 'SELECT 1', usage: { inputTokens: 12, outputTokens: 3 } }
+  }
+  const out = await collectLlmStream(mockStream())
+  assert.equal(out.text, 'SELECT 1')
+  assert.equal(out.inputTokens, 12)
+  assert.equal(out.outputTokens, 3)
+})
 
 test('parseProposedCandidates 剥离 Markdown 围栏并校验字段', () => {
   const raw = '```json\n' + JSON.stringify({

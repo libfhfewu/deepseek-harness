@@ -73,7 +73,7 @@ jobs:
       - name: 安装测试运行依赖（仅在 CI 临时环境）
         run: |
           npm install -g tsx
-          npm --prefix custom/plugins/kb install --no-save --no-package-lock --no-audit --no-fund --omit=dev
+          npm --prefix custom/plugins/kb ci --no-audit --no-fund --omit=dev
           npm --prefix custom/plugins/canvas install --no-save --no-package-lock --no-audit --no-fund jsdom
 
       - name: 语法检查前端脚本
@@ -94,11 +94,14 @@ jobs:
             custom/plugins/canvas/tests/critique.test.ts \
             custom/plugins/canvas/tests/plan.test.ts \
             custom/relay/tests/relay.test.ts \
+            custom/relay/tests/relay-v2.test.ts \
             custom/benchmarks/text2sql/tests/text2sql.test.ts \
+            custom/benchmarks/code-repair/tests/code-repair.test.ts \
             custom/plugins/eval-engine/tests/eval-engine.test.ts \
             custom/plugins/temporal-memory/tests/temporal-memory.test.ts \
             custom/plugins/rsi-loop/tests/rsi-loop.test.ts \
-            custom/plugins/rsi-loop/tests/real-runner.test.ts
+            custom/plugins/rsi-loop/tests/real-runner.test.ts \
+            custom/plugins/workbench/tests/workbench.test.ts
 
   # ============================================================
   # Job 2: CD 自动部署（仅 Tag wuli-v* 或手动勾选 deploy 时执行）

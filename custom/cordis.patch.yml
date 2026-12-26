@@ -107,8 +107,22 @@
         deviceName: !!js process.env.BRIDGE_DEVICE_NAME || 'WuLi 云端工作站'
         statePath: '__REPO_ROOT__/custom/.dsh-dev/bridge/identity.json'
 
-    # 11. 评测与进化工作台（双时序记忆 + 五维轨迹评测 + 受控 RSI 门禁 + /rsi 原生侧边栏）
+    # 11. 双时序与情景记忆插件（4 个 mem_* 工具 + 可选 agent/pre-step 自动注入，与 /rsi 共享数据库）
+    - id: custom-temporal-memory
+      name: '__REPO_ROOT__/custom/plugins/temporal-memory/src/index.ts'
+      config:
+        dbPath: '__REPO_ROOT__/custom/.dsh-dev/rsi/temporal-memory.sqlite'
+        autoInject: true
+        injectTopK: 4
+
+    # 12. 评测与进化工作台（双时序记忆 + 五维轨迹评测 + 受控 RSI 门禁 + /rsi 原生侧边栏）
     - id: custom-rsi
       name: '__REPO_ROOT__/custom/plugins/rsi-loop/src/index.ts'
       config:
         dataDir: '__REPO_ROOT__/custom/.dsh-dev/rsi'
+
+    # 13. 个人工作台行动中心与全局 Ctrl+K 命令面板（零侵入迁移，可随 wuli-v* 自动上云）
+    - id: custom-workbench
+      name: '__REPO_ROOT__/custom/plugins/workbench/src/index.ts'
+      config:
+        dataRoot: '__REPO_ROOT__/custom/.dsh-dev'

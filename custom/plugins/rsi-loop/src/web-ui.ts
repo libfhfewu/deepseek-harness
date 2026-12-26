@@ -23,6 +23,10 @@ export function renderRsiHtml(): string {
       <div class="actions">
         <span id="toast" class="toast"></span>
         <span id="llmBadge" class="badge muted">检测模型…</span>
+        <select id="domainSelect" aria-label="切换评测领域" style="border:1px solid var(--line-strong);background:var(--surface);color:var(--text);border-radius:8px;padding:7px 10px;font-size:13px;">
+          <option value="text2sql">Text2SQL</option>
+          <option value="code-repair">代码修复 (pass@1)</option>
+        </select>
         <button id="refreshBtn" type="button">刷新</button>
         <button id="demoBtn" type="button">演示闭环</button>
         <button id="realBtn" class="primary" type="button" disabled>运行真实 LLM 进化</button>
@@ -90,10 +94,28 @@ export function renderRsiHtml(): string {
 
     <section id="tab-evals" class="hidden">
       <div class="card">
+        <div class="card-head"><h2>从真实 Session JSONL 回流轨迹</h2></div>
+        <div class="form-row" style="grid-template-columns:1fr auto;">
+          <input id="sessionPath" placeholder="输入服务器或本机 Session JSONL 文件路径" />
+          <button id="importSessionBtn" type="button">解析并回流</button>
+        </div>
+        <div id="importResult" class="sub"></div>
+      </div>
+      <div class="card">
         <div class="card-head"><h2>五维评测历史（Train / Hidden Val）</h2></div>
         <div id="evalsBox" class="empty">暂无评测记录</div>
       </div>
     </section>
+
+    <div id="diffModal" class="hidden" style="position:fixed;inset:0;background:rgba(16,18,17,.45);display:flex;align-items:center;justify-content:center;padding:16px;z-index:99;">
+      <div class="card" style="width:min(680px,100%);max-height:85vh;overflow:auto;margin:0;">
+        <div class="card-head">
+          <h2 id="diffTitle">版本 Prompt / 规则 Diff</h2>
+          <button id="closeDiffBtn" class="sm" type="button">关闭</button>
+        </div>
+        <div id="diffBody" class="timeline"></div>
+      </div>
+    </div>
 
     <section id="tab-audit" class="hidden">
       <div class="card">
@@ -164,8 +186,12 @@ export function renderRsiHtml(): string {
           + circles + '</svg>';
       }
 
+      const domainSelect = document.getElementById('domainSelect');
+      const currentDomain = () => domainSelect ? domainSelect.value : 'text2sql';
+
       async function load() {
-        const res = await fetch('/rsi-api/overview?domain=text2sql');
+        const domain = currentDomain();
+        const res = await fetch('/rsi-api/overview?domain=' + encodeURIComponent(domain));
         const data = await res.json();
         const llm = data.llmStatus || { ready: false };
         const badge = document.getElementById('llmBadge');
@@ -210,16 +236,32 @@ export function renderRsiHtml(): string {
               + '<td>' + (m ? pct(m.successRate) + ' (' + m.passedTasks + '/' + m.totalTasks + ')' : '—') + '</td>'
               + '<td>' + (m ? pct(m.loopRate) : '—') + '</td>'
               + '<td>' + esc(v.note || v.rulesSummary) + '</td>'
-              + '<td>' + (isActive ? '' : '<button class="sm" data-rollback="' + esc(v.versionId) + '">回滚到此版本</button>') + '</td>'
+              + '<td>' + (isActive ? '' : '<button class="sm" data-diff="' + esc(v.versionId) + '">对比当前</button> <button class="sm" data-rollback="' + esc(v.versionId) + '">回滚到此版本</button>') + '</td>'
               + '</tr>';
           }).join('');
           vb.innerHTML = '<table><thead><tr><th>版本</th><th>状态</th><th>Hidden Val 成功率</th><th>死循环率</th><th>说明 / 门禁结论</th><th>操作</th></tr></thead><tbody>' + rows + '</tbody></table>';
+          vb.querySelectorAll('[data-diff]').forEach((btn) => {
+            btn.addEventListener('click', async () => {
+              if (!active) return;
+              const targetId = btn.dataset.diff;
+              const r = await fetch('/rsi-api/versions/diff?base=' + encodeURIComponent(active.versionId) + '&target=' + encodeURIComponent(targetId));
+              if (!r.ok) return toast('读取 Diff 失败');
+              const d = await r.json();
+              document.getElementById('diffTitle').textContent = '对比：' + d.base.versionId + ' ↔ ' + d.target.versionId;
+              document.getElementById('diffBody').innerHTML =
+                '<div class="tl-item"><div class="tl-meta"><strong>指标变化</strong></div><div>Δ成功率：' + ((d.deltaSuccessRate >= 0 ? '+' : '') + pct(d.deltaSuccessRate)) + ' · Δ死循环率：' + pct(d.deltaLoopRate) + ' · Δ平均Token：' + d.deltaTokens.toFixed(0) + '</div></div>'
+                + '<div class="tl-item"><div class="tl-meta"><strong>' + esc(d.base.versionId) + ' promptPatch</strong></div><div>' + esc(d.base.promptPatch || '（空）') + '</div></div>'
+                + '<div class="tl-item"><div class="tl-meta"><strong>' + esc(d.target.versionId) + ' promptPatch</strong></div><div>' + esc(d.target.promptPatch || '（空）') + '</div></div>'
+                + '<div class="tl-item"><div class="tl-meta"><strong>工具提示对比</strong></div><div>旧：' + esc(d.base.toolHintPatch || '（空）') + '<br/>新：' + esc(d.target.toolHintPatch || '（空）') + '</div></div>';
+              document.getElementById('diffModal').classList.remove('hidden');
+            });
+          });
           vb.querySelectorAll('[data-rollback]').forEach((btn) => {
             btn.addEventListener('click', async () => {
               const versionId = btn.dataset.rollback;
               const r = await fetch('/rsi-api/versions/rollback', {
                 method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ domain: 'text2sql', versionId }),
+                body: JSON.stringify({ domain: currentDomain(), versionId }),
               });
               if (r.ok) { toast('已回滚至 ' + versionId); await load(); }
             });
@@ -292,12 +334,16 @@ export function renderRsiHtml(): string {
         }
       }
 
+      domainSelect.addEventListener('change', () => load());
       document.getElementById('refreshBtn').addEventListener('click', () => load());
       document.getElementById('demoBtn').addEventListener('click', async () => {
         const btn = document.getElementById('demoBtn');
         btn.disabled = true; btn.textContent = '运行演示中…';
         try {
-          const r = await fetch('/rsi-api/demo/run', { method: 'POST' });
+          const r = await fetch('/rsi-api/demo/run', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ domain: currentDomain() }),
+          });
           const out = await r.json();
           toast('演示完成：已晋升 ' + (out.promotedVersionId || '无'));
           await load();
@@ -305,13 +351,30 @@ export function renderRsiHtml(): string {
           btn.disabled = false; btn.textContent = '演示闭环';
         }
       });
+      document.getElementById('closeDiffBtn').addEventListener('click', () => {
+        document.getElementById('diffModal').classList.add('hidden');
+      });
+      document.getElementById('importSessionBtn').addEventListener('click', async () => {
+        const filePath = document.getElementById('sessionPath').value.trim();
+        const box = document.getElementById('importResult');
+        if (!filePath) return toast('请填写 JSONL 文件路径');
+        const r = await fetch('/rsi-api/sessions/import', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ filePath, domain: currentDomain() }),
+        });
+        const out = await r.json();
+        if (!r.ok) { box.textContent = out.error || '导入失败'; return; }
+        box.textContent = '解析完成：步数 ' + out.imported.transcript.steps + '，工具调用 ' + out.imported.transcript.toolCalls.length + ' 次' + (out.reflectionId ? '，已自动沉淀教训 ' + out.reflectionId : '。');
+        toast('轨迹已回流');
+        await load();
+      });
       document.getElementById('realBtn').addEventListener('click', async () => {
         const btn = document.getElementById('realBtn');
         btn.disabled = true; btn.textContent = '真实模型进化中…';
         try {
           const r = await fetch('/rsi-api/real/run', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ maxCandidates: 2 }),
+            body: JSON.stringify({ domain: currentDomain(), maxCandidates: 2 }),
           });
           const out = await r.json();
           if (!r.ok) return toast(out.error || '真实进化执行失败');
@@ -330,7 +393,7 @@ export function renderRsiHtml(): string {
         if (!topicKey || !content) return toast('请填写主题键和规则内容');
         const r = await fetch('/rsi-api/memory/fact', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ domain: 'text2sql', topicKey, content }),
+          body: JSON.stringify({ domain: currentDomain(), topicKey, content }),
         });
         if (r.ok) {
           document.getElementById('factContent').value = '';
