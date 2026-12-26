@@ -55,5 +55,9 @@ services:
       - ../../custom/plugins/studio:/app/custom/plugins/studio:ro
       - ../../custom/plugins/canvas:/app/custom/plugins/canvas:ro
       - ../../custom/plugins/bridge:/app/custom/plugins/bridge:ro
+      - ../../custom/plugins/eval-engine:/app/custom/plugins/eval-engine:ro
+      - ../../custom/plugins/temporal-memory:/app/custom/plugins/temporal-memory:ro
+      - ../../custom/plugins/rsi-loop:/app/custom/plugins/rsi-loop:ro
+      - ../../custom/benchmarks:/app/custom/benchmarks:ro
       - ../../custom/relay:/app/custom/relay:ro
     mem_limit: 2g

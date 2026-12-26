@@ -97,7 +97,8 @@ jobs:
             custom/benchmarks/text2sql/tests/text2sql.test.ts \
             custom/plugins/eval-engine/tests/eval-engine.test.ts \
             custom/plugins/temporal-memory/tests/temporal-memory.test.ts \
-            custom/plugins/rsi-loop/tests/rsi-loop.test.ts
+            custom/plugins/rsi-loop/tests/rsi-loop.test.ts \
+            custom/plugins/rsi-loop/tests/real-runner.test.ts
 
   # ============================================================
   # Job 2: CD 自动部署（仅 Tag wuli-v* 或手动勾选 deploy 时执行）
@@ -152,6 +153,7 @@ jobs:
             custom/cordis.patch.yml \
             custom/skills \
             custom/plugins \
+            custom/benchmarks \
             custom/relay \
             custom/mcp-servers \
             custom/deploy

@@ -22,8 +22,10 @@ export function renderRsiHtml(): string {
       </div>
       <div class="actions">
         <span id="toast" class="toast"></span>
+        <span id="llmBadge" class="badge muted">检测模型…</span>
         <button id="refreshBtn" type="button">刷新</button>
-        <button id="demoBtn" class="primary" type="button">运行 Text2SQL 演示进化</button>
+        <button id="demoBtn" type="button">演示闭环</button>
+        <button id="realBtn" class="primary" type="button" disabled>运行真实 LLM 进化</button>
       </div>
     </div>
 
@@ -165,6 +167,20 @@ export function renderRsiHtml(): string {
       async function load() {
         const res = await fetch('/rsi-api/overview?domain=text2sql');
         const data = await res.json();
+        const llm = data.llmStatus || { ready: false };
+        const badge = document.getElementById('llmBadge');
+        const realBtn = document.getElementById('realBtn');
+        if (llm.ready) {
+          badge.className = 'badge ok';
+          badge.textContent = '模型: ' + (llm.modelLabel || '已就绪');
+          realBtn.disabled = false;
+          realBtn.title = '使用当前默认对话模型真实运行 Text2SQL 评测与反思进化';
+        } else {
+          badge.className = 'badge muted';
+          badge.textContent = '未配置默认模型';
+          realBtn.disabled = true;
+          realBtn.title = '请先在设置中配置默认对话模型与 API 密钥';
+        }
         const active = data.activeVersion;
         document.getElementById('kpiVersion').textContent = active ? active.versionId : '—';
         document.getElementById('kpiVersionSub').textContent = active ? active.rulesSummary : '尚未运行评测';
@@ -279,14 +295,33 @@ export function renderRsiHtml(): string {
       document.getElementById('refreshBtn').addEventListener('click', () => load());
       document.getElementById('demoBtn').addEventListener('click', async () => {
         const btn = document.getElementById('demoBtn');
-        btn.disabled = true; btn.textContent = '正在运行进化闭环…';
+        btn.disabled = true; btn.textContent = '运行演示中…';
         try {
           const r = await fetch('/rsi-api/demo/run', { method: 'POST' });
           const out = await r.json();
           toast('演示完成：已晋升 ' + (out.promotedVersionId || '无'));
           await load();
         } finally {
-          btn.disabled = false; btn.textContent = '运行 Text2SQL 演示进化';
+          btn.disabled = false; btn.textContent = '演示闭环';
+        }
+      });
+      document.getElementById('realBtn').addEventListener('click', async () => {
+        const btn = document.getElementById('realBtn');
+        btn.disabled = true; btn.textContent = '真实模型进化中…';
+        try {
+          const r = await fetch('/rsi-api/real/run', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ maxCandidates: 2 }),
+          });
+          const out = await r.json();
+          if (!r.ok) return toast(out.error || '真实进化执行失败');
+          toast(out.message || '真实进化完成');
+          await load();
+        } catch (err) {
+          toast('请求失败：' + (err && err.message ? err.message : '网络异常'));
+        } finally {
+          btn.textContent = '运行真实 LLM 进化';
+          await load();
         }
       });
       document.getElementById('addFactBtn').addEventListener('click', async () => {

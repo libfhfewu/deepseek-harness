@@ -55,6 +55,7 @@ $IncludeTargets = @(
     "custom/cordis.patch.yml",
     "custom/skills",
     "custom/plugins",
+    "custom/benchmarks",
     "custom/relay",
     "custom/mcp-servers",
     "custom/deploy"
