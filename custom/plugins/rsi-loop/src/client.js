@@ -3,7 +3,7 @@
  * 在左侧导航栏注册原生入口，主区域内嵌同域 /rsi 工作台并实时同步浅/暗主题。
  */
 window.__ModuleLoader__.load({
-  id: 'dsh-custom-rsi',
+  id: 'dsh-custom-rsi-loop',
   factory(require) {
     const React = require('react')
     const PANEL_ID = 'custom-rsi'
@@ -75,7 +75,7 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      name: 'dsh-custom-rsi',
+      name: 'dsh-custom-rsi-loop',
       inject: ['slots', 'layout'],
       apply(ctx) {
         ctx.effect(function* () {
@@ -94,7 +94,7 @@ window.__ModuleLoader__.load({
             ),
           )
           yield ctx.slots.inject('sidebar.panellist', () =>
-            ctx.slots.register({ name: 'sidebar.panellist', id: PANEL_ID, order: 7, label: '评测与进化' }, RsiIcon),
+            ctx.slots.register({ name: 'sidebar.panellist', id: PANEL_ID, order: 8, label: '评测与进化' }, RsiIcon),
           )
         })
       },

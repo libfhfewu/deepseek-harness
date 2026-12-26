@@ -12,6 +12,7 @@ mkdir -p \
   "${DSH_HOME}/studio" \
   "${DSH_HOME}/canvas" \
   "${DSH_HOME}/bridge" \
+  "${DSH_HOME}/rsi" \
   "${DSH_HOME}/user-skills"
 
 # 将开发态占位符与隔离目录映射为容器内生产路径：

@@ -49,7 +49,7 @@ interface ChatRuntime {
   }
 }
 
-export const name = 'dsh-custom-rsi'
+export const name = 'dsh-custom-rsi-loop'
 export const inject = ['webServer']
 
 /**
