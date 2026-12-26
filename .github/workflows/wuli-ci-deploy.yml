@@ -77,7 +77,14 @@ jobs:
           npm --prefix custom/plugins/canvas install --no-save --no-package-lock --no-audit --no-fund jsdom
 
       - name: 语法检查前端脚本
-        run: node --check custom/plugins/wuli/client.js
+        run: |
+          node --check custom/plugins/wuli/client.js
+          node --check custom/plugins/rsi-loop/src/client.js
+          node --check custom/plugins/workbench/src/client.js
+          node --check custom/plugins/studio/src/client-app.js
+          for f in custom/plugins/canvas/src/ui/*.js; do
+            node --check "$f"
+          done
 
       - name: 运行全部自研插件与 relay 单元测试
         run: |

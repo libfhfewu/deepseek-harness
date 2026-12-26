@@ -177,11 +177,50 @@ test('素材预览接口支持 HTTP Range 206 分段读取与 416 越界提示',
   assert.equal(invalid.status, 416)
 })
 
-test('创作中心页面渲染正确注入独立样式表', () => {
+test('创作中心页面渲染正确注入独立样式表与批量管理控件', () => {
   const html = renderStudioHtml()
   assert.ok(html.includes('<style>'))
   assert.ok(html.includes('--bg:'))
   assert.ok(html.includes('id="tab-speech"'))
+  assert.ok(html.includes('id="worksBatchBar"'))
+  assert.ok(html.includes('id="worksMoreBtn"'))
+  assert.ok(html.includes('id="importCanvasModal"'))
+  assert.ok(html.includes('id="viewerAudio"'))
+})
+
+test('批量删除接口 POST /studio-api/assets/batch-delete 去重并汇总结果', async (t) => {
+  const existing = new Set(['a1', 'a2'])
+  const removed: string[] = []
+  const api = {
+    removeAsset: (id: string) => {
+      removed.push(id)
+      return existing.delete(id)
+    },
+  } as StudioApi
+  const server = createServer((req, res) => {
+    void handleStudioApiRequest(api, req, res)
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+  t.after(() => server.close())
+  const port = (server.address() as AddressInfo).port
+  const url = `http://127.0.0.1:${port}/studio-api/assets/batch-delete`
+
+  const emptyRes = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ids: [] }),
+  })
+  assert.equal(emptyRes.status, 400)
+
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ids: ['a1', 'a1', 'missing', 'a2'] }),
+  })
+  assert.equal(res.status, 200)
+  const payload = (await res.json()) as { deleted: number; total: number; failed: string[] }
+  assert.deepEqual(payload, { deleted: 2, total: 3, failed: ['missing'] })
+  assert.deepEqual(removed, ['a1', 'missing', 'a2'])
 })
 
 test('独立配音接口 POST /studio-api/speech 校验台词并透传音色语速', async (t) => {

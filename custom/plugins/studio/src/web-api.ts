@@ -219,6 +219,22 @@ export async function handleStudioApiRequest(
       return sendJson(res, 200, { ok: true })
     }
 
+    if (pathname === '/studio-api/assets/batch-delete' && method === 'POST') {
+      const body = await readJsonBody(req)
+      const rawIds = Array.isArray(body.ids) ? body.ids : []
+      const ids = Array.from(
+        new Set(rawIds.map((item) => (typeof item === 'string' ? item.trim() : '')).filter(Boolean)),
+      ).slice(0, 100)
+      if (!ids.length) throw new StudioRequestError(400, '请先选择要删除的素材')
+      let deleted = 0
+      const failed: string[] = []
+      for (const id of ids) {
+        if (api.removeAsset(id)) deleted += 1
+        else failed.push(id)
+      }
+      return sendJson(res, 200, { deleted, total: ids.length, failed })
+    }
+
     if (pathname === '/studio-api/assets/upload' && method === 'POST') {
       const body = await readJsonBody(req)
       const filename = typeof body.filename === 'string' ? body.filename : ''

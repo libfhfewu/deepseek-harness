@@ -4,7 +4,7 @@ export type ShotStatus = 'draft' | 'generating' | 'ready' | 'failed'
 /**
  * 画布节点类型。
  *
- * `image` 与 `video` 已接通创作中心的生成能力；`audio` 只有参数与素材结构，配音服务待接入；
+ * `image` 与 `video` 已接通创作中心的生成队列，`audio` 已接通创作中心的语音合成接口；
  * `text`、`note`、`table`、`subject` 是纯编辑节点，不参与生成。
  */
 export type ShotType = 'image' | 'video' | 'audio' | 'text' | 'note' | 'table' | 'subject'
