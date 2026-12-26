@@ -128,7 +128,7 @@ interface InternalRenderTask extends RenderTaskView {
  * 视频创作画布服务：托管项目/分镜数据、无限画布布局与逐镜生成。
  *
  * 生成能力不在此重复实现：图片镜头排队到创作中心的图片任务队列，视频镜头排队到
- * 视频任务队列，任务结束后由本服务把结果素材回填到镜头。配音与合成留给后续阶段
+ * 视频任务队列，任务结束后由本服务把结果素材回填到镜头；配音与成片合成同样由本服务编排。
  * 复用同一份分镜数据。
  */
 export class StoryboardService extends Service<CanvasConfig> {

@@ -234,6 +234,16 @@ function boot(t: test.TestContext, extraShots: Array<Record<string, unknown>> = 
             },
           })
         }
+        if (path === '/canvas-api/render' && method === 'POST') {
+          return respond({ task: { id: 'rt-1', status: 'running', done: 1, total: 3 } })
+        }
+        if (path.startsWith('/canvas-api/render?taskId=') && method === 'GET') {
+          const canceled = requests.some((req) => req.path === '/canvas-api/render/cancel')
+          return respond({ task: { id: 'rt-1', status: canceled ? 'canceled' : 'running', done: 1, total: 3 } })
+        }
+        if (path === '/canvas-api/render/cancel' && method === 'POST') {
+          return respond({ task: { id: 'rt-1', status: 'canceled', done: 1, total: 3 } })
+        }
         if (path === '/canvas-api/critique' && method === 'POST') {
           return respond({
             critique: {
@@ -992,6 +1002,25 @@ test('音频节点可以生成配音', async (t) => {
   mouse(harness.window, node, 'mousedown', { button: 0 })
   const speak = node.querySelector('.node-actions button') as HTMLButtonElement
   assert.equal(speak.textContent, '生成配音')
+  assert.equal(node.querySelector('.node-warn'), null, '已配置语音模型时不应再显示配音尚未接入警告')
+
+  const modelSelect = node.querySelector('select[data-field="speechModelId"]') as HTMLSelectElement
+  const voiceSelect = node.querySelector('select[data-field="voice"]') as HTMLSelectElement
+  assert.ok(
+    Array.from(voiceSelect.options).some((opt) => opt.textContent?.includes('MiniMax')),
+    '默认 MiniMax 语音模型应展示 MiniMax 音色',
+  )
+  modelSelect.value = 'speech-2'
+  modelSelect.dispatchEvent(new harness.window.Event('change', { bubbles: true }))
+  await harness.waitFor(() =>
+    Array.from(voiceSelect.options).some((opt) => opt.textContent?.includes('OpenAI')),
+  )
+  assert.ok(!Array.from(voiceSelect.options).some((opt) => opt.textContent?.includes('MiniMax')))
+
+  const composerType = document.getElementById('composerType') as HTMLSelectElement
+  composerType.value = 'audio'
+  composerType.dispatchEvent(new harness.window.Event('change', { bubbles: true }))
+  assert.doesNotMatch(document.getElementById('composerSummary')?.textContent || '', /待接入配音/)
 
   const before = harness.requests.filter((row) => row.path === '/canvas-api/shots/generate').length
   mouse(harness.window, speak, 'click', { button: 0 })
@@ -1000,4 +1029,61 @@ test('音频节点可以生成配音', async (t) => {
   )
   const sent = harness.requests.filter((row) => row.path === '/canvas-api/shots/generate').pop()
   assert.deepEqual(JSON.parse(sent?.body || '{}'), { id: 'shot-audio' })
+})
+
+test('工作流模板一键铺开多个已连线节点', async (t) => {
+  const harness = boot(t)
+  await harness.waitFor(() => harness.dom.window.document.querySelectorAll('.node').length === 3)
+  const document = harness.dom.window.document
+  mouse(harness.window, document.getElementById('openTemplates') as HTMLElement, 'click', { button: 0 })
+  const modal = document.getElementById('templateModal') as HTMLElement
+  assert.equal(modal.hidden, false)
+  const applyBtn = modal.querySelector('.template-item button') as HTMLButtonElement
+  const before = harness.requests.filter((row) => row.path === '/canvas-api/shots').length
+  mouse(harness.window, applyBtn, 'click', { button: 0 })
+  await harness.waitFor(
+    () => harness.requests.filter((row) => row.path === '/canvas-api/shots').length >= before + 4,
+  )
+  assert.equal(modal.hidden, true)
+  assert.equal(document.querySelectorAll('.node').length, 7)
+})
+
+test('修图菜单区分本地免费工具与待接入项，分镜抽屉显示缺素材自检', async (t) => {
+  const harness = boot(t)
+  await harness.waitFor(() => harness.dom.window.document.querySelectorAll('.node').length === 3)
+  const document = harness.dom.window.document
+  const node = document.querySelector('.node[data-id="shot-1"]') as HTMLElement
+  mouse(harness.window, node, 'mousedown', { button: 0 })
+  const retouchBtn = node.querySelector('button[aria-label="AI 修图"]') as HTMLButtonElement
+  mouse(harness.window, retouchBtn, 'click', { button: 0 })
+  const menuText = document.getElementById('menu')?.textContent || ''
+  assert.match(menuText, /本地修图/)
+  assert.match(menuText, /2×2 宫格切分/)
+  assert.match(menuText, /消除笔/)
+
+  mouse(harness.window, document.getElementById('toggleDrawer') as HTMLElement, 'click', { button: 0 })
+  const summary = document.getElementById('storyboardSummary') as HTMLElement
+  assert.equal(summary.hidden, false)
+  assert.match(summary.textContent || '', /镜头 3 个/)
+  assert.match(summary.textContent || '', /缺素材 1 个/)
+})
+
+test('异步导出成片显示常驻进度条并支持取消导出', async (t) => {
+  const harness = boot(t)
+  await harness.waitFor(() => harness.dom.window.document.querySelectorAll('.node').length === 3)
+  const document = harness.dom.window.document
+  const viewport = document.getElementById('viewport') as HTMLElement
+  mouse(harness.window, viewport, 'contextmenu', { button: 2, clientX: 20, clientY: 20 })
+  mouse(harness.window, buttonByText(document.getElementById('menu') as HTMLElement, '导出成片（mp4）'), 'click', { button: 0 })
+  assert.equal((document.getElementById('renderModal') as HTMLElement).hidden, false)
+  mouse(harness.window, document.getElementById('renderStart') as HTMLElement, 'click', { button: 0 })
+
+  const progress = document.getElementById('renderProgress') as HTMLElement
+  await harness.waitFor(
+    () => !progress.hidden && /1\/3/.test(document.getElementById('renderProgressText')?.textContent || ''),
+  )
+
+  mouse(harness.window, document.getElementById('renderCancelBtn') as HTMLElement, 'click', { button: 0 })
+  await harness.waitFor(() => harness.requests.some((req) => req.path === '/canvas-api/render/cancel'))
+  assert.equal(JSON.parse(harness.requests.find((req) => req.path === '/canvas-api/render/cancel')?.body || '{}').taskId, 'rt-1')
 })
