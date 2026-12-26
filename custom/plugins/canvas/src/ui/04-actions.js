@@ -15,9 +15,11 @@ async function openProject(id) {
     var bundle = await api('/canvas-api/project?id=' + encodeURIComponent(id))
     var prevId = state.project && state.project.id
     state.project = bundle.project
+    state.pipelineActive = Boolean(bundle.pipelineActive)
     if (prevId !== bundle.project.id) {
       state.history.past = []
       state.history.future = []
+      if (typeof closeEventStream === 'function') closeEventStream()
     }
     state.shots = bundle.shots.map(normalizeShot)
     state.capability = bundle.capability
@@ -262,9 +264,13 @@ async function generateAll() {
     }
     var payload = await api('/canvas-api/projects/generate', {
       method: 'POST',
-      body: JSON.stringify({ id: state.project.id }),
+      body: JSON.stringify({ id: state.project.id, autoChain: true }),
     })
-    var extra = payload.result.deferred ? '（含 ' + payload.result.deferred + ' 个等待参考镜头完成）' : ''
+    var extra = payload.result.deferred
+      ? (payload.result.pipelineActive
+        ? '（' + payload.result.deferred + ' 个下游节点将在上游完成后自动接力）'
+        : '（含 ' + payload.result.deferred + ' 个等待参考镜头完成）')
+      : ''
     var cacheNote = payload.result.cacheHits ? '，缓存复用 ' + payload.result.cacheHits + ' 个' : ''
     toast('已排队 ' + payload.result.queued + ' 个节点' + cacheNote + '，跳过 ' + payload.result.skipped + ' 个' + extra)
     await openProject(state.project.id)

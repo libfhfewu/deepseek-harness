@@ -5,10 +5,10 @@ import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { mergeNegativePrompt } from '../src/image-client.ts'
+import { fetchWithRetry, mergeNegativePrompt } from '../src/image-client.ts'
 import { JobStore, StudioQueue, type JobRecord } from '../src/jobs.ts'
 import { normalizePresets, PresetError, resolvePreset } from '../src/presets.ts'
-import { handleStudioApiRequest, type StudioApi } from '../src/web-api.ts'
+import { handleStudioApiRequest, pruneThumbsDir, type StudioApi } from '../src/web-api.ts'
 import { renderStudioHtml } from '../src/web-ui.ts'
 
 /** 轮询任务状态，直到满足条件或超时。 */
@@ -175,6 +175,10 @@ test('素材预览接口支持 HTTP Range 206 分段读取与 416 越界提示',
 
   const invalid = await fetch(base, { headers: { Range: 'bytes=99-120' } })
   assert.equal(invalid.status, 416)
+
+  const thumbFallback = await fetch(`${base}&thumb=1`)
+  assert.equal(thumbFallback.status, 200)
+  assert.equal(await thumbFallback.text(), '0123456789abcdef')
 })
 
 test('创作中心页面渲染正确注入独立样式表与批量管理控件', () => {
@@ -273,4 +277,70 @@ test('独立配音接口 POST /studio-api/speech 校验台词并透传音色语�
   assert.equal(payload.asset.id, 'aud-1')
   assert.equal(payload.asset.url, '/studio-api/asset?id=aud-1')
   assert.deepEqual(received, { text: '你好世界', profileId: 'sp-1', voice: 'female-yujie', speed: 1.25 })
+})
+
+test('fetchWithRetry 仅对 429/5xx 瞬时错误重试且不重试 400/401', async (t) => {
+  const originalFetch = globalThis.fetch
+  t.after(() => {
+    globalThis.fetch = originalFetch
+  })
+
+  let calls = 0
+  globalThis.fetch = (async () => {
+    calls += 1
+    if (calls < 3) return new Response('busy', { status: 503 })
+    return new Response(JSON.stringify({ ok: true }), { status: 200 })
+  }) as typeof fetch
+  const ok = await fetchWithRetry('https://example.com/gen', { method: 'POST' }, { maxRetries: 2, retryBaseMs: 1 })
+  assert.equal(ok.status, 200)
+  assert.equal(calls, 3)
+
+  calls = 0
+  globalThis.fetch = (async () => {
+    calls += 1
+    return new Response('bad key', { status: 401 })
+  }) as typeof fetch
+  const authFail = await fetchWithRetry('https://example.com/gen', { method: 'POST' }, { maxRetries: 2, retryBaseMs: 1 })
+  assert.equal(authFail.status, 401)
+  assert.equal(calls, 1)
+})
+
+test('缩略图目录自动淘汰及作品存储统计/清理 HTTP 接口可用', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'wuli-thumbs-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  writeFileSync(join(dir, 'a.jpg'), Buffer.alloc(100))
+  writeFileSync(join(dir, 'b.jpg'), Buffer.alloc(100))
+  const pruned = pruneThumbsDir(dir, { maxBytes: 120, maxAgeMs: 60_000 })
+  assert.equal(pruned.removedFiles, 1)
+
+  let cleanedOpts: Record<string, unknown> | undefined
+  const api = {
+    assetStats: () => ({ total: 5, bytes: 2048, byKind: { image: 5 }, thumbCount: 2, thumbBytes: 512, renderCacheCount: 1, renderCacheBytes: 1024 }),
+    cleanupAssets: (opts) => {
+      cleanedOpts = { ...opts }
+      return { removedFiles: 3, freedBytes: 1536 }
+    },
+  } as StudioApi
+  const server = createServer((req, res) => {
+    void handleStudioApiRequest(api, req, res)
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+  t.after(() => server.close())
+  const port = (server.address() as AddressInfo).port
+
+  const statsRes = await fetch(`http://127.0.0.1:${port}/studio-api/assets/stats`)
+  assert.equal(statsRes.status, 200)
+  const statsJson = (await statsRes.json()) as { stats: { total: number; thumbBytes: number } }
+  assert.equal(statsJson.stats.total, 5)
+  assert.equal(statsJson.stats.thumbBytes, 512)
+
+  const cleanRes = await fetch(`http://127.0.0.1:${port}/studio-api/assets/cleanup`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ clearThumbs: true, clearRenderCache: false }),
+  })
+  assert.equal(cleanRes.status, 200)
+  assert.deepEqual(cleanedOpts, { clearThumbs: true, clearRenderCache: false })
+  const cleanJson = (await cleanRes.json()) as { removedFiles: number; freedBytes: number }
+  assert.equal(cleanJson.removedFiles, 3)
 })

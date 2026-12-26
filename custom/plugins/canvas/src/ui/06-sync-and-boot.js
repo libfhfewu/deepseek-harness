@@ -1,4 +1,32 @@
-/* ---------- 轮询：生成中节点的结果回流（指数退避） ---------- */
+/* ---------- 轮询与 SSE 实时推送：生成中节点的结果回流 ---------- */
+
+function closeEventStream() {
+  if (state.eventSource) {
+    try { state.eventSource.close() } catch (error) { /* 忽略重复关闭 */ }
+    state.eventSource = null
+  }
+}
+
+function applyPolledBundle(bundle) {
+  if (!bundle || !Array.isArray(bundle.shots)) return
+  state.pollFails = 0
+  state.pipelineActive = Boolean(bundle.pipelineActive)
+  state.shots = bundle.shots.map(normalizeShot)
+  if (bundle.capability) {
+    state.capability = bundle.capability
+    renderCapability()
+  }
+  var editing = document.activeElement
+  var typing = editing && (editing.tagName === 'TEXTAREA' || editing.tagName === 'INPUT')
+  if (typing) syncNodes()
+  else renderNodes()
+  if (!bundle.pipelineActive && !bundle.shots.some(function (shot) { return shot.status === 'generating' })) {
+    window.clearTimeout(state.pollTimer)
+    state.pollTimer = 0
+    closeEventStream()
+    refreshProjects()
+  }
+}
 
 function queueNextPoll(delayMs) {
   window.clearTimeout(state.pollTimer)
@@ -10,14 +38,38 @@ function queueNextPoll(delayMs) {
 }
 
 function schedulePolling() {
-  var generating = state.shots.some(function (shot) { return shot.status === 'generating' })
-  if (generating && !state.pollTimer) {
-    state.pollFails = 0
-    queueNextPoll(1800)
-  }
-  if (!generating && state.pollTimer) {
+  var generating = state.pipelineActive || state.shots.some(function (shot) { return shot.status === 'generating' })
+  if (!generating) {
     window.clearTimeout(state.pollTimer)
     state.pollTimer = 0
+    closeEventStream()
+    return
+  }
+  // 浏览器支持 EventSource 时优先使用 SSE 实时推送，出错时自动回退轮询。
+  if (typeof window.EventSource === 'function' && state.project && !state.eventSource) {
+    try {
+      var es = new window.EventSource('/canvas-api/events?projectId=' + encodeURIComponent(state.project.id))
+      state.eventSource = es
+      es.addEventListener('update', function (event) {
+        if (state.dragging) return
+        try {
+          applyPolledBundle(JSON.parse(event.data))
+        } catch (error) { /* 忽略非法帧 */ }
+      })
+      es.onerror = function () {
+        closeEventStream()
+        if (!state.pollTimer && state.shots.some(function (shot) { return shot.status === 'generating' })) {
+          queueNextPoll(1800)
+        }
+      }
+      return
+    } catch (error) {
+      closeEventStream()
+    }
+  }
+  if (!state.pollTimer && !state.eventSource) {
+    state.pollFails = 0
+    queueNextPoll(1800)
   }
 }
 
@@ -34,21 +86,8 @@ async function pollProject() {
   }
   try {
     var bundle = await api('/canvas-api/project?id=' + encodeURIComponent(state.project.id) + '&lite=1')
-    state.pollFails = 0
-    state.shots = bundle.shots.map(normalizeShot)
-    if (bundle.capability) {
-      state.capability = bundle.capability
-      renderCapability()
-    }
-    var editing = document.activeElement
-    var typing = editing && (editing.tagName === 'TEXTAREA' || editing.tagName === 'INPUT')
-    if (typing) syncNodes()
-    else renderNodes()
-    if (!bundle.shots.some(function (shot) { return shot.status === 'generating' })) {
-      window.clearTimeout(state.pollTimer)
-      state.pollTimer = 0
-      refreshProjects()
-    } else {
+    applyPolledBundle(bundle)
+    if (bundle.shots.some(function (shot) { return shot.status === 'generating' }) && !state.eventSource) {
       queueNextPoll(1800)
     }
   } catch (error) {
@@ -400,7 +439,7 @@ function renderStoryboard() {
     var assetId = mediaAsset(shot)
     if (assetId && type !== 'audio') {
       var image = el('img')
-      image.src = assetUrl(assetId)
+      image.src = thumbUrl(assetId)
       image.alt = shotLine(shot)
       image.loading = 'lazy'
       thumb.appendChild(image)
@@ -928,6 +967,13 @@ function bind() {
     closeHeaderMenus()
     openStyleLockModal()
   })
+  if (q('subjectLibraryBtn')) q('subjectLibraryBtn').addEventListener('click', function () {
+    closeHeaderMenus()
+    openSubjectLibrary()
+  })
+  if (q('subjectLibraryClose')) q('subjectLibraryClose').addEventListener('click', function () {
+    q('subjectLibraryModal').hidden = true
+  })
   if (q('styleCloseBtn')) q('styleCloseBtn').addEventListener('click', function () { q('styleLockModal').hidden = true })
   if (q('styleClearBtn')) q('styleClearBtn').addEventListener('click', function () {
     q('stylePrefixInput').value = ''
@@ -1125,7 +1171,20 @@ function bind() {
   q('insertAsset').addEventListener('click', function () { openPicker(state.pickerKind) })
   q('generateSelected').addEventListener('click', generateSelected)
   q('generateAll').addEventListener('click', generateAll)
-  q('autoLayout').addEventListener('click', autoLayout)
+  if (q('autoLayout')) q('autoLayout').addEventListener('click', autoLayout)
+  if (q('tokenStatsBtn')) q('tokenStatsBtn').addEventListener('click', async function () {
+    closeHeaderMenus()
+    try {
+      var res = await api('/canvas-api/token-stats')
+      var st = (res && res.stats) || {}
+      toast(
+        '省 Token 战绩：压缩 ' + (st.compressedChars || 0) + ' 字符（约 ' + (st.savedPromptTokens || 0) +
+        ' tokens）· 语义缓存命中 ' + (st.llmCacheHits || 0) + ' 次 · 生成缓存命中 ' + (st.genCacheHits || 0) + ' 次',
+      )
+    } catch (error) {
+      toast('读取省 Token 统计失败：' + error.message, true)
+    }
+  })
   q('refreshStatus').addEventListener('click', function () {
     pollProject()
     toast('已重新拉取生成状态')
@@ -1270,6 +1329,10 @@ function bind() {
       closeMenu()
       if (q('styleLockModal') && !q('styleLockModal').hidden) {
         q('styleLockModal').hidden = true
+        return
+      }
+      if (q('subjectLibraryModal') && !q('subjectLibraryModal').hidden) {
+        q('subjectLibraryModal').hidden = true
         return
       }
       if (q('timelineModal') && !q('timelineModal').hidden) {

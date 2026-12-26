@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import test from 'node:test'
 import { AssetsStore } from '../src/store.ts'
 
@@ -79,4 +79,19 @@ test('读取并定位素材；记录缺失时返回 undefined', (t) => {
   assert.deepEqual(Buffer.from(store.read(meta.id) ?? []), Buffer.from(PNG_BYTES))
   assert.equal(store.locate('missing'), undefined)
   assert.equal(store.remove('missing'), false)
+})
+
+test('删除素材时同步清理同分桶下的缩略图缓存', (t) => {
+  const store = withStore(t)
+  const meta = store.put({ bytes: PNG_BYTES })
+  const loc = store.locate(meta.id)
+  assert.ok(loc)
+  const thumbDir = join(dirname(loc.path), '.thumbs')
+  mkdirSync(thumbDir, { recursive: true })
+  const safeId = meta.id.replace(/[^a-zA-Z0-9_-]/g, '_')
+  const thumbPath = join(thumbDir, `${safeId}.jpg`)
+  writeFileSync(thumbPath, Buffer.from('thumb'))
+  assert.equal(existsSync(thumbPath), true)
+  assert.equal(store.remove(meta.id), true)
+  assert.equal(existsSync(thumbPath), false)
 })

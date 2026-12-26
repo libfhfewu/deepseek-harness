@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -8,7 +8,8 @@ import { ServerResponse, type IncomingMessage } from 'node:http'
 import { Readable } from 'node:stream'
 import { buildGenerationFingerprint, findReusableAsset } from '../src/cache.ts'
 import { closestDuration, closestResolution, speechCapabilityOf, videoCapabilityOf } from '../src/index.ts'
-import { buildAudioNormalizeSuffix, buildBgmMixFilter, buildKenBurnsFilters, buildSegmentCacheKey, buildSrtContent, buildTimedSubtitleEntries, collectRenderShots, escapeSubtitlesFilterPath, formatSrtTimestamp, resolveRenderSize, splitSubtitleClauses } from '../src/render.ts'
+import { SemanticTtlCache, compressAndDedupePrompt, estimateTextTokens, mergeSubjectContext, normalizeSemanticKey } from '../src/prompt-opt.ts'
+import { buildAssContent, buildAudioNormalizeSuffix, buildBgmMixFilter, buildKenBurnsFilters, buildSegmentCacheKey, buildSrtContent, buildTimedSubtitleEntries, buildXfadeFilterGraph, collectRenderShots, escapeSubtitlesFilterPath, formatAssTimestamp, formatSrtTimestamp, pruneCacheDir, resolveRenderSize, runWithConcurrency, splitSubtitleClauses } from '../src/render.ts'
 import { StoryboardStore } from '../src/store.ts'
 import { handleCanvasApiRequest, type CanvasApi } from '../src/web-api.ts'
 import { renderCanvasHtml } from '../src/web-ui.ts'
@@ -652,4 +653,296 @@ test('HTTP 接口支持预估消耗、尾帧接力与 duckBgm 透传', async () 
   await call('POST', '/canvas-api/render', { id: 'p1', async: true, duckBgm: false })
   await call('POST', '/canvas-api/render', { id: 'p1', async: true })
   assert.deepEqual(seenDuck, [false, true])
+})
+
+test('xfade 交叉叠化滤镜图与限并发转码辅助函数行为正确', async () => {
+  assert.equal(buildXfadeFilterGraph([3]), undefined)
+  const g = buildXfadeFilterGraph([3, 4, 2], 0.4)
+  assert.ok(g)
+  assert.equal(g.fadeSec, 0.4)
+  assert.match(g.filterComplex, /xfade=transition=fade:duration=0\.4:offset=2\.60\[xv1\]/)
+  assert.match(g.filterComplex, /xfade=transition=fade:duration=0\.4:offset=6\.20\[xv\]/)
+  assert.match(g.filterComplex, /acrossfade=d=0\.4/)
+  // 极短镜头自动钳制叠化时长，避免负偏移
+  const clamped = buildXfadeFilterGraph([0.5, 0.5], 0.8)
+  assert.ok(clamped && clamped.fadeSec <= 0.23)
+
+  let active = 0
+  let maxActive = 0
+  const results = await runWithConcurrency([10, 20, 30, 40], 2, async (value) => {
+    active += 1
+    maxActive = Math.max(maxActive, active)
+    await new Promise((resolve) => setTimeout(resolve, 15))
+    active -= 1
+    return value * 2
+  })
+  assert.equal(maxActive, 2)
+  assert.deepEqual(results, [20, 40, 60, 80])
+})
+
+test('SSE 实时推送接口 /canvas-api/events 输出 text/event-stream 并透传 xfade 转场', async () => {
+  const req = Readable.from([]) as IncomingMessage
+  req.url = '/canvas-api/events?projectId=p1'
+  req.method = 'GET'
+  const chunks: string[] = []
+  let headers: Record<string, string> = {}
+  const res = new ServerResponse(req)
+  res.writeHead = ((_status: number, h?: Record<string, string>) => {
+    headers = h ?? {}
+    return res
+  }) as ServerResponse['writeHead']
+  res.write = ((chunk: string) => {
+    chunks.push(String(chunk))
+    return true
+  }) as ServerResponse['write']
+  const api = {
+    projectBundle: async (id: string) => ({ project: { id }, shots: [{ id: 's1', status: 'generating' }] }),
+  } as CanvasApi
+  await handleCanvasApiRequest(api, req, res)
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  req.emit('close')
+  assert.match(headers['Content-Type'] ?? '', /text\/event-stream/)
+  const joined = chunks.join('')
+  assert.match(joined, /: connected/)
+  assert.match(joined, /event: update/)
+  assert.match(joined, /"shots"/)
+
+  let seenTransition = ''
+  const rReq = Readable.from([JSON.stringify({ id: 'p1', async: true, transition: 'xfade' })]) as IncomingMessage
+  rReq.url = '/canvas-api/render'
+  rReq.method = 'POST'
+  const rRes = new ServerResponse(rReq)
+  rRes.writeHead = (() => rRes) as ServerResponse['writeHead']
+  rRes.end = (() => rRes) as ServerResponse['end']
+  await handleCanvasApiRequest(
+    {
+      startRender: (_id, opts) => {
+        if (opts && typeof opts !== 'string') seenTransition = opts.transition ?? ''
+        return { id: 'rt-x', status: 'running' }
+      },
+    } as CanvasApi,
+    rReq,
+    rRes,
+  )
+  assert.equal(seenTransition, 'xfade')
+})
+
+test('提示词去重压缩、主体设定合并注入与语义缓存 TTL/淘汰逻辑正确', (t) => {
+  const store = withStore(t)
+  const project = store.createProject('角色测试')
+  const subject = store.createShot({
+    projectId: project.id,
+    x: 0,
+    y: 0,
+    type: 'subject',
+    text: '小满',
+    prompt: '红色风衣，短发，电影感',
+    refAssetIds: ['ref-1'],
+  })
+  const imageShot = store.createShot({
+    projectId: project.id,
+    x: 320,
+    y: 0,
+    type: 'image',
+    prompt: '雨夜街头，电影感，电影感，缓慢推近，雨夜街头',
+    refShotId: subject.id,
+  })
+
+  assert.equal(estimateTextTokens(''), 0)
+  assert.ok(estimateTextTokens('你好世界') > estimateTextTokens('hi'))
+
+  const compressed = compressAndDedupePrompt('电影感， 柔光，电影感；柔光\n浅景深')
+  assert.equal(compressed.prompt, '电影感，柔光，浅景深')
+  assert.equal(compressed.removedCount, 2)
+  assert.ok(compressed.savedChars > 0)
+  assert.ok(compressed.estimatedSavedTokens > 0)
+
+  const merged = mergeSubjectContext(imageShot, subject)
+  assert.match(merged.prompt, /主角「小满」/)
+  assert.match(merged.prompt, /红色风衣/)
+  assert.equal(merged.prompt.split('电影感').length - 1, 1, '主体与镜头重复风格词应去重')
+
+  const k1 = normalizeSemanticKey('plan', '请帮我生成一个雨夜霓虹街头的视频分镜', 'm:5')
+  const k2 = normalizeSemanticKey('plan', '雨夜霓虹街头', 'm:5')
+  const k3 = normalizeSemanticKey('plan', '雨夜霓虹街头', 'm:8')
+  assert.equal(k1, k2)
+  assert.notEqual(k1, k3)
+
+  const cache = new SemanticTtlCache<string>(1000, 2)
+  cache.set('a', '1', 100)
+  cache.set('b', '2', 100)
+  assert.equal(cache.get('a', 500), '1')
+  cache.set('c', '3', 500)
+  assert.equal(cache.get('a', 500), undefined, '超出 maxSize 应淘汰最早条目')
+  assert.equal(cache.get('b', 1200), undefined, '过期条目应返回 undefined')
+  assert.equal(cache.get('c', 1200), '3')
+})
+
+test('ASS 动效字幕支持四套预设与竖屏安全区排版', () => {
+  assert.equal(formatAssTimestamp(65.432), '0:01:05.43')
+  assert.equal(buildAssContent([], 1280, 720, 'clean'), '')
+
+  const entries = [{ startSec: 0, endSec: 2.5, text: '欢迎来到视频创作画布' }]
+  const clean = buildAssContent(entries, 1280, 720, 'clean')
+  assert.match(clean, /\[V4\+ Styles\]/)
+  assert.match(clean, /\{\\fad\(160,160\)\}欢迎来到视频创作画布/)
+  assert.match(clean, /0:00:00\.00,0:00:02\.50/)
+
+  const box = buildAssContent(entries, 1280, 720, 'box')
+  assert.match(box, /,3,10,0,2,/)
+
+  const highlight = buildAssContent(entries, 1280, 720, 'highlight')
+  assert.match(highlight, /&H005AC8FF/)
+
+  const vertical = buildAssContent(entries, 720, 1280, 'vertical')
+  const verticalMarginV = Math.round(1280 * 0.16)
+  assert.match(vertical, new RegExp(`,${verticalMarginV},1`))
+})
+
+test('HTTP 接口暴露 token-stats 并校验透传 subtitleStyle', async () => {
+  const seenStyles: string[] = []
+  const call = async (method: string, url: string, body?: Record<string, unknown>) => {
+    const req = Readable.from(body ? [JSON.stringify(body)] : []) as IncomingMessage
+    req.url = url
+    req.method = method
+    const res = new ServerResponse(req)
+    let raw = ''
+    let status = 0
+    res.writeHead = ((s: number) => {
+      status = s
+      return res
+    }) as ServerResponse['writeHead']
+    res.end = ((chunk?: string) => {
+      raw = typeof chunk === 'string' ? chunk : ''
+      return res
+    }) as ServerResponse['end']
+    const api = {
+      tokenStats: () => ({ compressedChars: 120, savedPromptTokens: 42, llmCacheHits: 3, genCacheHits: 2 }),
+      startRender: (_id, opts) => {
+        if (opts && typeof opts !== 'string') seenStyles.push(opts.subtitleStyle ?? '')
+        return { id: 'rt-sub', status: 'running' }
+      },
+    } as CanvasApi
+    await handleCanvasApiRequest(api, req, res)
+    return { status, data: JSON.parse(raw) as Record<string, unknown> }
+  }
+
+  const statsRes = await call('GET', '/canvas-api/token-stats')
+  assert.equal(statsRes.status, 200)
+  assert.deepEqual(statsRes.data.stats, {
+    compressedChars: 120,
+    savedPromptTokens: 42,
+    llmCacheHits: 3,
+    genCacheHits: 2,
+  })
+
+  await call('POST', '/canvas-api/render', { id: 'p1', async: true, subtitleStyle: 'vertical' })
+  await call('POST', '/canvas-api/render', { id: 'p1', async: true, subtitleStyle: 'highlight' })
+  await call('POST', '/canvas-api/render', { id: 'p1', async: true, subtitleStyle: 'unknown-preset' })
+  assert.deepEqual(seenStyles, ['vertical', 'highlight', 'clean'])
+})
+
+test('缓存目录自动清理按 TTL 与容量上限 LRU 淘汰旧分片', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'wuli-cache-prune-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const oldFile = join(dir, 'old.mp4')
+  const midFile = join(dir, 'mid.mp4')
+  const newFile = join(dir, 'new.mp4')
+  writeFileSync(oldFile, Buffer.alloc(100))
+  writeFileSync(midFile, Buffer.alloc(100))
+  writeFileSync(newFile, Buffer.alloc(100))
+  const now = 1_700_000_000_000
+  utimesSync(oldFile, new Date(now - 10_000_000), new Date(now - 10_000_000))
+  utimesSync(midFile, new Date(now - 2_000), new Date(now - 2_000))
+  utimesSync(newFile, new Date(now - 500), new Date(now - 500))
+
+  const result = pruneCacheDir(dir, { ext: '.mp4', maxBytes: 150, maxAgeMs: 5_000_000, now })
+  assert.equal(result.removedFiles, 2, '应先清理超龄 old.mp4，再按 LRU 清理 mid.mp4')
+  assert.equal(result.freedBytes, 200)
+  const keep = pruneCacheDir(dir, { ext: '.mp4', maxBytes: 150, maxAgeMs: 5_000_000, now })
+  assert.equal(keep.removedFiles, 0)
+})
+
+test('SQLite 持久化省 Token 统计、语义缓存与跨项目全局角色库 CRUD', (t) => {
+  const store = withStore(t)
+  store.incrementOptStat('compressedChars', 50)
+  store.incrementOptStat('savedPromptTokens', 18)
+  store.incrementOptStat('llmCacheHits', 2)
+  store.incrementOptStat('genCacheHits', 1)
+  assert.deepEqual(store.getOptStats(), {
+    compressedChars: 50,
+    savedPromptTokens: 18,
+    llmCacheHits: 2,
+    genCacheHits: 1,
+  })
+
+  store.setSemanticCache('k1', 'plan', { title: 't1', shots: [] }, 10_000, 1000, 2)
+  store.setSemanticCache('k2', 'plan', { title: 't2', shots: [] }, 10_000, 1001, 2)
+  store.setSemanticCache('k3', 'plan', { title: 't3', shots: [] }, 10_000, 1002, 2)
+  assert.equal(store.getSemanticCache('k1', 1500), undefined, '超过每命名空间上限应淘汰最旧条目')
+  assert.deepEqual(store.getSemanticCache('k3', 1500), { title: 't3', shots: [] })
+  assert.equal(store.getSemanticCache('k3', 20_000), undefined, '过期条目应返回 undefined')
+
+  const saved = store.saveGlobalSubject({
+    name: '林小满',
+    appearance: '米白风衣，短发',
+    refAssetIds: ['r1', 'r2', 'r3', 'r4'],
+  })
+  assert.equal(saved.refAssetIds.length, 3, '全局角色参考图上限为 3 张')
+  assert.equal(store.listGlobalSubjects().length, 1)
+  assert.equal(store.deleteGlobalSubject(saved.id), true)
+  assert.equal(store.listGlobalSubjects().length, 0)
+})
+
+test('HTTP 接口支持全局角色库 CRUD 与 autoChain 参数透传', async () => {
+  const seenAutoChain: Array<boolean | undefined> = []
+  const items: Array<{ id: string; name: string }> = []
+  const call = async (method: string, url: string, body?: Record<string, unknown>) => {
+    const req = Readable.from(body ? [JSON.stringify(body)] : []) as IncomingMessage
+    req.url = url
+    req.method = method
+    const res = new ServerResponse(req)
+    let raw = ''
+    let status = 0
+    res.writeHead = ((s: number) => {
+      status = s
+      return res
+    }) as ServerResponse['writeHead']
+    res.end = ((chunk?: string) => {
+      raw = typeof chunk === 'string' ? chunk : ''
+      return res
+    }) as ServerResponse['end']
+    const api = {
+      generateProject: async (_id, opts) => {
+        seenAutoChain.push(opts?.autoChain)
+        return { queued: 1, skipped: 0, deferred: 1, pipelineActive: Boolean(opts?.autoChain) }
+      },
+      listGlobalSubjects: () => items,
+      saveGlobalSubject: (input) => {
+        const row = { id: 'sub-1', name: input.name }
+        items.push(row)
+        return row
+      },
+      deleteGlobalSubject: (id) => {
+        const idx = items.findIndex((r) => r.id === id)
+        if (idx < 0) return false
+        items.splice(idx, 1)
+        return true
+      },
+    } as CanvasApi
+    await handleCanvasApiRequest(api, req, res)
+    return { status, data: JSON.parse(raw) as Record<string, unknown> }
+  }
+
+  await call('POST', '/canvas-api/projects/generate', { id: 'p1' })
+  await call('POST', '/canvas-api/projects/generate', { id: 'p1', autoChain: false })
+  assert.deepEqual(seenAutoChain, [true, false])
+
+  const created = await call('POST', '/canvas-api/subjects', { name: '小满', appearance: '红风衣', refAssetIds: ['r1'] })
+  assert.equal(created.status, 200)
+  const listed = await call('GET', '/canvas-api/subjects')
+  assert.equal((listed.data.items as unknown[]).length, 1)
+  const deleted = await call('DELETE', '/canvas-api/subjects?id=sub-1')
+  assert.equal(deleted.status, 200)
+  assert.equal(items.length, 0)
 })

@@ -174,6 +174,26 @@ export class StoryboardStore {
         updated_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_canvas_shots_project ON canvas_shots(project_id, seq);
+      CREATE TABLE IF NOT EXISTS canvas_opt_stats (
+        key TEXT PRIMARY KEY,
+        value INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE IF NOT EXISTS canvas_semantic_cache (
+        cache_key TEXT PRIMARY KEY,
+        namespace TEXT NOT NULL,
+        value_json TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_canvas_semcache_ns ON canvas_semantic_cache(namespace, created_at);
+      CREATE TABLE IF NOT EXISTS canvas_global_subjects (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        appearance TEXT NOT NULL DEFAULT '',
+        ref_asset_ids TEXT NOT NULL DEFAULT '[]',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
     `)
     this.migrate()
   }
@@ -431,6 +451,143 @@ export class StoryboardStore {
         .run('服务重启导致生成中断，请重新生成', Date.now())
     }
     return total
+  }
+
+  /** 读取持久化的省 Token 与缓存命中统计。 */
+  getOptStats(): { compressedChars: number; savedPromptTokens: number; llmCacheHits: number; genCacheHits: number } {
+    const rows = this.db.prepare('SELECT key, value FROM canvas_opt_stats').all() as Array<{ key: string; value: number }>
+    const map = new Map(rows.map((r) => [String(r.key), Number(r.value) || 0]))
+    return {
+      compressedChars: map.get('compressedChars') ?? 0,
+      savedPromptTokens: map.get('savedPromptTokens') ?? 0,
+      llmCacheHits: map.get('llmCacheHits') ?? 0,
+      genCacheHits: map.get('genCacheHits') ?? 0,
+    }
+  }
+
+  /** 原子累加一项省 Token 统计指标。 */
+  incrementOptStat(key: 'compressedChars' | 'savedPromptTokens' | 'llmCacheHits' | 'genCacheHits', delta: number): void {
+    const safe = Math.trunc(delta)
+    if (safe <= 0) return
+    this.db
+      .prepare(`
+        INSERT INTO canvas_opt_stats (key, value) VALUES (?, ?)
+        ON CONFLICT(key) DO UPDATE SET value = value + excluded.value
+      `)
+      .run(key, safe)
+  }
+
+  /** 读取未过期的持久化语义缓存。 */
+  getSemanticCache<T>(cacheKey: string, now = Date.now()): T | undefined {
+    const row = this.db
+      .prepare('SELECT value_json, expires_at FROM canvas_semantic_cache WHERE cache_key = ?')
+      .get(cacheKey) as { value_json: string; expires_at: number } | undefined
+    if (!row) return undefined
+    if (Number(row.expires_at) <= now) {
+      this.db.prepare('DELETE FROM canvas_semantic_cache WHERE cache_key = ?').run(cacheKey)
+      return undefined
+    }
+    try {
+      return JSON.parse(String(row.value_json)) as T
+    } catch {
+      this.db.prepare('DELETE FROM canvas_semantic_cache WHERE cache_key = ?').run(cacheKey)
+      return undefined
+    }
+  }
+
+  /** 写入持久化语义缓存，并按命名空间清理过期与超上限（64 条）旧项。 */
+  setSemanticCache(
+    cacheKey: string,
+    namespace: string,
+    value: unknown,
+    ttlMs = 60 * 60 * 1000,
+    now = Date.now(),
+    maxPerNamespace = 64,
+  ): void {
+    this.db
+      .prepare(`
+        INSERT INTO canvas_semantic_cache (cache_key, namespace, value_json, expires_at, created_at)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(cache_key) DO UPDATE SET
+          namespace = excluded.namespace,
+          value_json = excluded.value_json,
+          expires_at = excluded.expires_at,
+          created_at = excluded.created_at
+      `)
+      .run(cacheKey, namespace, JSON.stringify(value), now + ttlMs, now)
+    this.db.prepare('DELETE FROM canvas_semantic_cache WHERE expires_at <= ?').run(now)
+    this.db
+      .prepare(`
+        DELETE FROM canvas_semantic_cache
+        WHERE namespace = ? AND cache_key NOT IN (
+          SELECT cache_key FROM canvas_semantic_cache
+          WHERE namespace = ?
+          ORDER BY created_at DESC
+          LIMIT ?
+        )
+      `)
+      .run(namespace, namespace, Math.max(1, maxPerNamespace))
+  }
+
+  /** 列出跨项目全局角色预设（按更新时间倒序）。 */
+  listGlobalSubjects(): Array<{
+    id: string
+    name: string
+    appearance: string
+    refAssetIds: string[]
+    createdAt: number
+    updatedAt: number
+  }> {
+    const rows = this.db
+      .prepare('SELECT * FROM canvas_global_subjects ORDER BY updated_at DESC, rowid DESC')
+      .all() as Array<Record<string, unknown>>
+    return rows.map((row) => ({
+      id: String(row.id),
+      name: String(row.name),
+      appearance: String(row.appearance),
+      refAssetIds: parseIds(row.ref_asset_ids).slice(0, 3),
+      createdAt: Number(row.created_at),
+      updatedAt: Number(row.updated_at),
+    }))
+  }
+
+  /** 保存或更新一个跨项目全局角色预设。 */
+  saveGlobalSubject(input: { id?: string; name: string; appearance?: string; refAssetIds?: string[] }): {
+    id: string
+    name: string
+    appearance: string
+    refAssetIds: string[]
+    createdAt: number
+    updatedAt: number
+  } {
+    const name = input.name.trim().slice(0, 60)
+    if (!name) throw new Error('角色名称不能为空')
+    const appearance = (input.appearance ?? '').trim().slice(0, 2000)
+    const refAssetIds = (input.refAssetIds ?? []).filter((id) => typeof id === 'string' && id.trim()).slice(0, 3)
+    const now = Date.now()
+    const id = input.id?.trim() || randomUUID()
+    const existing = this.db
+      .prepare('SELECT created_at FROM canvas_global_subjects WHERE id = ?')
+      .get(id) as { created_at: number } | undefined
+    const createdAt = existing ? Number(existing.created_at) : now
+    this.db
+      .prepare(`
+        INSERT INTO canvas_global_subjects (id, name, appearance, ref_asset_ids, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          name = excluded.name,
+          appearance = excluded.appearance,
+          ref_asset_ids = excluded.ref_asset_ids,
+          updated_at = excluded.updated_at
+      `)
+      .run(id, name, appearance, JSON.stringify(refAssetIds), createdAt, now)
+    return { id, name, appearance, refAssetIds, createdAt, updatedAt: now }
+  }
+
+  /** 删除一个跨项目全局角色预设。 */
+  deleteGlobalSubject(id: string): boolean {
+    const res = this.db.prepare('DELETE FROM canvas_global_subjects WHERE id = ?').run(id)
+    return Number(res.changes) > 0
   }
 
   /** 关闭数据库连接。 */

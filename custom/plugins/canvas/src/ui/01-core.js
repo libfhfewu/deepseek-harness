@@ -13,6 +13,8 @@ var state = {
   panX: 80,
   panY: 60,
   pollTimer: 0,
+  eventSource: null,
+  pipelineActive: false,
   history: { past: [], future: [], busy: false },
   pollFails: 0,
   dragging: false,
@@ -361,6 +363,11 @@ function mediaAsset(shot) {
 
 function assetUrl(assetId) {
   return '/studio-api/asset?id=' + encodeURIComponent(assetId)
+}
+
+/** 画布与分镜条展示用轻量缩略图地址（原图预览/下载/修图仍用 assetUrl）。 */
+function thumbUrl(assetId) {
+  return '/studio-api/asset?id=' + encodeURIComponent(assetId) + '&thumb=1'
 }
 
 async function patchShot(id, patch) {

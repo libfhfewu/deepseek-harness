@@ -23,11 +23,12 @@ export class CanvasRequestError extends Error {
 export interface RenderApiOptions {
   ratio?: string
   resolution?: string
-  transition?: 'none' | 'fade'
+  transition?: 'none' | 'fade' | 'xfade'
   imageMotion?: 'none' | 'kenburns'
   normalizeAudio?: boolean
   duckBgm?: boolean
   burnSubtitles?: boolean
+  subtitleStyle?: 'clean' | 'box' | 'highlight' | 'vertical'
   bgmAssetId?: string
   bgmVolume?: number
 }
@@ -43,8 +44,14 @@ export interface CanvasApi {
   updateShot(id: string, patch: ShotPatch): unknown
   deleteShot(id: string): boolean
   generateShot(id: string, count?: number, options?: { force?: boolean }): Promise<unknown>
-  generateProject(id: string): Promise<{ queued: number; skipped: number; deferred?: number; cacheHits?: number }>
+  generateProject(
+    id: string,
+    options?: { autoChain?: boolean },
+  ): Promise<{ queued: number; skipped: number; deferred?: number; cacheHits?: number; pipelineActive?: boolean }>
   estimateProjectGeneration?(id: string): Promise<unknown>
+  listGlobalSubjects?(): unknown
+  saveGlobalSubject?(input: { id?: string; name: string; appearance?: string; refAssetIds?: string[] }): unknown
+  deleteGlobalSubject?(id: string): boolean
   chainVideoLastFrame?(id: string): Promise<unknown>
   renderFilm(id: string, ratioOrOptions?: string | RenderApiOptions): Promise<unknown>
   startRender?(id: string, ratioOrOptions?: string | RenderApiOptions): unknown
@@ -57,6 +64,7 @@ export interface CanvasApi {
   shotFromAsset(projectId: string, assetId: string, x: number, y: number): unknown
   uploadShot(projectId: string, filename: string, contentBase64: string, x: number, y: number): unknown
   updatePositions(items: Array<{ id: string; x: number; y: number }>): unknown
+  tokenStats?(): unknown
   capability(): Promise<unknown>
 }
 
@@ -188,6 +196,46 @@ export async function handleCanvasApiRequest(api: CanvasApi, req: IncomingMessag
   const method = (req.method ?? 'GET').toUpperCase()
 
   try {
+    if (pathname === '/canvas-api/events' && method === 'GET') {
+      const projectId = required(url.searchParams.get('projectId'), 'projectId')
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        Connection: 'keep-alive',
+        'X-Accel-Buffering': 'no',
+      })
+      let lastDigest = ''
+      let closed = false
+      const pushSnapshot = async () => {
+        if (closed) return
+        try {
+          const bundle = await api.projectBundle(projectId, true)
+          if (!bundle || closed) return
+          const digest = JSON.stringify(bundle)
+          if (digest !== lastDigest) {
+            lastDigest = digest
+            res.write(`event: update\ndata: ${digest}\n\n`)
+          }
+        } catch {
+          // 单次读取异常不中断长连接，等待下次推送。
+        }
+      }
+      res.write(': connected\n\n')
+      void pushSnapshot()
+      const checkTimer = setInterval(() => {
+        void pushSnapshot()
+      }, 2500)
+      const pingTimer = setInterval(() => {
+        if (!closed) res.write(': ping\n\n')
+      }, 15_000)
+      req.on('close', () => {
+        closed = true
+        clearInterval(checkTimer)
+        clearInterval(pingTimer)
+      })
+      return
+    }
+
     if (pathname === '/canvas-api/projects' && method === 'GET') {
       return sendJson(res, 200, { items: api.listProjects() })
     }
@@ -228,7 +276,31 @@ export async function handleCanvasApiRequest(api: CanvasApi, req: IncomingMessag
     if (pathname === '/canvas-api/projects/generate' && method === 'POST') {
       const body = await readJsonBody(req)
       const id = required(body.id, 'id')
-      return sendJson(res, 200, { result: await api.generateProject(id) })
+      return sendJson(res, 200, { result: await api.generateProject(id, { autoChain: body.autoChain !== false }) })
+    }
+
+    if (pathname === '/canvas-api/subjects' && method === 'GET') {
+      return sendJson(res, 200, { items: api.listGlobalSubjects?.() ?? [] })
+    }
+
+    if (pathname === '/canvas-api/subjects' && method === 'POST') {
+      if (!api.saveGlobalSubject) throw new CanvasRequestError(501, '当前服务不支持全局角色库')
+      const body = await readJsonBody(req)
+      const name = required(body.name, 'name')
+      const subject = api.saveGlobalSubject({
+        id: typeof body.id === 'string' ? body.id.trim() : undefined,
+        name,
+        appearance: optionalText(body.appearance) ?? '',
+        refAssetIds: idList(body.refAssetIds) ?? [],
+      })
+      return sendJson(res, 200, { subject })
+    }
+
+    if (pathname === '/canvas-api/subjects' && method === 'DELETE') {
+      if (!api.deleteGlobalSubject) throw new CanvasRequestError(501, '当前服务不支持全局角色库')
+      const id = required(url.searchParams.get('id'), 'id')
+      if (!api.deleteGlobalSubject(id)) throw new CanvasRequestError(404, '角色预设不存在')
+      return sendJson(res, 200, { ok: true })
     }
 
     if (pathname === '/canvas-api/shots' && method === 'POST') {
@@ -362,11 +434,15 @@ export async function handleCanvasApiRequest(api: CanvasApi, req: IncomingMessag
       const renderOpts: RenderApiOptions = {
         ratio: optionalText(body.ratio),
         resolution: rawResolution && rawResolution.toUpperCase() === '1080P' ? '1080P' : rawResolution ? '720P' : undefined,
-        transition: body.transition === 'fade' ? 'fade' : 'none',
+        transition: body.transition === 'xfade' ? 'xfade' : body.transition === 'fade' ? 'fade' : 'none',
         imageMotion: body.imageMotion === 'kenburns' ? 'kenburns' : 'none',
         normalizeAudio: body.normalizeAudio !== false,
         duckBgm: body.duckBgm !== false,
         burnSubtitles: body.burnSubtitles === true,
+        subtitleStyle:
+          body.subtitleStyle === 'box' || body.subtitleStyle === 'highlight' || body.subtitleStyle === 'vertical'
+            ? body.subtitleStyle
+            : 'clean',
         bgmAssetId: optionalText(body.bgmAssetId),
         bgmVolume: bgmVolumeRaw !== undefined ? Math.min(Math.max(bgmVolumeRaw, 0.01), 1) : undefined,
       }
@@ -374,6 +450,10 @@ export async function handleCanvasApiRequest(api: CanvasApi, req: IncomingMessag
         return sendJson(res, 202, { task: api.startRender(id, renderOpts) })
       }
       return sendJson(res, 200, await api.renderFilm(id, renderOpts))
+    }
+
+    if (pathname === '/canvas-api/token-stats' && method === 'GET') {
+      return sendJson(res, 200, { stats: api.tokenStats?.() ?? {} })
     }
 
     if (pathname === '/canvas-api/capability' && method === 'GET') {

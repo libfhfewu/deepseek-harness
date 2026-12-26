@@ -11,7 +11,8 @@ import { sniffFile } from '../../assets/src/store.ts'
 import type { AssetMeta } from '../../assets/src/types.ts'
 import type { StudioService } from '../../studio/src/index.ts'
 import { findReusableAsset } from './cache.ts'
-import { collectRenderShots, extractVideoFrame, extractVideoLastFrame, locateFfmpeg, renderSegments, type RenderSegment } from './render.ts'
+import { mergeSubjectContext, normalizeSemanticKey, SemanticTtlCache } from './prompt-opt.ts'
+import { collectRenderShots, extractVideoKeyframesGrid, extractVideoLastFrame, locateFfmpeg, renderSegments, type RenderSegment, type SubtitleStylePreset } from './render.ts'
 import { parsePlan, PLAN_SYSTEM_PROMPT, type PlanResult } from './plan.ts'
 import { CRITIQUE_SYSTEM_PROMPT, parseCritique, type CritiqueResult } from './critique.ts'
 import { StoryboardStore } from './store.ts'
@@ -144,6 +145,19 @@ export class StoryboardService extends Service<CanvasConfig> {
   private readonly ffmpegPath: string
   /** 片段级渲染缓存目录，默认落在数据库同级 render-cache/ 下。 */
   private readonly renderCacheDir: string
+  /** AI 分镜与镜头评审语义缓存（TTL 1 小时，零新依赖）。 */
+  private readonly planCache = new SemanticTtlCache<PlanResult>(60 * 60 * 1000, 64)
+  private readonly critiqueCache = new SemanticTtlCache<CritiqueResult>(60 * 60 * 1000, 64)
+  /** 累计省 Token 与缓存复用统计（启动时从 SQLite 恢复）。 */
+  private optStats = {
+    compressedChars: 0,
+    savedPromptTokens: 0,
+    llmCacheHits: 0,
+    genCacheHits: 0,
+  }
+  /** 启用了上游完成后自动推进下游接力的项目集合。 */
+  private readonly autoChainProjects = new Set<string>()
+  private readonly advancingProjects = new Set<string>()
   private chat?: ChatRuntime
   private attachments?: AttachmentStore
   /** 正在进行的同步配音请求，用于支持取消与卸载清理。 */
@@ -157,6 +171,7 @@ export class StoryboardService extends Service<CanvasConfig> {
     this.assets = ctx.assets as AssetsService
     this.studio = ctx.studio as StudioService
     this.store = new StoryboardStore(config.dbPath)
+    this.optStats = this.store.getOptStats()
     const interrupted = this.store.markInterruptedSyncShots()
     this.ffmpegPath = config.ffmpegPath?.trim() ?? ''
     this.renderCacheDir = join(dirname(config.dbPath), 'render-cache')
@@ -385,8 +400,12 @@ export class StoryboardService extends Service<CanvasConfig> {
             projectId: { type: 'string', required: true, description: '目标项目 ID。' },
             ratio: { type: 'string', description: '画幅比例：16:9 / 9:16 / 1:1 / 4:3 / 3:4。' },
             resolution: { type: 'string', description: '清晰度：720P 或 1080P。' },
-            transition: { type: 'string', description: '转场效果：none 或 fade。' },
-            burnSubtitles: { type: 'boolean', description: '是否将台词字幕烧录进画面。' },
+            transition: { type: 'string', description: '转场效果：none、fade 或 xfade（推荐交叉叠化）。' },
+            imageMotion: { type: 'string', description: '静态图片动态运镜：none 或 kenburns。' },
+            normalizeAudio: { type: 'boolean', description: '是否启用 loudnorm 响度均衡（默认 true）。' },
+            duckBgm: { type: 'boolean', description: '是否启用 BGM 人声闪避（默认 true）。' },
+            burnSubtitles: { type: 'boolean', description: '是否将台词生成 ASS 动效字幕烧录进画面。' },
+            subtitleStyle: { type: 'string', description: '字幕样式预设：clean / box / highlight / vertical。' },
             bgmAssetId: { type: 'string', description: '可选全局 BGM 音频素材 ID。' },
             bgmVolume: { type: 'number', description: '可选 BGM 音量（0.01–1.0）。' },
           },
@@ -405,11 +424,20 @@ export class StoryboardService extends Service<CanvasConfig> {
               `成片导出完成（${value.segments} 个镜头），素材 ID：${value.assetId}，预览地址：${value.previewUrl}${value.srtAssetId ? `，字幕素材 ID：${value.srtAssetId}` : ''}`,
           },
           execute: async (args) => {
+            const transition = args.transition === 'xfade' ? 'xfade' : args.transition === 'fade' ? 'fade' : 'none'
+            const subtitleStyle: SubtitleStylePreset =
+              args.subtitleStyle === 'box' || args.subtitleStyle === 'highlight' || args.subtitleStyle === 'vertical'
+                ? args.subtitleStyle
+                : 'clean'
             const result = await this.renderFilm(String(args.projectId), {
               ratio: typeof args.ratio === 'string' ? args.ratio : undefined,
               resolution: typeof args.resolution === 'string' ? args.resolution : undefined,
-              transition: args.transition === 'fade' ? 'fade' : 'none',
+              transition,
+              imageMotion: args.imageMotion === 'kenburns' ? 'kenburns' : 'none',
+              normalizeAudio: args.normalizeAudio !== false,
+              duckBgm: args.duckBgm !== false,
               burnSubtitles: args.burnSubtitles === true,
+              subtitleStyle,
               bgmAssetId: typeof args.bgmAssetId === 'string' ? args.bgmAssetId : undefined,
               bgmVolume: typeof args.bgmVolume === 'number' ? args.bgmVolume : undefined,
             })
@@ -459,8 +487,12 @@ export class StoryboardService extends Service<CanvasConfig> {
       updateShot: (id: string, patch: ShotPatch) => this.store.updateShot(id, patch),
       deleteShot: (id: string) => this.store.deleteShot(id),
       generateShot: (id: string, count?: number, options?: { force?: boolean }) => this.generateShot(id, count, options),
-      generateProject: (id: string) => this.generateProject(id),
+      generateProject: (id: string, options?: { autoChain?: boolean }) => this.generateProject(id, options),
       estimateProjectGeneration: (id: string) => this.estimateProjectGeneration(id),
+      listGlobalSubjects: () => this.store.listGlobalSubjects(),
+      saveGlobalSubject: (input: { id?: string; name: string; appearance?: string; refAssetIds?: string[] }) =>
+        this.store.saveGlobalSubject(input),
+      deleteGlobalSubject: (id: string) => this.store.deleteGlobalSubject(id),
       chainVideoLastFrame: (id: string) => this.chainVideoLastFrame(id),
       renderFilm: (id: string, opts?: string | RenderApiOptions) => this.renderFilm(id, opts),
       startRender: (id: string, opts?: string | RenderApiOptions) => this.startRender(id, opts),
@@ -475,6 +507,7 @@ export class StoryboardService extends Service<CanvasConfig> {
       uploadShot: (projectId: string, filename: string, contentBase64: string, x: number, y: number) =>
         this.uploadShot(projectId, filename, contentBase64, x, y),
       updatePositions: (items: Array<{ id: string; x: number; y: number }>) => this.updatePositions(items),
+      tokenStats: () => ({ ...this.optStats }),
       capability: () => this.capability(),
     }
   }
@@ -494,6 +527,7 @@ export class StoryboardService extends Service<CanvasConfig> {
         project: Project
         shots: Shot[]
         stats: ReturnType<StoryboardStore['stats']>
+        pipelineActive?: boolean
         capability?: CanvasCapability
       }
     | undefined
@@ -502,11 +536,13 @@ export class StoryboardService extends Service<CanvasConfig> {
     if (!project) return undefined
     const shots = this.reconcile(this.store.listShots(id))
     const stats = this.store.stats(id)
-    if (lite) return { project, shots, stats }
+    const pipelineActive = this.autoChainProjects.has(id)
+    if (lite) return { project, shots, stats, pipelineActive }
     return {
       project,
       shots,
       stats,
+      pipelineActive,
       capability: await this.capability(),
     }
   }
@@ -569,6 +605,59 @@ export class StoryboardService extends Service<CanvasConfig> {
     return matched
   }
 
+  /** 同步累加省 Token 指标到内存与 SQLite。 */
+  private addOptStat(key: 'compressedChars' | 'savedPromptTokens' | 'llmCacheHits' | 'genCacheHits', delta: number): void {
+    const safe = Math.trunc(delta)
+    if (safe <= 0) return
+    this.optStats[key] += safe
+    this.store.incrementOptStat(key, safe)
+  }
+
+  /** 判断某节点的参考上游是否已产出可用素材。 */
+  private isRefReady(refShot: Shot | undefined): boolean {
+    if (!refShot) return true
+    return refShot.type === 'subject'
+      ? refShot.refAssetIds.length > 0 || refShot.assetIds.length > 0
+      : refShot.assetIds.length > 0
+  }
+
+  /** 当项目处于自动拓扑推进模式时，上游完成后自动排队已解锁的草稿下游节点。 */
+  private async advancePipeline(projectId: string): Promise<void> {
+    if (!this.autoChainProjects.has(projectId) || this.advancingProjects.has(projectId)) return
+    this.advancingProjects.add(projectId)
+    try {
+      const shots = this.store.listShots(projectId)
+      const byId = new Map(shots.map((row) => [row.id, row]))
+      let launched = 0
+      let remainingDeferred = 0
+      let hasGenerating = shots.some((row) => row.status === 'generating')
+      for (const shot of shots) {
+        if (shot.status !== 'draft') continue
+        const isVisual = (shot.type === 'image' || shot.type === 'video') && shot.prompt.trim().length > 0
+        const isAudio = shot.type === 'audio' && (shot.text || shot.prompt).trim().length > 0
+        if (!isVisual && !isAudio) continue
+        if (!shot.refShotId) continue
+        const refShot = byId.get(shot.refShotId)
+        if (!this.isRefReady(refShot)) {
+          remainingDeferred += 1
+          continue
+        }
+        try {
+          await this.generateShot(shot.id, 1)
+          launched += 1
+          hasGenerating = true
+        } catch {
+          // 下游单个节点配置缺失或报错时，不阻断其它已解锁节点。
+        }
+      }
+      if (!hasGenerating && launched === 0 && remainingDeferred === 0) {
+        this.autoChainProjects.delete(projectId)
+      }
+    } finally {
+      this.advancingProjects.delete(projectId)
+    }
+  }
+
   /**
    * 把生成中的镜头与创作中心的任务结果对齐。
    * @param shots - 数据库中的镜头。
@@ -578,7 +667,8 @@ export class StoryboardService extends Service<CanvasConfig> {
     const pending = shots.filter((shot) => shot.status === 'generating' && shot.jobId)
     if (pending.length === 0) return shots
     const jobs = new Map(pending.map((shot) => [shot.jobId, this.studio.getJob(shot.jobId)]))
-    return shots.map((shot) => {
+    const unlockedProjects = new Set<string>()
+    const nextShots = shots.map((shot) => {
       if (shot.status !== 'generating' || !shot.jobId) return shot
       const job = jobs.get(shot.jobId)
       // 任务记录已经不在了：继续挂着只会让节点永远停在「生成中」，明确失败更好排查。
@@ -594,6 +684,7 @@ export class StoryboardService extends Service<CanvasConfig> {
         for (const assetId of job.assetIds) {
           if (!merged.includes(assetId)) merged.push(assetId)
         }
+        unlockedProjects.add(shot.projectId)
         return this.store.updateShot(shot.id, { status: 'ready', assetIds: merged, error: '' }) ?? shot
       }
       if (job.status === 'canceled') {
@@ -605,6 +696,19 @@ export class StoryboardService extends Service<CanvasConfig> {
       }
       return shot
     })
+    for (const projectId of unlockedProjects) {
+      if (this.autoChainProjects.has(projectId)) void this.advancePipeline(projectId)
+    }
+    for (const projectId of new Set(nextShots.map((s) => s.projectId))) {
+      if (
+        this.autoChainProjects.has(projectId) &&
+        !nextShots.some((s) => s.projectId === projectId && s.status === 'generating') &&
+        !unlockedProjects.has(projectId)
+      ) {
+        this.autoChainProjects.delete(projectId)
+      }
+    }
+    return nextShots
   }
 
   /**
@@ -631,6 +735,7 @@ export class StoryboardService extends Service<CanvasConfig> {
       jobId: '',
       error: '',
     }) ?? shot
+    this.addOptStat('genCacheHits', 1)
     return { ...updated, cacheHit: true }
   }
 
@@ -661,11 +766,15 @@ export class StoryboardService extends Service<CanvasConfig> {
     const profile = this.profileFor(shot, capability)
     const cached = this.tryReuseCachedShot(shot, `${profile.id}:${profile.model}`, options?.force)
     if (cached) return cached
+    const refShot = shot.refShotId ? this.store.getShot(shot.refShotId) : undefined
+    const mergedPrompt = mergeSubjectContext(shot, refShot)
+    this.addOptStat('compressedChars', mergedPrompt.savedChars)
+    this.addOptStat('savedPromptTokens', mergedPrompt.estimatedSavedTokens)
     const sizeId = this.resolveSize(shot, profile)
     const referenceId = this.referenceAsset(shot, profile.supportsReference, profile.presetLabel)
     const amount = count ?? shot.params.count
     const job = await this.studio.generate({
-      prompt: shot.prompt,
+      prompt: mergedPrompt.prompt || shot.prompt,
       negativePrompt: shot.negativePrompt,
       sizeId,
       count: Math.min(Math.max(Math.trunc(amount), 1), Math.max(profile.maxCount, 1)),
@@ -754,6 +863,10 @@ export class StoryboardService extends Service<CanvasConfig> {
       ? video.profiles.find((row) => row.id === wanted)
       : video.profiles[0]
     if (!profile) throw new CanvasRequestError(409, '节点上选的视频模型已被删除，请重新选择')
+    const refShot = shot.refShotId ? this.store.getShot(shot.refShotId) : undefined
+    const mergedPrompt = mergeSubjectContext(shot, refShot)
+    this.addOptStat('compressedChars', mergedPrompt.savedChars)
+    this.addOptStat('savedPromptTokens', mergedPrompt.estimatedSavedTokens)
     const duration = closestDuration(profile.durations, shot.duration)
     const resolution = closestResolution(profile.resolutions, shot.params.resolution)
     const project = this.store.getProject(shot.projectId)
@@ -761,7 +874,7 @@ export class StoryboardService extends Service<CanvasConfig> {
     const referenceId = this.referenceAsset(shot, profile.supportsFirstFrame, profile.providerLabel)
     const job = await this.studio.generate({
       kind: 'video',
-      prompt: shot.prompt,
+      prompt: mergedPrompt.prompt || shot.prompt,
       duration,
       resolution,
       ratio,
@@ -808,8 +921,16 @@ export class StoryboardService extends Service<CanvasConfig> {
       if (!supportsReference) return ''
       const source = this.store.getShot(shot.refShotId)
       if (!source) return ''
-      const assetId = source.assetIds[source.assetIds.length - 1]
-      if (!assetId) throw new CanvasRequestError(409, `参考镜头 #${source.seq} 还没有图片，请先生成它`)
+      // 引用 subject 角色资产包时，直接取其定妆参考图锁脸锁衣服。
+      const assetId = source.type === 'subject'
+        ? (source.refAssetIds.find((id) => this.assets.get(id)?.kind === 'image') ?? source.assetIds[source.assetIds.length - 1] ?? '')
+        : (source.assetIds[source.assetIds.length - 1] ?? '')
+      if (!assetId) {
+        if (source.type === 'subject') {
+          throw new CanvasRequestError(409, `主体「${source.text || '#' + source.seq}」还没有上传定妆参考图`)
+        }
+        throw new CanvasRequestError(409, `参考镜头 #${source.seq} 还没有图片，请先生成它`)
+      }
       if (!this.assets.get(assetId)) throw new CanvasRequestError(409, `参考镜头 #${source.seq} 的图片已被删除，请重新生成`)
       return assetId
     }
@@ -993,7 +1114,12 @@ export class StoryboardService extends Service<CanvasConfig> {
       }
       if (shot.refShotId) {
         const refShot = byId.get(shot.refShotId)
-        if (refShot && refShot.assetIds.length === 0) {
+        const refReady = refShot
+          ? refShot.type === 'subject'
+            ? refShot.refAssetIds.length > 0 || refShot.assetIds.length > 0
+            : refShot.assetIds.length > 0
+          : true
+        if (refShot && !refReady) {
           skipped += 1
           deferred += 1
           continue
@@ -1022,7 +1148,10 @@ export class StoryboardService extends Service<CanvasConfig> {
    * @param projectId - 项目标识。
    * @returns 已排队、跳过、缓存复用与因依赖未就绪顺延的镜头数。
    */
-  async generateProject(projectId: string): Promise<{ queued: number; skipped: number; deferred: number; cacheHits: number }> {
+  async generateProject(
+    projectId: string,
+    options?: { autoChain?: boolean },
+  ): Promise<{ queued: number; skipped: number; deferred: number; cacheHits: number; pipelineActive?: boolean }> {
     const shots = this.store.listShots(projectId)
     const byId = new Map(shots.map((row) => [row.id, row]))
     let queued = 0
@@ -1042,7 +1171,7 @@ export class StoryboardService extends Service<CanvasConfig> {
       }
       if (shot.refShotId) {
         const refShot = byId.get(shot.refShotId)
-        if (refShot && refShot.assetIds.length === 0) {
+        if (refShot && !this.isRefReady(refShot)) {
           skipped += 1
           deferred += 1
           continue
@@ -1057,8 +1186,14 @@ export class StoryboardService extends Service<CanvasConfig> {
         skipped += 1
       }
     }
+    const autoChain = options?.autoChain !== false
+    if (autoChain && deferred > 0 && (queued > 0 || shots.some((s) => s.status === 'generating'))) {
+      this.autoChainProjects.add(projectId)
+    } else if (!autoChain) {
+      this.autoChainProjects.delete(projectId)
+    }
     if (queued === 0 && cacheHits === 0 && deferred === 0 && firstError) throw firstError
-    return { queued, skipped, deferred, cacheHits }
+    return { queued, skipped, deferred, cacheHits, pipelineActive: this.autoChainProjects.has(projectId) }
   }
 
   /** 校验并准备成片渲染所需的 ffmpeg 路径、片段列表与导出选项。 */
@@ -1068,11 +1203,12 @@ export class StoryboardService extends Service<CanvasConfig> {
     bin: string
     ratio: string
     resolution: string
-    transition: 'none' | 'fade'
+    transition: 'none' | 'fade' | 'xfade'
     imageMotion: 'none' | 'kenburns'
     normalizeAudio: boolean
     duckBgm: boolean
     burnSubtitles: boolean
+    subtitleStyle: SubtitleStylePreset
     bgmPath?: string
     bgmVolume?: number
   } {
@@ -1119,11 +1255,12 @@ export class StoryboardService extends Service<CanvasConfig> {
       bin,
       ratio: opts.ratio?.trim() || project.ratio || '16:9',
       resolution: opts.resolution?.trim() || '720P',
-      transition: opts.transition === 'fade' ? 'fade' : 'none',
+      transition: opts.transition === 'xfade' ? 'xfade' : opts.transition === 'fade' ? 'fade' : 'none',
       imageMotion: opts.imageMotion === 'kenburns' ? 'kenburns' : 'none',
       normalizeAudio: opts.normalizeAudio !== false,
       duckBgm: opts.duckBgm !== false,
       burnSubtitles: opts.burnSubtitles === true,
+      subtitleStyle: opts.subtitleStyle ?? 'clean',
       bgmPath,
       bgmVolume: opts.bgmVolume,
     }
@@ -1144,6 +1281,7 @@ export class StoryboardService extends Service<CanvasConfig> {
       duckBgm: prepared.duckBgm,
       cacheDir: this.renderCacheDir,
       burnSubtitles: prepared.burnSubtitles,
+      subtitleStyle: prepared.subtitleStyle,
       bgmPath: prepared.bgmPath,
       bgmVolume: prepared.bgmVolume,
     })
@@ -1178,6 +1316,7 @@ export class StoryboardService extends Service<CanvasConfig> {
           duckBgm: prepared.duckBgm,
           cacheDir: this.renderCacheDir,
           burnSubtitles: prepared.burnSubtitles,
+          subtitleStyle: prepared.subtitleStyle,
           bgmPath: prepared.bgmPath,
           bgmVolume: prepared.bgmVolume,
           signal: controller.signal,
@@ -1298,6 +1437,13 @@ export class StoryboardService extends Service<CanvasConfig> {
     }
     const resolved = await this.chat.llm.resolveCallConfig({ provider: route.provider, model: route.model })
     const limit = Math.min(Math.max(Math.trunc(count ?? 5), 1), 10)
+    const cacheKey = normalizeSemanticKey('plan', text, `${resolved.provider}:${resolved.model}:${limit}`)
+    const cachedPlan = this.planCache.get(cacheKey) ?? this.store.getSemanticCache<PlanResult>(cacheKey)
+    if (cachedPlan) {
+      this.planCache.set(cacheKey, cachedPlan)
+      this.addOptStat('llmCacheHits', 1)
+      return cachedPlan
+    }
     let output = ''
     try {
       for await (const chunk of this.chat.llm.stream({
@@ -1314,7 +1460,10 @@ export class StoryboardService extends Service<CanvasConfig> {
       throw new CanvasRequestError(502, `生成分镜失败：${error instanceof Error ? error.message : String(error)}`)
     }
     try {
-      return parsePlan(output, limit)
+      const parsed = parsePlan(output, limit)
+      this.planCache.set(cacheKey, parsed)
+      this.store.setSemanticCache(cacheKey, 'plan', parsed)
+      return parsed
     } catch (error) {
       throw new CanvasRequestError(502, error instanceof Error ? error.message : String(error))
     }
@@ -1341,6 +1490,18 @@ export class StoryboardService extends Service<CanvasConfig> {
     }
     const resolved = await this.chat.llm.resolveCallConfig({ provider: route.provider, model: route.model })
     const reference = shot.refShotId ? this.store.getShot(shot.refShotId) : undefined
+    const assetId = shot.assetIds[shot.assetIds.length - 1]
+    const cacheKey = normalizeSemanticKey(
+      'critique',
+      prompt,
+      `${resolved.provider}:${resolved.model}:${shot.type}:${shot.duration}:${shot.negativePrompt}:${shot.refShotId}:${assetId ?? ''}`,
+    )
+    const cachedCritique = this.critiqueCache.get(cacheKey) ?? this.store.getSemanticCache<CritiqueResult>(cacheKey)
+    if (cachedCritique) {
+      this.critiqueCache.set(cacheKey, cachedCritique)
+      this.addOptStat('llmCacheHits', 1)
+      return cachedCritique
+    }
     const lines = [
       `镜头类型：${shot.type}`,
       `时长：${shot.duration} 秒`,
@@ -1353,7 +1514,6 @@ export class StoryboardService extends Service<CanvasConfig> {
       { type: 'text', text: lines.join('\n') },
     ]
     let withImage = false
-    const assetId = shot.assetIds[shot.assetIds.length - 1]
     if (assetId && this.attachments) {
       const preview = await this.shotPreviewImage(shot, assetId)
       if (preview) {
@@ -1384,7 +1544,10 @@ export class StoryboardService extends Service<CanvasConfig> {
       throw new CanvasRequestError(502, `评审失败：${error instanceof Error ? error.message : String(error)}`)
     }
     try {
-      return { ...parseCritique(output), withImage }
+      const result: CritiqueResult = { ...parseCritique(output), withImage }
+      this.critiqueCache.set(cacheKey, result)
+      this.store.setSemanticCache(cacheKey, 'critique', result)
+      return result
     } catch (error) {
       throw new CanvasRequestError(502, error instanceof Error ? error.message : String(error))
     }
@@ -1409,7 +1572,7 @@ export class StoryboardService extends Service<CanvasConfig> {
       } catch {
         return undefined
       }
-      const frame = await extractVideoFrame(bin, location.path)
+      const frame = await extractVideoKeyframesGrid(bin, location.path)
       return frame ? { bytes: frame, mediaType: 'image/png' } : undefined
     }
     const mime = location.mime

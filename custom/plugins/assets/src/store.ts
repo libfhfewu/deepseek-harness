@@ -237,17 +237,31 @@ export class AssetsStore {
     return `${base || `asset-${meta.id.slice(0, 8)}`}.${meta.ext}`
   }
 
-  /** 删除一条素材；仅当没有其他记录引用同一内容时才移除文件。 */
+  /** 暴露底层素材存储根目录，用于缩略图统计与清理。 */
+  get storageRoot(): string {
+    return this.rootDir
+  }
+
+  /** 删除一条素材；仅当没有其他记录引用同一内容时才移除文件，并同步删除缩略图缓存。 */
   remove(id: string): boolean {
     const meta = this.get(id)
     if (!meta) return false
+    const path = this.filePath(meta.sha256, meta.ext)
     this.db.prepare('DELETE FROM assets WHERE id = ?').run(id)
     const remaining = this.db.prepare('SELECT COUNT(*) AS total FROM assets WHERE sha256 = ?').get(meta.sha256) as {
       total: number
     }
-    if (Number(remaining.total) === 0) {
-      const path = this.filePath(meta.sha256, meta.ext)
-      if (existsSync(path)) rmSync(path)
+    if (Number(remaining.total) === 0 && existsSync(path)) {
+      rmSync(path)
+    }
+    const safeId = id.replace(/[^a-zA-Z0-9_-]/g, '_')
+    const thumbPath = join(dirname(path), '.thumbs', `${safeId}.jpg`)
+    if (existsSync(thumbPath)) {
+      try {
+        rmSync(thumbPath, { force: true })
+      } catch {
+        // 缩略图清理失败不阻断原素材删除。
+      }
     }
     return true
   }

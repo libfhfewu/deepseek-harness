@@ -1260,3 +1260,72 @@ test('视频节点抽尾帧接力与导出弹窗默认开启运镜/响度均衡/
   assert.equal((document.getElementById('renderLoudnorm') as HTMLInputElement).checked, true)
   assert.equal((document.getElementById('renderDuckBgm') as HTMLInputElement).checked, true)
 })
+
+test('角色参考包管理、ASS 字幕预设透传与省 Token 统计入口', async (t) => {
+  const harness = boot(t, [
+    {
+      ...SHOTS[0],
+      id: 'shot-subject',
+      seq: 4,
+      type: 'subject',
+      text: '小满',
+      prompt: '红色风衣，利落短发',
+      assetIds: [],
+      refAssetIds: ['ref-a1'],
+    },
+    {
+      ...SHOTS[1],
+      id: 'shot-child',
+      seq: 5,
+      prompt: '霓虹雨夜回头',
+      refShotId: 'shot-subject',
+      refAssetIds: [],
+    },
+  ])
+  await harness.waitFor(() => harness.dom.window.document.querySelectorAll('.node').length === 5)
+  const document = harness.dom.window.document
+
+  // 角色参考包 UI 显示已上传定妆图并支持一键同步到下游镜头
+  const subjectNode = document.querySelector('.node[data-id="shot-subject"]') as HTMLElement
+  mouse(harness.window, subjectNode, 'mousedown', { button: 0 })
+  assert.match(subjectNode.textContent || '', /角色参考包（1\/3 张定妆图）/)
+  const applyDownstreamBtn = buttonByText(subjectNode, '应用到下游镜头')
+  mouse(harness.window, applyDownstreamBtn, 'click', { button: 0 })
+  await harness.waitFor(() =>
+    harness.requests.some(
+      (req) =>
+        req.path === '/canvas-api/shots/update' &&
+        req.body.includes('shot-child') &&
+        req.body.includes('红色风衣') &&
+        req.body.includes('ref-a1'),
+    ),
+  )
+
+  // 查看省 Token 战绩按钮发起 GET /canvas-api/token-stats
+  mouse(harness.window, document.getElementById('moreMenuBtn') as HTMLElement, 'click', { button: 0 })
+  mouse(harness.window, document.getElementById('tokenStatsBtn') as HTMLElement, 'click', { button: 0 })
+  await harness.waitFor(() => harness.requests.some((req) => req.path === '/canvas-api/token-stats'))
+
+  // 导出弹窗含 ASS 字幕预设并在启动导出时透传 subtitleStyle
+  mouse(harness.window, document.getElementById('exportFilmBtn') as HTMLElement, 'click', { button: 0 })
+  const styleSelect = document.getElementById('renderSubtitleStyle') as HTMLSelectElement
+  assert.equal(styleSelect.value, 'clean')
+  styleSelect.value = 'vertical'
+  mouse(harness.window, document.getElementById('renderSubtitles') as HTMLElement, 'click', { button: 0 })
+  mouse(harness.window, document.getElementById('renderStart') as HTMLElement, 'click', { button: 0 })
+  await harness.waitFor(() =>
+    harness.requests.some((req) => req.path === '/canvas-api/render' && req.body.includes('"subtitleStyle":"vertical"')),
+  )
+
+  // 存入跨项目角色库与打开角色库弹窗
+  mouse(harness.window, buttonByText(subjectNode, '存入角色库'), 'click', { button: 0 })
+  await harness.waitFor(() =>
+    harness.requests.some((req) => req.path === '/canvas-api/subjects' && req.method === 'POST' && req.body.includes('小满')),
+  )
+  mouse(harness.window, document.getElementById('projectMenuBtn') as HTMLElement, 'click', { button: 0 })
+  mouse(harness.window, document.getElementById('subjectLibraryBtn') as HTMLElement, 'click', { button: 0 })
+  assert.equal((document.getElementById('subjectLibraryModal') as HTMLElement).hidden, false)
+  await harness.waitFor(() =>
+    harness.requests.some((req) => req.path === '/canvas-api/subjects' && req.method === 'GET'),
+  )
+})

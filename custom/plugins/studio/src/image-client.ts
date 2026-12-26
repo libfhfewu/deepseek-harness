@@ -20,6 +20,77 @@ export interface ImageRequest {
   reference?: ReferenceImage
   timeoutMs: number
   signal?: AbortSignal
+  /** 瞬时错误（429/502/503/504 与网络抖动）最大重试次数，默认 2。 */
+  maxRetries?: number
+  /** 重试退避基准毫秒数，默认 400ms。 */
+  retryBaseMs?: number
+}
+
+/** 可重试的瞬时 HTTP 状态码（排除 400/401/403/404 等业务/鉴权错误）。 */
+const RETRYABLE_HTTP_STATUS = new Set([429, 502, 503, 504])
+
+/** 在可取消的前提下等待指定毫秒数。 */
+function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve()
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason ?? new Error('已取消'))
+      return
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(signal?.reason ?? new Error('已取消'))
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+/** 解析 Retry-After 响应头（仅处理秒数，钳制在 0–5000ms）。 */
+function retryAfterMs(response: Response): number | undefined {
+  const raw = response.headers?.get?.('retry-after')
+  if (!raw) return undefined
+  const seconds = Number(raw)
+  if (!Number.isFinite(seconds) || seconds < 0) return undefined
+  return Math.min(5000, Math.round(seconds * 1000))
+}
+
+/**
+ * 带指数退避的轻量重试 fetch：仅对 429/502/503/504 与瞬时网络异常重试。
+ * @param url - 请求地址。
+ * @param init - fetch 初始化选项。
+ * @param options - 重试次数、基准退避与取消信号。
+ */
+export async function fetchWithRetry(
+  url: string,
+  init: RequestInit,
+  options: { maxRetries?: number; retryBaseMs?: number; signal?: AbortSignal } = {},
+): Promise<Response> {
+  const maxRetries = Math.max(0, Math.min(4, Math.trunc(options.maxRetries ?? 2)))
+  const baseMs = Math.max(0, options.retryBaseMs ?? 400)
+  const signal = options.signal ?? (init.signal ?? undefined)
+  let lastError: unknown
+  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    try {
+      const response = await fetch(url, init)
+      if (!RETRYABLE_HTTP_STATUS.has(response.status) || attempt >= maxRetries) {
+        return response
+      }
+      const waitMs = retryAfterMs(response) ?? baseMs * Math.pow(2, attempt)
+      await response.body?.cancel?.().catch(() => {})
+      await sleepWithSignal(waitMs, signal)
+    } catch (error) {
+      if (signal?.aborted) throw error
+      if (error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError')) throw error
+      lastError = error
+      if (attempt >= maxRetries) throw error
+      await sleepWithSignal(baseMs * Math.pow(2, attempt), signal)
+    }
+  }
+  throw lastError ?? new Error('请求重试失败')
 }
 
 /** 单张生成结果。 */
@@ -92,13 +163,14 @@ function transportError(error: unknown): ImageProviderError {
 async function readResult(
   entry: Record<string, unknown>,
   signal: AbortSignal,
+  retryOpts?: { maxRetries?: number; retryBaseMs?: number },
 ): Promise<ImageResult> {
   const revisedPrompt = typeof entry.revised_prompt === 'string' ? entry.revised_prompt : ''
   if (typeof entry.b64_json === 'string' && entry.b64_json) {
     return { bytes: new Uint8Array(Buffer.from(entry.b64_json, 'base64')), mime: 'image/png', revisedPrompt }
   }
   if (typeof entry.url === 'string' && entry.url) {
-    const response = await fetch(entry.url, { signal, redirect: 'follow' })
+    const response = await fetchWithRetry(entry.url, { signal, redirect: 'follow' }, { ...retryOpts, signal })
     if (!response.ok) throw new ImageProviderError(`下载生成结果失败（${response.status}）`, 'provider')
     const mime = response.headers.get('content-type')?.split(';')[0]?.trim() || 'image/png'
     return { bytes: new Uint8Array(await response.arrayBuffer()), mime, revisedPrompt }
@@ -160,8 +232,13 @@ function resolveMiniMaxAspectRatio(preset: ImagePreset, size: string): string {
 }
 
 /** 下载外链图片为二进制结果。 */
-async function downloadImageUrl(url: string, revisedPrompt: string, signal: AbortSignal): Promise<ImageResult> {
-  const response = await fetch(url, { signal, redirect: 'follow' })
+async function downloadImageUrl(
+  url: string,
+  revisedPrompt: string,
+  signal: AbortSignal,
+  retryOpts?: { maxRetries?: number; retryBaseMs?: number },
+): Promise<ImageResult> {
+  const response = await fetchWithRetry(url, { signal, redirect: 'follow' }, { ...retryOpts, signal })
   if (!response.ok) throw new ImageProviderError(`下载生成结果失败（${response.status}）`, 'provider')
   const mime = response.headers.get('content-type')?.split(';')[0]?.trim() || 'image/jpeg'
   return { bytes: new Uint8Array(await response.arrayBuffer()), mime, revisedPrompt }
@@ -199,14 +276,19 @@ async function generateMiniMaxImages(request: ImageRequest, signal: AbortSignal)
     }
   }
 
+  const retryOpts = { maxRetries: request.maxRetries, retryBaseMs: request.retryBaseMs }
   let response: Response
   try {
-    response = await fetch(url, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(body),
-      signal,
-    })
+    response = await fetchWithRetry(
+      url,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+        signal,
+      },
+      { ...retryOpts, signal },
+    )
   } catch (error) {
     throw transportError(error)
   }
@@ -238,7 +320,7 @@ async function generateMiniMaxImages(request: ImageRequest, signal: AbortSignal)
   if (Array.isArray(root.data)) {
     for (const entry of root.data) {
       if (entry && typeof entry === 'object') {
-        results.push(await readResult(entry, signal))
+        results.push(await readResult(entry, signal, retryOpts))
       }
     }
   } else if (root.data && typeof root.data === 'object') {
@@ -252,7 +334,7 @@ async function generateMiniMaxImages(request: ImageRequest, signal: AbortSignal)
     if (results.length === 0 && Array.isArray(root.data.image_urls)) {
       for (const imgUrl of root.data.image_urls) {
         if (typeof imgUrl === 'string' && imgUrl) {
-          results.push(await downloadImageUrl(imgUrl, '', signal))
+          results.push(await downloadImageUrl(imgUrl, '', signal, retryOpts))
         }
       }
     }
@@ -278,6 +360,7 @@ export async function generateImages(request: ImageRequest): Promise<ImageResult
   const prompt = mergeNegativePrompt(request.preset, request.prompt, request.negativePrompt)
   const headers: Record<string, string> = request.apiKey ? { Authorization: `Bearer ${request.apiKey}` } : {}
 
+  const retryOpts = { maxRetries: request.maxRetries, retryBaseMs: request.retryBaseMs }
   let response: Response
   try {
     if (request.reference) {
@@ -287,20 +370,24 @@ export async function generateImages(request: ImageRequest): Promise<ImageResult
       form.append('n', String(request.count))
       form.append('size', request.size)
       form.append('image', new Blob([request.reference.bytes], { type: request.reference.mime }), request.reference.filename)
-      response = await fetch(endpoint(request.baseUrl, 'edits'), { method: 'POST', headers, body: form, signal })
+      response = await fetchWithRetry(endpoint(request.baseUrl, 'edits'), { method: 'POST', headers, body: form, signal }, { ...retryOpts, signal })
     } else {
-      response = await fetch(endpoint(request.baseUrl, 'generations'), {
-        method: 'POST',
-        headers: { ...headers, 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model: request.model,
-          prompt,
-          n: request.count,
-          size: request.size,
-          response_format: request.preset.responseFormat,
-        }),
-        signal,
-      })
+      response = await fetchWithRetry(
+        endpoint(request.baseUrl, 'generations'),
+        {
+          method: 'POST',
+          headers: { ...headers, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model: request.model,
+            prompt,
+            n: request.count,
+            size: request.size,
+            response_format: request.preset.responseFormat,
+          }),
+          signal,
+        },
+        { ...retryOpts, signal },
+      )
     }
   } catch (error) {
     throw transportError(error)
@@ -322,7 +409,7 @@ export async function generateImages(request: ImageRequest): Promise<ImageResult
   const results: ImageResult[] = []
   for (const entry of data) {
     if (!entry || typeof entry !== 'object') continue
-    results.push(await readResult(entry as Record<string, unknown>, signal))
+    results.push(await readResult(entry as Record<string, unknown>, signal, retryOpts))
   }
   if (results.length === 0) throw new ImageProviderError('服务返回的结果无法解析为图片', 'provider')
   return results

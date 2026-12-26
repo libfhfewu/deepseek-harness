@@ -1,5 +1,7 @@
-import { createReadStream, statSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { createReadStream, existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { dirname, join } from 'node:path'
 import type { AssetMeta, AssetPage } from '../../assets/src/types.ts'
 import type { JobRecord } from './jobs.ts'
 import type { ImagePreset } from './types.ts'
@@ -30,6 +32,8 @@ export interface StudioApi {
   uploadAsset(input: { filename: string; contentBase64: string }): Promise<AssetMeta>
   removeAsset(id: string): boolean
   locateAsset(id: string): { path: string; mime: string; filename: string } | undefined
+  assetStats?(): unknown
+  cleanupAssets?(opts: { clearThumbs?: boolean; clearRenderCache?: boolean }): unknown
   synthesizeSpeech?(input: { text: string; profileId?: string; voice?: string; speed?: number }): Promise<AssetMeta>
   presets(): ImagePreset[]
 }
@@ -62,28 +66,125 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
   }
 }
 
-/** 输出素材文件内容，支持 HTTP Range 分段读取（视频/音频拖拽进度条）与点击下载。 */
+/** 按容量与过期时间淘汰缩略图目录旧文件（默认 200 MiB / 30 天）。 */
+export function pruneThumbsDir(
+  thumbDir: string,
+  options: { maxBytes?: number; maxAgeMs?: number; now?: number } = {},
+): { removedFiles: number; freedBytes: number } {
+  if (!thumbDir || !existsSync(thumbDir)) return { removedFiles: 0, freedBytes: 0 }
+  const maxBytes = options.maxBytes ?? 200 * 1024 * 1024
+  const maxAgeMs = options.maxAgeMs ?? 30 * 24 * 3600 * 1000
+  const now = options.now ?? Date.now()
+  const files: Array<{ path: string; size: number; mtimeMs: number }> = []
+  let entries: string[] = []
+  try {
+    entries = readdirSync(thumbDir)
+  } catch {
+    return { removedFiles: 0, freedBytes: 0 }
+  }
+  for (const name of entries) {
+    if (!name.endsWith('.jpg')) continue
+    const full = join(thumbDir, name)
+    try {
+      const st = statSync(full)
+      if (st.isFile()) files.push({ path: full, size: st.size, mtimeMs: st.mtimeMs })
+    } catch {
+      // 忽略并发移除的文件。
+    }
+  }
+  let removedFiles = 0
+  let freedBytes = 0
+  const alive: Array<{ path: string; size: number; mtimeMs: number }> = []
+  for (const f of files) {
+    if (maxAgeMs > 0 && now - f.mtimeMs > maxAgeMs) {
+      try {
+        rmSync(f.path, { force: true })
+        removedFiles += 1
+        freedBytes += f.size
+      } catch {
+        // 忽略删除失败。
+      }
+    } else {
+      alive.push(f)
+    }
+  }
+  let total = alive.reduce((sum, f) => sum + f.size, 0)
+  if (maxBytes >= 0 && total > maxBytes) {
+    alive.sort((a, b) => a.mtimeMs - b.mtimeMs)
+    for (const f of alive) {
+      if (total <= maxBytes) break
+      try {
+        rmSync(f.path, { force: true })
+        removedFiles += 1
+        freedBytes += f.size
+        total -= f.size
+      } catch {
+        // 忽略删除失败。
+      }
+    }
+  }
+  return { removedFiles, freedBytes }
+}
+
+/** 按需用 ffmpeg 生成并磁盘缓存 480px JPEG 缩略图；失败或无 ffmpeg 时返回 undefined 以回退原图。 */
+function ensureImageThumbnail(sourcePath: string, assetId: string): string | undefined {
+  const thumbDir = join(dirname(sourcePath), '.thumbs')
+  const safeId = assetId.replace(/[^a-zA-Z0-9_-]/g, '_')
+  const target = join(thumbDir, `${safeId}.jpg`)
+  if (existsSync(target)) return target
+  try {
+    mkdirSync(thumbDir, { recursive: true })
+    const res = spawnSync(
+      'ffmpeg',
+      ['-y', '-i', sourcePath, '-vf', "scale='min(480,iw)':-2", '-q:v', '4', '-frames:v', '1', target],
+      { stdio: 'ignore', timeout: 8_000 },
+    )
+    if (!res.error && res.status === 0 && existsSync(target)) {
+      pruneThumbsDir(thumbDir)
+      return target
+    }
+  } catch {
+    // 缩略图生成失败时静默回退原图，保证页面不破图。
+  }
+  return undefined
+}
+
+/** 输出素材文件内容，支持 HTTP Range 分段读取（视频/音频拖拽进度条）、轻量缩略图与点击下载。 */
 function sendAsset(
   api: StudioApi,
   req: IncomingMessage,
   res: ServerResponse,
   id: string,
   download: boolean,
+  thumb = false,
 ): void {
   const location = api.locateAsset(id)
   if (!location) {
     sendJson(res, 404, { error: '素材不存在或文件已丢失' })
     return
   }
+  let servePath = location.path
+  let serveMime = location.mime
+  if (
+    thumb &&
+    !download &&
+    (location.mime === 'image/png' || location.mime === 'image/jpeg' || location.mime === 'image/webp')
+  ) {
+    const thumbPath = ensureImageThumbnail(location.path, id)
+    if (thumbPath) {
+      servePath = thumbPath
+      serveMime = 'image/jpeg'
+    }
+  }
   let size: number
   try {
-    size = statSync(location.path).size
+    size = statSync(servePath).size
   } catch {
     sendJson(res, 404, { error: '素材不存在或文件已丢失' })
     return
   }
   const baseHeaders: Record<string, string | number> = {
-    'Content-Type': location.mime,
+    'Content-Type': serveMime,
     'Accept-Ranges': 'bytes',
     'Cache-Control': 'private, max-age=3600',
     'Content-Disposition': `${download ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(location.filename)}`,
@@ -116,13 +217,13 @@ function sendAsset(
       'Content-Range': `bytes ${start}-${end}/${size}`,
       'Content-Length': end - start + 1,
     })
-    const stream = createReadStream(location.path, { start, end })
+    const stream = createReadStream(servePath, { start, end })
     stream.on('error', () => res.destroy())
     stream.pipe(res)
     return
   }
   res.writeHead(200, { ...baseHeaders, 'Content-Length': size })
-  const stream = createReadStream(location.path)
+  const stream = createReadStream(servePath)
   stream.on('error', () => res.destroy())
   stream.pipe(res)
 }
@@ -235,6 +336,23 @@ export async function handleStudioApiRequest(
       return sendJson(res, 200, { deleted, total: ids.length, failed })
     }
 
+    if (pathname === '/studio-api/assets/stats' && method === 'GET') {
+      return sendJson(res, 200, { stats: api.assetStats?.() ?? {} })
+    }
+
+    if (pathname === '/studio-api/assets/cleanup' && method === 'POST') {
+      if (!api.cleanupAssets) throw new StudioRequestError(501, '当前服务不支持清理缓存')
+      const body = await readJsonBody(req)
+      return sendJson(
+        res,
+        200,
+        api.cleanupAssets({
+          clearThumbs: body.clearThumbs !== false,
+          clearRenderCache: body.clearRenderCache !== false,
+        }),
+      )
+    }
+
     if (pathname === '/studio-api/assets/upload' && method === 'POST') {
       const body = await readJsonBody(req)
       const filename = typeof body.filename === 'string' ? body.filename : ''
@@ -246,7 +364,7 @@ export async function handleStudioApiRequest(
     if (pathname === '/studio-api/asset' && method === 'GET') {
       const id = url.searchParams.get('id')?.trim() ?? ''
       if (!id) throw new StudioRequestError(400, '缺少素材 id')
-      return sendAsset(api, req, res, id, url.searchParams.get('download') === '1')
+      return sendAsset(api, req, res, id, url.searchParams.get('download') === '1', url.searchParams.get('thumb') === '1')
     }
 
     sendJson(res, 404, { error: `未知接口: ${method} ${pathname}` })

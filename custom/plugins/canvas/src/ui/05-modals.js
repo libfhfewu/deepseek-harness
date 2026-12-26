@@ -1333,11 +1333,13 @@ async function startExportFilm() {
   if (!state.project || state.rendering) return
   var ratio = q('renderRatio').value || state.project.ratio || '16:9'
   var resolution = q('renderResolution').value || '720P'
-  var transition = q('renderTransition').value === 'fade' ? 'fade' : 'none'
+  var rawTransition = q('renderTransition').value
+  var transition = rawTransition === 'xfade' ? 'xfade' : rawTransition === 'fade' ? 'fade' : 'none'
   var imageMotion = q('renderKenBurns') && q('renderKenBurns').checked ? 'kenburns' : 'none'
   var normalizeAudio = !q('renderLoudnorm') || Boolean(q('renderLoudnorm').checked)
   var duckBgm = !q('renderDuckBgm') || Boolean(q('renderDuckBgm').checked)
   var burnSubtitles = Boolean(q('renderSubtitles').checked)
+  var subtitleStyle = q('renderSubtitleStyle') ? q('renderSubtitleStyle').value || 'clean' : 'clean'
   var bgmAssetId = q('renderBgm').value || ''
   var bgmVolume = Math.min(1, Math.max(0.05, Number(q('renderBgmVolume').value || 20) / 100))
   q('renderModal').hidden = true
@@ -1356,6 +1358,7 @@ async function startExportFilm() {
         normalizeAudio: normalizeAudio,
         duckBgm: duckBgm,
         burnSubtitles: burnSubtitles,
+        subtitleStyle: subtitleStyle,
         bgmAssetId: bgmAssetId || undefined,
         bgmVolume: bgmAssetId ? bgmVolume : undefined,
         async: true,
@@ -1501,5 +1504,110 @@ async function redo() {
     toast('重做失败：' + error.message, true)
   } finally {
     state.history.busy = false
+  }
+}
+
+/* ---------- 跨项目全局角色库 ---------- */
+
+async function saveSubjectToLibrary(shot) {
+  var name = String(shot.text || '').trim()
+  if (!name) {
+    toast('请先填写主体名称再存入角色库', true)
+    return
+  }
+  try {
+    await api('/canvas-api/subjects', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: name,
+        appearance: String(shot.prompt || '').trim(),
+        refAssetIds: Array.isArray(shot.refAssetIds) ? shot.refAssetIds.slice(0, 3) : [],
+      }),
+    })
+    toast('已将「' + name + '」存入跨项目角色库')
+  } catch (error) {
+    toast('存入角色库失败：' + error.message, true)
+  }
+}
+
+async function openSubjectLibrary() {
+  q('subjectLibraryModal').hidden = false
+  await renderSubjectLibrary()
+}
+
+async function renderSubjectLibrary() {
+  var host = q('subjectLibraryList')
+  if (!host) return
+  host.textContent = ''
+  host.appendChild(el('p', 'plan-empty', '正在读取角色库…'))
+  try {
+    var payload = await api('/canvas-api/subjects')
+    var items = (payload && payload.items) || []
+    host.textContent = ''
+    if (!items.length) {
+      host.appendChild(el('p', 'plan-empty', '还没有保存的全局角色。在主体节点点击「存入角色库」即可跨项目复用。'))
+      return
+    }
+    items.forEach(function (item) {
+      var card = el('div', 'subject-lib-card')
+      var thumb = el('div', 'subject-lib-thumb')
+      var firstRef = item.refAssetIds && item.refAssetIds[0]
+      if (firstRef) {
+        var img = el('img')
+        img.src = thumbUrl(firstRef)
+        img.alt = item.name
+        thumb.appendChild(img)
+      } else {
+        thumb.textContent = '无图'
+      }
+      card.appendChild(thumb)
+      var info = el('div', 'subject-lib-info')
+      info.appendChild(el('strong', '', item.name + '（' + ((item.refAssetIds && item.refAssetIds.length) || 0) + ' 图）'))
+      info.appendChild(el('span', '', item.appearance || '暂无外观设定'))
+      card.appendChild(info)
+      var acts = el('div', 'subject-lib-actions')
+      var importBtn = el('button', 'primary', '导入画布')
+      importBtn.type = 'button'
+      importBtn.addEventListener('click', function () { importSubjectFromLibrary(item) })
+      var delBtn = el('button', 'ghost danger', '删除')
+      delBtn.type = 'button'
+      delBtn.addEventListener('click', function () { deleteSubjectFromLibrary(item) })
+      acts.appendChild(importBtn)
+      acts.appendChild(delBtn)
+      card.appendChild(acts)
+      host.appendChild(card)
+    })
+  } catch (error) {
+    host.textContent = ''
+    host.appendChild(el('p', 'plan-empty', '读取角色库失败：' + error.message))
+  }
+}
+
+async function importSubjectFromLibrary(item) {
+  if (!state.project) {
+    toast('请先新建或打开一个项目', true)
+    return
+  }
+  var rect = q('viewport').getBoundingClientRect()
+  var origin = toWorld(rect.left + rect.width / 2, rect.top + rect.height / 2)
+  var created = await createNodeAt('subject', origin.x - NODE_WIDTH / 2, origin.y - 120, {
+    text: item.name,
+    prompt: item.appearance || '',
+    refAssetIds: Array.isArray(item.refAssetIds) ? item.refAssetIds.slice(0, 3) : [],
+  })
+  if (created) {
+    q('subjectLibraryModal').hidden = true
+    toast('已导入角色「' + item.name + '」到当前画布')
+  }
+}
+
+async function deleteSubjectFromLibrary(item) {
+  if (!window.confirm('从全局角色库移除「' + item.name + '」？不会影响已导入的画布节点。')) return
+  try {
+    await api('/canvas-api/subjects?id=' + encodeURIComponent(item.id), { method: 'DELETE' })
+    toast('已移除角色预设')
+    await renderSubjectLibrary()
+  } catch (error) {
+    toast('删除角色预设失败：' + error.message, true)
   }
 }

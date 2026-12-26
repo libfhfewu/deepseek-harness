@@ -215,6 +215,10 @@ ${STUDIO_CSS}  </style>
         <button type="button" id="worksRefresh" class="ghost">刷新</button>
         <span class="hint" id="worksHint"></span>
       </div>
+      <div id="storageBar" class="storage-bar">
+        <span id="storageStatsText">正在统计磁盘占用…</span>
+        <button type="button" id="cleanupCacheBtn" class="chip">清理缓存</button>
+      </div>
       <div id="worksBatchBar" class="batch-bar" hidden>
         <span id="worksSelectedCount">已选 0 项</span>
         <button type="button" id="worksImportCanvasBtn" class="chip">导入到画布</button>

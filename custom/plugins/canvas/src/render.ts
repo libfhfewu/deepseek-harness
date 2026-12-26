@@ -18,14 +18,17 @@ export function resolveRenderSize(ratio?: string, resolution?: string): { width:
   return hd ? { width: 1920, height: 1080 } : { width: 1280, height: 720 }
 }
 
+/** 烧录字幕的 ASS 动效样式预设。 */
+export type SubtitleStylePreset = 'clean' | 'box' | 'highlight' | 'vertical'
+
 /** 渲染可选参数。 */
 export interface RenderOptions {
   /** 目标画幅比例，如 16:9 / 9:16 / 1:1 / 4:3 / 3:4。 */
   ratio?: string
   /** 输出清晰度：720P 或 1080P。 */
   resolution?: string
-  /** 镜头转场：none 或 fade（首尾 0.35s 淡入淡出）。 */
-  transition?: 'none' | 'fade'
+  /** 镜头转场：none（硬切）、fade（首尾黑场淡入淡出）或 xfade（真实交叉叠化）。 */
+  transition?: 'none' | 'fade' | 'xfade'
   /** 静态图片动态运镜：none（定格）或 kenburns（缓慢推拉/横移，零视频额度）。 */
   imageMotion?: 'none' | 'kenburns'
   /** 是否对含真实音频的音轨启用 loudnorm 响度均衡（默认 true）。 */
@@ -34,8 +37,10 @@ export interface RenderOptions {
   duckBgm?: boolean
   /** 片段级渲染缓存目录；传入后相同参数分片直接复用，跳过重复转码。 */
   cacheDir?: string
-  /** 是否把连线音频节点的台词生成 SRT 并烧录进画面。 */
+  /** 是否把连线音频节点的台词生成动效 ASS 字幕并烧录进画面（同时归档 SRT）。 */
   burnSubtitles?: boolean
+  /** ASS 动效字幕样式预设，默认 clean。 */
+  subtitleStyle?: SubtitleStylePreset
   /** 全局背景音乐（BGM）文件绝对路径。 */
   bgmPath?: string
   /** BGM 音量（0–1，默认 0.2）。 */
@@ -67,6 +72,62 @@ export function formatSrtTimestamp(seconds: number): string {
     `${String(hour).padStart(2, '0')}:${String(min).padStart(2, '0')}:` +
     `${String(sec).padStart(2, '0')},${String(ms).padStart(3, '0')}`
   )
+}
+
+/** 把秒数格式化为 ASS 时间戳 `H:MM:SS.cc`（厘秒精度）。 */
+export function formatAssTimestamp(seconds: number): string {
+  const safe = Math.max(0, Number.isFinite(seconds) ? seconds : 0)
+  const totalCs = Math.round(safe * 100)
+  const cs = totalCs % 100
+  const totalSec = Math.floor(totalCs / 100)
+  const sec = totalSec % 60
+  const totalMin = Math.floor(totalSec / 60)
+  const min = totalMin % 60
+  const hour = Math.floor(totalMin / 60)
+  return `${hour}:${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')}.${String(cs).padStart(2, '0')}`
+}
+
+/**
+ * 将字幕条目构建为带淡入淡出与安全区排版的标准 ASS 字幕文件。
+ * @param entries - 字幕条目列表。
+ * @param width - 成片宽度。
+ * @param height - 成片高度。
+ * @param preset - 样式预设：clean / box / highlight / vertical。
+ */
+export function buildAssContent(
+  entries: SrtEntry[],
+  width: number,
+  height: number,
+  preset: SubtitleStylePreset = 'clean',
+): string {
+  if (entries.length === 0) return ''
+  const isVertical = preset === 'vertical' || height > width
+  const fontSize = Math.round(Math.min(width, height) * (isVertical ? 0.056 : 0.048))
+  const marginV = Math.round(height * (isVertical ? 0.16 : 0.065))
+  const primary = preset === 'highlight' ? '&H005AC8FF' : '&H00FFFFFF'
+  const backColour = preset === 'box' ? '&H80000000' : '&H64000000'
+  const borderStyle = preset === 'box' ? 3 : 1
+  const outline = preset === 'box' ? 10 : preset === 'highlight' ? 3 : 2
+  const shadow = preset === 'box' ? 0 : 1
+  const header = [
+    '[Script Info]',
+    'ScriptType: v4.00+',
+    `PlayResX: ${width}`,
+    `PlayResY: ${height}`,
+    'ScaledBorderAndShadow: yes',
+    '',
+    '[V4+ Styles]',
+    'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
+    `Style: Default,Noto Sans CJK SC,${fontSize},${primary},&H00FFFFFF,&H00141413,${backColour},1,0,0,0,100,100,1,0,${borderStyle},${outline},${shadow},2,36,36,${marginV},1`,
+    '',
+    '[Events]',
+    'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
+  ]
+  const events = entries.map((entry) => {
+    const safeText = entry.text.replace(/[{}]/g, '').replace(/\r?\n/g, '\\N')
+    return `Dialogue: 0,${formatAssTimestamp(entry.startSec)},${formatAssTimestamp(entry.endSec)},Default,,0,0,0,,{\\fad(160,160)}${safeText}`
+  })
+  return `${header.join('\n')}\n${events.join('\n')}\n`
 }
 
 /** 按标点与换行将长台词拆分为适合单屏展示的短字幕分句。 */
@@ -193,6 +254,67 @@ export function buildBgmMixFilter(volume: number, duckBgm = true): string {
     `[1:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=${safeVol.toFixed(2)}[bgm];` +
     '[0:a][bgm]amix=inputs=2:duration=first:dropout_transition=2,aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo[a]'
   )
+}
+
+/**
+ * 清理指定缓存目录中超过保留时长或超出总容量上限的旧文件（按 mtimeMs LRU 淘汰）。
+ * @param dir - 缓存目录路径。
+ * @param options - 扩展名过滤、最大保留字节数（默认 500 MiB）与最大保留时长（默认 7 天）。
+ * @returns 删除的文件数与释放的字节数。
+ */
+export function pruneCacheDir(
+  dir: string,
+  options: { ext?: string; maxBytes?: number; maxAgeMs?: number; now?: number } = {},
+): { removedFiles: number; freedBytes: number } {
+  if (!dir || !existsSync(dir)) return { removedFiles: 0, freedBytes: 0 }
+  const ext = options.ext ?? '.mp4'
+  const maxBytes = options.maxBytes ?? 500 * 1024 * 1024
+  const maxAgeMs = options.maxAgeMs ?? 7 * 24 * 3600 * 1000
+  const now = options.now ?? Date.now()
+  const files: Array<{ path: string; size: number; mtimeMs: number }> = []
+  for (const name of safeReadDir(dir)) {
+    if (ext && !name.endsWith(ext)) continue
+    const full = join(dir, name)
+    try {
+      const st = statSync(full)
+      if (!st.isFile()) continue
+      files.push({ path: full, size: st.size, mtimeMs: st.mtimeMs })
+    } catch {
+      // 文件可能已被并发清理，跳过。
+    }
+  }
+  let removedFiles = 0
+  let freedBytes = 0
+  const alive: Array<{ path: string; size: number; mtimeMs: number }> = []
+  for (const file of files) {
+    if (maxAgeMs > 0 && now - file.mtimeMs > maxAgeMs) {
+      try {
+        rmSync(file.path, { force: true })
+        removedFiles += 1
+        freedBytes += file.size
+      } catch {
+        // 删除失败不阻断主流程。
+      }
+    } else {
+      alive.push(file)
+    }
+  }
+  let totalBytes = alive.reduce((sum, f) => sum + f.size, 0)
+  if (maxBytes >= 0 && totalBytes > maxBytes) {
+    alive.sort((a, b) => a.mtimeMs - b.mtimeMs)
+    for (const file of alive) {
+      if (totalBytes <= maxBytes) break
+      try {
+        rmSync(file.path, { force: true })
+        removedFiles += 1
+        freedBytes += file.size
+        totalBytes -= file.size
+      } catch {
+        // 删除失败不阻断主流程。
+      }
+    }
+  }
+  return { removedFiles, freedBytes }
 }
 
 /** 计算单个渲染分片的缓存键；任一素材或渲染参数变化都会失效。 */
@@ -381,6 +503,63 @@ export function buildAudioNormalizeSuffix(enabled: boolean, hasRealAudio: boolea
   return enabled && hasRealAudio ? ',loudnorm=I=-16:TP=-1.5:LRA=11' : ''
 }
 
+/** 按上限并发执行异步任务，并严格保持结果数组顺序。 */
+export async function runWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length)
+  let next = 0
+  const poolSize = Math.max(1, Math.min(Math.trunc(limit), items.length || 1))
+  const runners = Array.from({ length: poolSize }, async () => {
+    while (next < items.length) {
+      const current = next
+      next += 1
+      results[current] = await worker(items[current], current)
+    }
+  })
+  await Promise.all(runners)
+  return results
+}
+
+/**
+ * 构造多片段真实交叉叠化（`xfade` + `acrossfade`）的 FFmpeg `-filter_complex` 图。
+ * 自动钳制叠化时长不超过最短镜头的一半，避免偏移为负导致渲染失败。
+ * @param durations - 各片段实际时长（秒），至少需要 2 段。
+ * @param desiredFadeSec - 期望的叠化秒数，默认 0.4。
+ * @returns 滤镜图与输出标签；片段不足 2 段时返回 undefined。
+ */
+export function buildXfadeFilterGraph(
+  durations: number[],
+  desiredFadeSec = 0.4,
+): { filterComplex: string; videoLabel: string; audioLabel: string; fadeSec: number } | undefined {
+  if (durations.length < 2) return undefined
+  const minDur = Math.min(...durations.map((d) => (Number.isFinite(d) && d > 0 ? d : MIN_STILL_SECONDS)))
+  const fadeSec = Number(Math.max(0.1, Math.min(desiredFadeSec, minDur * 0.45)).toFixed(2))
+  const vSteps: string[] = []
+  const aSteps: string[] = []
+  let acc = durations[0]
+  let prevV = '[0:v]'
+  let prevA = '[0:a]'
+  for (let i = 1; i < durations.length; i += 1) {
+    const outV = i === durations.length - 1 ? '[xv]' : `[xv${i}]`
+    const outA = i === durations.length - 1 ? '[xa]' : `[xa${i}]`
+    const offset = Math.max(0, acc - fadeSec).toFixed(2)
+    vSteps.push(`${prevV}[${i}:v]xfade=transition=fade:duration=${fadeSec}:offset=${offset}${outV}`)
+    aSteps.push(`${prevA}[${i}:a]acrossfade=d=${fadeSec}:c1=tri:c2=tri${outA}`)
+    acc = Math.max(0, acc + durations[i] - fadeSec)
+    prevV = outV
+    prevA = outA
+  }
+  return {
+    filterComplex: `${vSteps.join(';')};${aSteps.join(';')}`,
+    videoLabel: '[xv]',
+    audioLabel: '[xa]',
+    fadeSec,
+  }
+}
+
 /**
  * 逐个镜头转码后按顺序拼成一条 mp4。
  *
@@ -400,30 +579,33 @@ export async function renderSegments(
   options: RenderOptions = {},
 ): Promise<RenderResult> {
   const { width, height } = resolveRenderSize(options.ratio, options.resolution)
-  const useFade = options.transition === 'fade'
+  const transitionMode = options.transition === 'xfade' ? 'xfade' : options.transition === 'fade' ? 'fade' : 'none'
+  const useFade = transitionMode === 'fade'
   const useKenBurns = options.imageMotion === 'kenburns'
   const normalizeAudio = options.normalizeAudio !== false
   const fadeDur = 0.35
   const dir = mkdtempSync(join(tmpdir(), 'dsh-canvas-render-'))
   try {
-    const parts: string[] = []
     const srtEntries: SrtEntry[] = []
     let cursorSec = 0
     let cachedSegments = 0
+    let completed = 0
     const cacheDir = options.cacheDir?.trim()
     if (cacheDir) mkdirSync(cacheDir, { recursive: true })
     const total = segments.length
     options.onProgress?.(0, total)
-    for (let index = 0; index < total; index += 1) {
+
+    const encoded = await runWithConcurrency(segments, 2, async (segment, index) => {
       if (options.signal?.aborted) throw new Error('已取消成片导出')
-      const segment = segments[index]
-      if (!segment) continue
       const output = join(dir, `part-${String(index + 1).padStart(3, '0')}.mp4`)
       const args: string[] = ['-y']
       const audioInfo = segment.audioPath ? probeMedia(bin, segment.audioPath) : undefined
       const videoInfo = segment.kind === 'video' ? probeMedia(bin, segment.path) : undefined
 
-      let targetDuration = Math.max(MIN_STILL_SECONDS, Number.isFinite(segment.duration) && segment.duration > 0 ? segment.duration : MIN_STILL_SECONDS)
+      let targetDuration = Math.max(
+        MIN_STILL_SECONDS,
+        Number.isFinite(segment.duration) && segment.duration > 0 ? segment.duration : MIN_STILL_SECONDS,
+      )
       if (segment.kind === 'image') {
         if (audioInfo?.duration && audioInfo.duration > targetDuration) {
           targetDuration = audioInfo.duration + 0.1
@@ -438,7 +620,7 @@ export async function renderSegments(
             height,
             targetDuration,
             imageMotion: useKenBurns ? 'kenburns' : 'none',
-            transition: useFade ? 'fade' : 'none',
+            transition: transitionMode === 'fade' ? 'fade' : 'none',
             normalizeAudio,
             variant: index,
           })
@@ -447,13 +629,9 @@ export async function renderSegments(
       if (cachedPart && existsSync(cachedPart)) {
         copyFileSync(cachedPart, output)
         cachedSegments += 1
-        parts.push(output)
-        if (segment.subtitleText && segment.subtitleText.trim()) {
-          srtEntries.push(...buildTimedSubtitleEntries(cursorSec, Math.max(0.5, targetDuration - 0.1), segment.subtitleText))
-        }
-        cursorSec += targetDuration
-        options.onProgress?.(index + 1, total)
-        continue
+        completed += 1
+        options.onProgress?.(completed, total)
+        return { output, duration: targetDuration, subtitleText: segment.subtitleText }
       }
       args.push('-i', segment.path)
 
@@ -522,35 +700,70 @@ export async function renderSegments(
       if (cachedPart) {
         try {
           copyFileSync(output, cachedPart)
+          if (cacheDir) pruneCacheDir(cacheDir, { ext: '.mp4' })
         } catch {
-          // 缓存写入失败不阻断本次成片导出。
+          // 缓存写入或清理失败不阻断本次成片导出。
         }
       }
-      parts.push(output)
-      if (segment.subtitleText && segment.subtitleText.trim()) {
-        srtEntries.push(...buildTimedSubtitleEntries(cursorSec, Math.max(0.5, targetDuration - 0.1), segment.subtitleText))
+      completed += 1
+      options.onProgress?.(completed, total)
+      return { output, duration: targetDuration, subtitleText: segment.subtitleText }
+    })
+
+    const parts = encoded.map((row) => row.output)
+    const durations = encoded.map((row) => row.duration)
+    const xfadeGraph = transitionMode === 'xfade' ? buildXfadeFilterGraph(durations, 0.4) : undefined
+    encoded.forEach((row, idx) => {
+      if (row.subtitleText && row.subtitleText.trim()) {
+        srtEntries.push(...buildTimedSubtitleEntries(cursorSec, Math.max(0.5, row.duration - 0.1), row.subtitleText))
       }
-      cursorSec += targetDuration
-      options.onProgress?.(index + 1, total)
-    }
+      cursorSec += idx > 0 && xfadeGraph ? Math.max(0, row.duration - xfadeGraph.fadeSec) : row.duration
+    })
 
     if (options.signal?.aborted) throw new Error('已取消成片导出')
-    const listPath = join(dir, 'list.txt')
-    writeFileSync(listPath, parts.map((part) => `file '${escapeConcatPath(part)}'`).join('\n'), 'utf8')
     let currentFilm = join(dir, 'film-concat.mp4')
-    await runFfmpeg(
-      bin,
-      ['-y', '-f', 'concat', '-safe', '0', '-i', listPath, '-c', 'copy', '-movflags', '+faststart', currentFilm],
-      options.signal,
-    )
+    if (xfadeGraph) {
+      const xfadeArgs = ['-y']
+      for (const part of parts) xfadeArgs.push('-i', part)
+      xfadeArgs.push(
+        '-filter_complex',
+        xfadeGraph.filterComplex,
+        '-map',
+        xfadeGraph.videoLabel,
+        '-map',
+        xfadeGraph.audioLabel,
+        '-c:v',
+        'libx264',
+        '-preset',
+        'veryfast',
+        '-crf',
+        '22',
+        '-c:a',
+        'aac',
+        '-b:a',
+        '128k',
+        '-movflags',
+        '+faststart',
+        currentFilm,
+      )
+      await runFfmpeg(bin, xfadeArgs, options.signal)
+    } else {
+      const listPath = join(dir, 'list.txt')
+      writeFileSync(listPath, parts.map((part) => `file '${escapeConcatPath(part)}'`).join('\n'), 'utf8')
+      await runFfmpeg(
+        bin,
+        ['-y', '-f', 'concat', '-safe', '0', '-i', listPath, '-c', 'copy', '-movflags', '+faststart', currentFilm],
+        options.signal,
+      )
+    }
 
     const srt = buildSrtContent(srtEntries)
     if (options.burnSubtitles && srt) {
-      const srtPath = join(dir, 'subs.srt')
-      writeFileSync(srtPath, srt, 'utf8')
+      const ass = buildAssContent(srtEntries, width, height, options.subtitleStyle ?? 'clean')
+      const assPath = join(dir, 'subs.ass')
+      writeFileSync(assPath, ass, 'utf8')
       const subbedFilm = join(dir, 'film-subbed.mp4')
-      const escaped = escapeSubtitlesFilterPath(srtPath)
-      const style = "FontSize=20,OutlineColour=&H000000&,BorderStyle=1,Outline=2,MarginV=24"
+      const escaped = escapeSubtitlesFilterPath(assPath)
       await runFfmpeg(
         bin,
         [
@@ -558,7 +771,7 @@ export async function renderSegments(
           '-i',
           currentFilm,
           '-vf',
-          `subtitles='${escaped}':charenc=UTF-8:force_style='${style}'`,
+          `ass='${escaped}'`,
           '-c:v',
           'libx264',
           '-preset',
@@ -687,6 +900,57 @@ export async function extractVideoLastFrame(bin: string, input: string): Promise
     return new Uint8Array(readFileSync(output))
   } catch {
     return extractVideoFrame(bin, input, 0)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+/**
+ * 抽取视频 15% / 50% / 85% 三个关键帧（各 512px 宽）横向拼接成 1 张 PNG，
+ * 供多模态模型一次评审开头/中段/结尾画质与一致性，较传视频流省 90%+ 视觉 Token。
+ * @param bin - ffmpeg 可执行文件路径或命令名。
+ * @param input - 视频文件路径。
+ * @returns 拼图 PNG 字节；视频过短或失败时回退单帧抽取。
+ */
+export async function extractVideoKeyframesGrid(bin: string, input: string): Promise<Uint8Array | undefined> {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-canvas-kf-'))
+  try {
+    const info = probeMedia(bin, input)
+    const dur = info.duration && info.duration > 0.6 ? info.duration : 3
+    const points = [0.15, 0.5, 0.85].map((ratio) => Math.max(0.05, Math.min(dur - 0.05, dur * ratio)))
+    const frames: string[] = []
+    for (let i = 0; i < points.length; i += 1) {
+      const out = join(dir, `f${i}.png`)
+      await runFfmpeg(bin, [
+        '-y',
+        '-ss',
+        points[i].toFixed(2),
+        '-i',
+        input,
+        '-frames:v',
+        '1',
+        '-vf',
+        'scale=512:288:force_original_aspect_ratio=decrease,pad=512:288:(ow-iw)/2:(oh-ih)/2:color=black',
+        out,
+      ])
+      frames.push(out)
+    }
+    const gridOut = join(dir, 'grid.png')
+    await runFfmpeg(bin, [
+      '-y',
+      '-i',
+      frames[0],
+      '-i',
+      frames[1],
+      '-i',
+      frames[2],
+      '-filter_complex',
+      'hstack=inputs=3',
+      gridOut,
+    ])
+    return new Uint8Array(readFileSync(gridOut))
+  } catch {
+    return extractVideoFrame(bin, input, 0.5)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

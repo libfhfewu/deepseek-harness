@@ -1,4 +1,6 @@
 import { Service, type Context } from '@deepseek-ai/cordis'
+import { existsSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import type { CredentialKey, CredentialRecord } from '@deepseek-ai/dsh-credentials'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type { AssetsService } from '../../assets/src/index.ts'
@@ -175,9 +177,93 @@ export class StudioService extends Service<StudioConfig> {
         const location = this.assets.locate(id)
         return location ? { path: location.path, mime: location.mime, filename: location.filename } : undefined
       },
+      assetStats: () => this.assetStorageStats(),
+      cleanupAssets: (opts: { clearThumbs?: boolean; clearRenderCache?: boolean }) => this.cleanupStorageCaches(opts),
       synthesizeSpeech: (input) => this.synthesizeSpeechToAsset(input),
       presets: () => this.presetsConfig,
     }
+  }
+
+  /** 扫描素材根目录下的全部缩略图与相邻画布渲染缓存目录。 */
+  private scanCacheDirs(): { thumbFiles: Array<{ path: string; size: number }>; renderFiles: Array<{ path: string; size: number }> } {
+    const thumbFiles: Array<{ path: string; size: number }> = []
+    const root = this.assets.store.storageRoot
+    if (existsSync(root)) {
+      for (const bucket of readdirSync(root)) {
+        const thumbDir = join(root, bucket, '.thumbs')
+        if (!existsSync(thumbDir)) continue
+        try {
+          for (const name of readdirSync(thumbDir)) {
+            if (!name.endsWith('.jpg')) continue
+            const full = join(thumbDir, name)
+            const st = statSync(full)
+            if (st.isFile()) thumbFiles.push({ path: full, size: st.size })
+          }
+        } catch {
+          // 跳过不可读分桶目录。
+        }
+      }
+    }
+    const renderFiles: Array<{ path: string; size: number }> = []
+    const renderCacheDir = join(dirname(root), 'canvas', 'render-cache')
+    if (existsSync(renderCacheDir)) {
+      try {
+        for (const name of readdirSync(renderCacheDir)) {
+          if (!name.endsWith('.mp4')) continue
+          const full = join(renderCacheDir, name)
+          const st = statSync(full)
+          if (st.isFile()) renderFiles.push({ path: full, size: st.size })
+        }
+      } catch {
+        // 跳过不可读渲染缓存目录。
+      }
+    }
+    return { thumbFiles, renderFiles }
+  }
+
+  /** 汇总素材库与衍生缓存磁盘占用，供作品页顶部展示。 */
+  private assetStorageStats(): {
+    total: number
+    bytes: number
+    byKind: Record<string, number>
+    thumbCount: number
+    thumbBytes: number
+    renderCacheCount: number
+    renderCacheBytes: number
+  } {
+    const base = this.assets.stats()
+    const { thumbFiles, renderFiles } = this.scanCacheDirs()
+    return {
+      ...base,
+      thumbCount: thumbFiles.length,
+      thumbBytes: thumbFiles.reduce((sum, f) => sum + f.size, 0),
+      renderCacheCount: renderFiles.length,
+      renderCacheBytes: renderFiles.reduce((sum, f) => sum + f.size, 0),
+    }
+  }
+
+  /** 清理缩略图与成片分片缓存（绝不删除原始素材文件）。 */
+  private cleanupStorageCaches(opts: { clearThumbs?: boolean; clearRenderCache?: boolean }): {
+    removedFiles: number
+    freedBytes: number
+  } {
+    const { thumbFiles, renderFiles } = this.scanCacheDirs()
+    const targets = [
+      ...(opts.clearThumbs !== false ? thumbFiles : []),
+      ...(opts.clearRenderCache !== false ? renderFiles : []),
+    ]
+    let removedFiles = 0
+    let freedBytes = 0
+    for (const file of targets) {
+      try {
+        rmSync(file.path, { force: true })
+        removedFiles += 1
+        freedBytes += file.size
+      } catch {
+        // 忽略并发移除文件。
+      }
+    }
+    return { removedFiles, freedBytes }
   }
 
   /** 读取系统设置里已保存的图片模型配置，密钥不出宿主。 */

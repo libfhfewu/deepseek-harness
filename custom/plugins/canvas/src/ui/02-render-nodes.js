@@ -254,7 +254,7 @@ function buildImageMedia(media, shot) {
     return
   }
   var image = el('img')
-  image.src = assetUrl(assetId)
+  image.src = thumbUrl(assetId)
   image.alt = nodeName(shot)
   image.loading = 'lazy'
   image.draggable = false
@@ -327,10 +327,10 @@ function buildTableMedia(media, shot) {
 function buildSubjectMedia(media, shot) {
   var card = el('div', 'subject-card')
   var avatar = el('div', 'subject-avatar')
-  var assetId = shot.refAssetIds[0] || shot.assetIds[0] || ''
+  var assetId = (shot.refAssetIds && shot.refAssetIds[0]) || shot.assetIds[0] || ''
   if (assetId) {
     var image = el('img')
-    image.src = assetUrl(assetId)
+    image.src = thumbUrl(assetId)
     image.alt = shot.text || '主体'
     avatar.appendChild(image)
   } else {
@@ -429,11 +429,154 @@ function buildBody(shot, type) {
   } else if (type === 'subject') {
     textField(body, shot, '主体名称', '例如：主角小满')
     promptField(body, shot, '外观设定', '服装、发型、材质等设定')
+    buildSubjectRefKit(body, shot)
   }
   buildRefs(body, shot)
   if (shot.error) body.appendChild(el('div', 'node-error', shot.error))
   body.appendChild(buildActions(shot, type))
   return body
+}
+
+/** 角色参考包（Master Reference Kit）：最多 3 张定妆参考图与一键应用到下游引用节点。 */
+function buildSubjectRefKit(parent, shot) {
+  var refs = Array.isArray(shot.refAssetIds) ? shot.refAssetIds.slice(0, 3) : []
+  var box = el('div', 'subject-refs')
+  box.appendChild(el('label', '', '角色参考包（' + refs.length + '/3 张定妆图）'))
+  var grid = el('div', 'subject-ref-grid')
+  refs.forEach(function (assetId, idx) {
+    var tile = el('div', 'subject-ref-thumb')
+    var img = el('img')
+    img.src = thumbUrl(assetId)
+    img.alt = (shot.text || '主体') + ' 参考图 ' + (idx + 1)
+    img.loading = 'lazy'
+    tile.appendChild(img)
+    var del = el('button', 'subject-ref-del', '×')
+    del.type = 'button'
+    del.title = '移除这张参考图'
+    del.setAttribute('aria-label', '移除参考图 ' + (idx + 1))
+    del.addEventListener('mousedown', function (event) { event.stopPropagation() })
+    del.addEventListener('click', function (event) {
+      event.stopPropagation()
+      var next = refs.filter(function (id) { return id !== assetId })
+      patchShot(shot.id, { refAssetIds: next }).then(function () {
+        renderNodes()
+        toast('已移除参考图')
+      })
+    })
+    tile.appendChild(del)
+    grid.appendChild(tile)
+  })
+  if (refs.length < 3) {
+    var fileInput = document.createElement('input')
+    fileInput.type = 'file'
+    fileInput.accept = 'image/*'
+    fileInput.hidden = true
+    fileInput.addEventListener('click', function (event) { event.stopPropagation() })
+    fileInput.addEventListener('change', function () {
+      var file = fileInput.files && fileInput.files[0]
+      if (!file) return
+      uploadSubjectRef(shot, file)
+      fileInput.value = ''
+    })
+    var addBtn = el('button', 'subject-ref-add', '＋ 传图')
+    addBtn.type = 'button'
+    addBtn.title = '上传定妆参考图（最多 3 张）'
+    addBtn.addEventListener('mousedown', function (event) { event.stopPropagation() })
+    addBtn.addEventListener('click', function (event) {
+      event.stopPropagation()
+      fileInput.click()
+    })
+    grid.appendChild(addBtn)
+    box.appendChild(fileInput)
+  }
+  box.appendChild(grid)
+
+  var actions = el('div', 'subject-ref-actions')
+  var applyBtn = el('button', 'ghost', '应用到下游镜头')
+  applyBtn.type = 'button'
+  applyBtn.addEventListener('mousedown', function (event) { event.stopPropagation() })
+  applyBtn.addEventListener('click', function (event) {
+    event.stopPropagation()
+    applySubjectToDownstream(shot)
+  })
+  actions.appendChild(applyBtn)
+  var saveLibBtn = el('button', 'ghost', '存入角色库')
+  saveLibBtn.type = 'button'
+  saveLibBtn.addEventListener('mousedown', function (event) { event.stopPropagation() })
+  saveLibBtn.addEventListener('click', function (event) {
+    event.stopPropagation()
+    if (typeof saveSubjectToLibrary === 'function') saveSubjectToLibrary(shot)
+  })
+  actions.appendChild(saveLibBtn)
+  box.appendChild(actions)
+  parent.appendChild(box)
+}
+
+/** 上传角色定妆图到素材库并追加到主体节点的 refAssetIds（上限 3 张）。 */
+async function uploadSubjectRef(shot, file) {
+  var current = Array.isArray(shot.refAssetIds) ? shot.refAssetIds.slice(0, 3) : []
+  if (current.length >= 3) {
+    toast('角色参考包最多支持 3 张定妆图', true)
+    return
+  }
+  try {
+    var dataUrl = await new Promise(function (resolve, reject) {
+      var reader = new FileReader()
+      reader.onload = function () { resolve(String(reader.result || '')) }
+      reader.onerror = function () { reject(new Error('读取图片失败')) }
+      reader.readAsDataURL(file)
+    })
+    var comma = dataUrl.indexOf(',')
+    var base64 = comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl
+    var res = await api('/studio-api/assets/upload', {
+      method: 'POST',
+      body: JSON.stringify({ filename: file.name || 'subject-ref.png', contentBase64: base64 }),
+    })
+    if (!res || !res.asset || !res.asset.id) throw new Error('上传未返回素材 ID')
+    var next = current.concat([res.asset.id]).slice(0, 3)
+    await patchShot(shot.id, { refAssetIds: next })
+    renderNodes()
+    toast('已添加定妆参考图（' + next.length + '/3）')
+  } catch (error) {
+    toast('上传参考图失败：' + error.message, true)
+  }
+}
+
+/** 将主体外观设定与定妆参考图一键同步到所有直接连线引用该主体的图片/视频下游节点。 */
+async function applySubjectToDownstream(subjectShot) {
+  var targets = state.shots.filter(function (row) {
+    var t = typeOf(row)
+    return row.refShotId === subjectShot.id && (t === 'image' || t === 'video')
+  })
+  if (!targets.length) {
+    toast('还没有下游图片/视频节点连接到这个主体', true)
+    return
+  }
+  var roleName = String(subjectShot.text || '').trim()
+  var appearance = String(subjectShot.prompt || '').trim()
+  var refs = Array.isArray(subjectShot.refAssetIds) ? subjectShot.refAssetIds.slice(0, 3) : []
+  var updated = 0
+  for (var i = 0; i < targets.length; i += 1) {
+    var target = targets[i]
+    var base = String(target.prompt || '').trim()
+    var prefixParts = []
+    if (roleName && base.indexOf(roleName) < 0) prefixParts.push('主角「' + roleName + '」')
+    if (appearance && base.indexOf(appearance) < 0) prefixParts.push(appearance)
+    var nextPrompt = prefixParts.concat(base ? [base] : []).join('，')
+    var mergedRefs = Array.isArray(target.refAssetIds) ? target.refAssetIds.slice() : []
+    refs.forEach(function (id) {
+      if (mergedRefs.indexOf(id) < 0) mergedRefs.push(id)
+    })
+    var patch = {}
+    if (nextPrompt && nextPrompt !== base) patch.prompt = nextPrompt
+    if (mergedRefs.length !== (target.refAssetIds || []).length) patch.refAssetIds = mergedRefs.slice(0, 24)
+    if (Object.keys(patch).length) {
+      await patchShot(target.id, patch)
+      updated += 1
+    }
+  }
+  renderNodes()
+  toast(updated ? '已将主体设定与参考图同步到 ' + updated + ' 个下游节点' : '下游节点已包含最新主体设定')
 }
 
 function promptField(parent, shot, label, placeholder) {

@@ -56,6 +56,7 @@ ${CANVAS_CSS}  </style>
             <button type="button" id="newProject">新建项目</button>
             <button type="button" id="renameProject">重命名当前项目</button>
             <button type="button" id="styleLockBtn">全局风格锁（画风统一）</button>
+            <button type="button" id="subjectLibraryBtn">角色库（跨项目复用）</button>
             <button type="button" id="exportSrtBtn">导出 SRT 字幕</button>
             <button type="button" id="exportProjectJson">导出项目备份（JSON）</button>
             <button type="button" id="importProjectJson">导入项目备份（JSON）</button>
@@ -84,6 +85,7 @@ ${CANVAS_CSS}  </style>
             <button type="button" id="retryAllFailed">重试全部失败节点</button>
             <button type="button" id="insertAsset">从素材库插入</button>
             <button type="button" id="autoLayout">自动整理排版</button>
+            <button type="button" id="tokenStatsBtn">查看省 Token 战绩</button>
             <button type="button" id="refreshStatus">刷新生成状态</button>
             <button type="button" id="deleteSelected" class="danger">删除选中节点</button>
           </div>
@@ -341,8 +343,9 @@ ${CANVAS_CSS}  </style>
           <label class="render-field">
             <span>镜头转场</span>
             <select id="renderTransition">
+              <option value="xfade" selected>交叉叠化（xfade 0.4s，推荐）</option>
+              <option value="fade">黑场淡入淡出（0.35s）</option>
               <option value="none">无转场（硬切）</option>
-              <option value="fade">淡入淡出（0.35s）</option>
             </select>
           </label>
           <label class="render-field">
@@ -364,9 +367,17 @@ ${CANVAS_CSS}  </style>
           <label class="plan-check render-full">
             <input type="checkbox" id="renderDuckBgm" checked /> BGM 人声智能闪避（有人声时自动压低背景音乐）
           </label>
-          <label class="plan-check render-full">
-            <input type="checkbox" id="renderSubtitles" /> 烧录台词字幕（使用连线音频节点正文生成 SRT）
-          </label>
+          <div class="render-full render-subtitle-row">
+            <label class="plan-check">
+              <input type="checkbox" id="renderSubtitles" /> 烧录 ASS 动效字幕（同时归档 SRT）
+            </label>
+            <select id="renderSubtitleStyle" title="字幕动效样式预设">
+              <option value="clean" selected>简约影视白字</option>
+              <option value="box">毛玻璃黑底条</option>
+              <option value="highlight">高亮金句风</option>
+              <option value="vertical">竖屏安全区排版</option>
+            </select>
+          </div>
         </div>
         <div class="modal-actions">
           <button type="button" id="renderClose" class="ghost">取消</button>
@@ -464,6 +475,16 @@ ${CANVAS_CSS}  </style>
           <button type="button" id="styleSaveBtn" class="ghost">仅保存</button>
           <button type="button" id="styleApplyAllBtn" class="primary">保存并应用到全画布</button>
           <button type="button" id="styleCloseBtn" class="ghost">关闭</button>
+        </div>
+      </div>
+    </div>
+    <div class="modal" id="subjectLibraryModal" hidden>
+      <div class="modal-card style-card">
+        <h3>跨项目角色库</h3>
+        <p class="drawer-note">在任意画布的主体节点点击「存入角色库」，即可在这里跨项目一键导入定妆照与外观设定。</p>
+        <div class="subject-lib-list" id="subjectLibraryList"></div>
+        <div class="modal-actions">
+          <button type="button" id="subjectLibraryClose" class="ghost">关闭</button>
         </div>
       </div>
     </div>

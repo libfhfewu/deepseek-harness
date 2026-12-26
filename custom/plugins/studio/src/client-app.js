@@ -793,7 +793,7 @@
       media.appendChild(audioWrap)
     } else {
       var image = el('img')
-      image.src = url
+      image.src = url + '&thumb=1'
       image.alt = asset.title || '作品'
       image.loading = 'lazy'
       image.addEventListener('click', function () { openViewer(asset) })
@@ -867,7 +867,43 @@
 
   /* ---------- 作品列表（分页 / 批量删除 / 批量导入画布） ---------- */
 
+  async function loadStorageStats() {
+    var box = q('storageStatsText')
+    if (!box) return
+    try {
+      var payload = await api('/studio-api/assets/stats')
+      var st = (payload && payload.stats) || {}
+      var baseBytes = st.bytes || 0
+      var thumbBytes = st.thumbBytes || 0
+      var renderBytes = st.renderCacheBytes || 0
+      var cacheTotal = thumbBytes + renderBytes
+      box.textContent =
+        '素材库：' + (st.total || 0) + ' 份（' + fmtBytes(baseBytes) + '） · 可清理衍生缓存：' +
+        fmtBytes(cacheTotal) + '（缩略图 ' + (st.thumbCount || 0) + ' 张 / 分片缓存 ' + (st.renderCacheCount || 0) + ' 段）'
+    } catch (error) {
+      box.textContent = '统计磁盘占用失败：' + error.message
+    }
+  }
+
+  async function cleanupStorageCache() {
+    var btn = q('cleanupCacheBtn')
+    if (btn) btn.disabled = true
+    try {
+      var res = await api('/studio-api/assets/cleanup', {
+        method: 'POST',
+        body: JSON.stringify({ clearThumbs: true, clearRenderCache: true }),
+      })
+      toast('已清理 ' + (res.removedFiles || 0) + ' 个缓存文件，释放 ' + fmtBytes(res.freedBytes || 0))
+      await loadStorageStats()
+    } catch (error) {
+      toast('清理缓存失败：' + error.message, true)
+    } finally {
+      if (btn) btn.disabled = false
+    }
+  }
+
   async function loadWorks(append) {
+    if (!append) loadStorageStats()
     if (state.worksLoading) return
     state.worksLoading = true
     var hint = q('worksHint')
@@ -1218,6 +1254,7 @@
       }
     })
     q('worksRefresh').addEventListener('click', function () { loadWorks(false) })
+    if (q('cleanupCacheBtn')) q('cleanupCacheBtn').addEventListener('click', cleanupStorageCache)
     if (q('worksMoreBtn')) q('worksMoreBtn').addEventListener('click', function () { loadWorks(true) })
     if (q('worksSelectAllBtn')) {
       q('worksSelectAllBtn').addEventListener('click', function () {
