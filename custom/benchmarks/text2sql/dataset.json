@@ -1,120 +1,58 @@
 {
   "domain": "text2sql",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "train": [
-    {
-      "id": "t2s-train-01",
-      "split": "train",
-      "question": "统计所有有效成交（paid）订单的总数。",
-      "goldSql": "SELECT COUNT(*) AS paid_count FROM orders WHERE status = 'paid'",
-      "expectedSteps": 2,
-      "tags": ["filter", "aggregation"]
-    },
-    {
-      "id": "t2s-train-02",
-      "split": "train",
-      "question": "列出所有库存为 0 的商品名称与分类，按 id 升序排列。",
-      "goldSql": "SELECT name, category FROM products WHERE stock = 0 ORDER BY id ASC",
-      "expectedSteps": 2,
-      "tags": ["filter", "sort"]
-    },
-    {
-      "id": "t2s-train-03",
-      "split": "train",
-      "question": "统计每个城市的客户数量，按客户数量降序、城市名升序排列。",
-      "goldSql": "SELECT city, COUNT(*) AS customer_count FROM customers GROUP BY city ORDER BY customer_count DESC, city ASC",
-      "expectedSteps": 2,
-      "tags": ["group_by", "sort"]
-    },
-    {
-      "id": "t2s-train-04",
-      "split": "train",
-      "question": "计算所有已支付订单的优惠券总金额（coupon_amount 为 NULL 视为 0）。",
-      "goldSql": "SELECT COALESCE(SUM(COALESCE(coupon_amount, 0)), 0) AS total_coupon FROM orders WHERE status = 'paid'",
-      "expectedSteps": 2,
-      "tags": ["null_guard", "aggregation"]
-    },
-    {
-      "id": "t2s-train-05",
-      "split": "train",
-      "question": "列出从未下过已支付（paid）订单的客户姓名。",
-      "goldSql": "SELECT name FROM customers WHERE id NOT IN (SELECT customer_id FROM orders WHERE status = 'paid') ORDER BY id ASC",
-      "expectedSteps": 3,
-      "tags": ["subquery", "anti_join"]
-    },
-    {
-      "id": "t2s-train-06",
-      "split": "train",
-      "question": "统计每个商品分类在已支付订单中的销售总件数，按件数降序排列。",
-      "goldSql": "SELECT p.category, SUM(oi.quantity) AS total_qty FROM order_items oi JOIN orders o ON o.id = oi.order_id JOIN products p ON p.id = oi.product_id WHERE o.status = 'paid' GROUP BY p.category ORDER BY total_qty DESC",
-      "expectedSteps": 3,
-      "tags": ["join", "group_by"]
-    },
-    {
-      "id": "t2s-train-07",
-      "split": "train",
-      "question": "查询 2026 年 5 月已支付订单的 id 与下单客户姓名，按订单 id 升序排列。",
-      "goldSql": "SELECT o.id, c.name FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.status = 'paid' AND o.ordered_at >= '2026-05-01' AND o.ordered_at < '2026-06-01' ORDER BY o.id ASC",
-      "expectedSteps": 3,
-      "tags": ["date_filter", "join"]
-    },
-    {
-      "id": "t2s-train-08",
-      "split": "train",
-      "question": "列出发生过退款的订单 id、退款金额和客户姓名，按退款金额降序排列。",
-      "goldSql": "SELECT r.order_id, r.amount, c.name FROM refunds r JOIN orders o ON o.id = r.order_id JOIN customers c ON c.id = o.customer_id ORDER BY r.amount DESC",
-      "expectedSteps": 3,
-      "tags": ["join", "refund"]
-    }
+    { "id": "t2s-train-01", "split": "train", "question": "统计所有有效成交（paid）订单的总数。", "goldSql": "SELECT COUNT(*) AS paid_count FROM orders WHERE status = 'paid'", "expectedSteps": 2, "tags": ["filter", "aggregation"] },
+    { "id": "t2s-train-02", "split": "train", "question": "列出所有库存为 0 的商品名称与分类，按 id 升序排列。", "goldSql": "SELECT name, category FROM products WHERE stock = 0 ORDER BY id ASC", "expectedSteps": 2, "tags": ["filter", "sort"] },
+    { "id": "t2s-train-03", "split": "train", "question": "统计每个城市的客户数量，按客户数量降序、城市名升序排列。", "goldSql": "SELECT city, COUNT(*) AS customer_count FROM customers GROUP BY city ORDER BY customer_count DESC, city ASC", "expectedSteps": 2, "tags": ["group_by", "sort"] },
+    { "id": "t2s-train-04", "split": "train", "question": "计算所有已支付订单的优惠券总金额（coupon_amount 为 NULL 视为 0）。", "goldSql": "SELECT COALESCE(SUM(COALESCE(coupon_amount, 0)), 0) AS total_coupon FROM orders WHERE status = 'paid'", "expectedSteps": 2, "tags": ["null_guard", "aggregation"] },
+    { "id": "t2s-train-05", "split": "train", "question": "列出从未下过已支付（paid）订单的客户姓名。", "goldSql": "SELECT name FROM customers WHERE id NOT IN (SELECT customer_id FROM orders WHERE status = 'paid') ORDER BY id ASC", "expectedSteps": 3, "tags": ["subquery", "anti_join"] },
+    { "id": "t2s-train-06", "split": "train", "question": "统计每个商品分类在已支付订单中的销售总件数，按件数降序排列。", "goldSql": "SELECT p.category, SUM(oi.quantity) AS total_qty FROM order_items oi JOIN orders o ON o.id = oi.order_id JOIN products p ON p.id = oi.product_id WHERE o.status = 'paid' GROUP BY p.category ORDER BY total_qty DESC", "expectedSteps": 3, "tags": ["join", "group_by"] },
+    { "id": "t2s-train-07", "split": "train", "question": "查询 2026 年 5 月已支付订单的 id 与下单客户姓名，按订单 id 升序排列。", "goldSql": "SELECT o.id, c.name FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.status = 'paid' AND o.ordered_at >= '2026-05-01' AND o.ordered_at < '2026-06-01' ORDER BY o.id ASC", "expectedSteps": 3, "tags": ["date_filter", "join"] },
+    { "id": "t2s-train-08", "split": "train", "question": "列出发生过退款的订单 id、退款金额和客户姓名，按退款金额降序排列。", "goldSql": "SELECT r.order_id, r.amount, c.name FROM refunds r JOIN orders o ON o.id = r.order_id JOIN customers c ON c.id = o.customer_id ORDER BY r.amount DESC", "expectedSteps": 3, "tags": ["join", "refund"] },
+    { "id": "t2s-train-09", "split": "train", "question": "列出所有 VIP 客户的姓名与所在城市，按 id 升序排列。", "goldSql": "SELECT name, city FROM customers WHERE tier = 'vip' ORDER BY id ASC", "expectedSteps": 2, "tags": ["filter", "sort"] },
+    { "id": "t2s-train-10", "split": "train", "question": "统计每种订单状态（status）的订单数量，按 status 升序排列。", "goldSql": "SELECT status, COUNT(*) AS cnt FROM orders GROUP BY status ORDER BY status ASC", "expectedSteps": 2, "tags": ["group_by"] },
+    { "id": "t2s-train-11", "split": "train", "question": "查询单价高于 400 元的商品名称与单价，按单价降序、id 升序排列。", "goldSql": "SELECT name, unit_price FROM products WHERE unit_price > 400 ORDER BY unit_price DESC, id ASC", "expectedSteps": 2, "tags": ["filter", "sort"] },
+    { "id": "t2s-train-12", "split": "train", "question": "使用 LEFT JOIN 统计每位客户的已支付订单数（没有已支付订单显示 0），返回 name 和 paid_cnt，按 customer id 升序。", "goldSql": "SELECT c.name, COUNT(o.id) AS paid_cnt FROM customers c LEFT JOIN orders o ON o.customer_id = c.id AND o.status = 'paid' GROUP BY c.id, c.name ORDER BY c.id ASC", "expectedSteps": 3, "tags": ["left_join", "null_guard"] },
+    { "id": "t2s-train-13", "split": "train", "question": "查询商品总数与库存总件数。", "goldSql": "SELECT COUNT(*) AS product_cnt, SUM(stock) AS total_stock FROM products", "expectedSteps": 2, "tags": ["aggregation"] },
+    { "id": "t2s-train-14", "split": "train", "question": "查询上海客户的姓名，按 id 升序排列。", "goldSql": "SELECT name FROM customers WHERE city = '上海' ORDER BY id ASC", "expectedSteps": 2, "tags": ["filter"] },
+    { "id": "t2s-train-15", "split": "train", "question": "统计每个商品分类的商品数量与总库存，按分类升序排列。", "goldSql": "SELECT category, COUNT(*) AS cnt, SUM(stock) AS stock_sum FROM products GROUP BY category ORDER BY category ASC", "expectedSteps": 2, "tags": ["group_by", "aggregation"] },
+    { "id": "t2s-train-16", "split": "train", "question": "列出所有已取消（cancelled）订单的 id 与下单日期，按 id 升序。", "goldSql": "SELECT id, ordered_at FROM orders WHERE status = 'cancelled' ORDER BY id ASC", "expectedSteps": 2, "tags": ["filter"] },
+    { "id": "t2s-train-17", "split": "train", "question": "查询所有使用过优惠券（coupon_amount 不为空且大于 0）的订单 id 和优惠金额，按 id 升序。", "goldSql": "SELECT id, coupon_amount FROM orders WHERE coupon_amount IS NOT NULL AND coupon_amount > 0 ORDER BY id ASC", "expectedSteps": 2, "tags": ["null_guard", "filter"] },
+    { "id": "t2s-train-18", "split": "train", "question": "查询单价最低的 2 个商品名称和单价，按单价升序、id 升序。", "goldSql": "SELECT name, unit_price FROM products ORDER BY unit_price ASC, id ASC LIMIT 2", "expectedSteps": 2, "tags": ["top_k", "sort"] },
+    { "id": "t2s-train-19", "split": "train", "question": "查询所有客户来自哪些不重复的城市，按城市名升序。", "goldSql": "SELECT DISTINCT city FROM customers ORDER BY city ASC", "expectedSteps": 2, "tags": ["distinct"] },
+    { "id": "t2s-train-20", "split": "train", "question": "统计 2026 年 4 月全部订单数量（不限状态）。", "goldSql": "SELECT COUNT(*) AS apr_orders FROM orders WHERE ordered_at >= '2026-04-01' AND ordered_at < '2026-05-01'", "expectedSteps": 2, "tags": ["date_filter"] },
+    { "id": "t2s-train-21", "split": "train", "question": "列出每条退款记录的退款原因和金额，按退款日期升序。", "goldSql": "SELECT reason, amount FROM refunds ORDER BY refunded_at ASC", "expectedSteps": 2, "tags": ["refund", "sort"] },
+    { "id": "t2s-train-22", "split": "train", "question": "统计订单明细表中的总记录数与商品总件数。", "goldSql": "SELECT COUNT(*) AS item_rows, SUM(quantity) AS total_qty FROM order_items", "expectedSteps": 2, "tags": ["aggregation"] },
+    { "id": "t2s-train-23", "split": "train", "question": "查询库存少于 15 件的商品名称与库存，按库存升序、id 升序。", "goldSql": "SELECT name, stock FROM products WHERE stock < 15 ORDER BY stock ASC, id ASC", "expectedSteps": 2, "tags": ["filter", "sort"] },
+    { "id": "t2s-train-24", "split": "train", "question": "查询 2026 年 2 月及之后注册的客户姓名与注册日期，按日期升序。", "goldSql": "SELECT name, created_at FROM customers WHERE created_at >= '2026-02-01' ORDER BY created_at ASC", "expectedSteps": 2, "tags": ["date_filter"] },
+    { "id": "t2s-train-25", "split": "train", "question": "统计已支付订单中使用优惠券的订单数量。", "goldSql": "SELECT COUNT(*) AS coupon_paid_cnt FROM orders WHERE status = 'paid' AND coupon_amount IS NOT NULL AND coupon_amount > 0", "expectedSteps": 2, "tags": ["null_guard", "filter"] },
+    { "id": "t2s-train-26", "split": "train", "question": "查询每个订单包含的明细行数，按 order_id 升序排列。", "goldSql": "SELECT order_id, COUNT(*) AS line_cnt FROM order_items GROUP BY order_id ORDER BY order_id ASC", "expectedSteps": 2, "tags": ["group_by"] },
+    { "id": "t2s-train-27", "split": "train", "question": "找出至少有 2 条商品明细的订单 id。", "goldSql": "SELECT order_id FROM order_items GROUP BY order_id HAVING COUNT(*) >= 2 ORDER BY order_id ASC", "expectedSteps": 2, "tags": ["having"] },
+    { "id": "t2s-train-28", "split": "train", "question": "统计数码分类下所有商品的平均单价（保留 2 位小数）。", "goldSql": "SELECT ROUND(AVG(unit_price), 2) AS avg_digital_price FROM products WHERE category = '数码'", "expectedSteps": 2, "tags": ["filter", "aggregation"] },
+    { "id": "t2s-train-29", "split": "train", "question": "查询所有普通（regular）客户的姓名与所在城市，按 id 升序。", "goldSql": "SELECT name, city FROM customers WHERE tier = 'regular' ORDER BY id ASC", "expectedSteps": 2, "tags": ["filter"] },
+    { "id": "t2s-train-30", "split": "train", "question": "查询所有商品的总货值（unit_price * stock 之和）。", "goldSql": "SELECT ROUND(SUM(unit_price * stock), 2) AS total_inventory_value FROM products", "expectedSteps": 2, "tags": ["aggregation"] }
   ],
   "hidden_val": [
-    {
-      "id": "t2s-val-01",
-      "split": "hidden_val",
-      "question": "统计每个等级（tier）的客户人数，按 tier 升序排列。",
-      "goldSql": "SELECT tier, COUNT(*) AS cnt FROM customers GROUP BY tier ORDER BY tier ASC",
-      "expectedSteps": 2,
-      "tags": ["group_by"]
-    },
-    {
-      "id": "t2s-val-02",
-      "split": "hidden_val",
-      "question": "计算每个已支付订单的商品总额（未扣优惠券与退款），按订单 id 升序返回 order_id 和 gross_amount。",
-      "goldSql": "SELECT o.id AS order_id, SUM(oi.quantity * oi.unit_price) AS gross_amount FROM orders o JOIN order_items oi ON oi.order_id = o.id WHERE o.status = 'paid' GROUP BY o.id ORDER BY o.id ASC",
-      "expectedSteps": 3,
-      "tags": ["join", "aggregation"]
-    },
-    {
-      "id": "t2s-val-03",
-      "split": "hidden_val",
-      "question": "找出累计已支付订单数量不少于 2 笔的客户姓名与订单数。",
-      "goldSql": "SELECT c.name, COUNT(*) AS paid_orders FROM customers c JOIN orders o ON o.customer_id = c.id WHERE o.status = 'paid' GROUP BY c.id, c.name HAVING COUNT(*) >= 2 ORDER BY paid_orders DESC, c.id ASC",
-      "expectedSteps": 3,
-      "tags": ["having", "group_by"]
-    },
-    {
-      "id": "t2s-val-04",
-      "split": "hidden_val",
-      "question": "查询退款总金额（全部 refunds 记录之和）。",
-      "goldSql": "SELECT COALESCE(SUM(amount), 0) AS total_refund FROM refunds",
-      "expectedSteps": 2,
-      "tags": ["null_guard", "refund"]
-    },
-    {
-      "id": "t2s-val-05",
-      "split": "hidden_val",
-      "question": "计算全部已支付订单在扣除优惠券与退款后的净收入总额 net_revenue。",
-      "goldSql": "SELECT ROUND(SUM(oi.gross - COALESCE(o.coupon_amount, 0) - COALESCE(r.refund_amt, 0)), 2) AS net_revenue FROM orders o JOIN (SELECT order_id, SUM(quantity * unit_price) AS gross FROM order_items GROUP BY order_id) oi ON oi.order_id = o.id LEFT JOIN (SELECT order_id, SUM(amount) AS refund_amt FROM refunds GROUP BY order_id) r ON r.order_id = o.id WHERE o.status = 'paid'",
-      "expectedSteps": 4,
-      "tags": ["subquery", "null_guard", "refund"]
-    },
-    {
-      "id": "t2s-val-06",
-      "split": "hidden_val",
-      "question": "列出已支付订单中商品销量最高的商品名称和总销售件数。",
-      "goldSql": "SELECT p.name, SUM(oi.quantity) AS total_qty FROM order_items oi JOIN orders o ON o.id = oi.order_id JOIN products p ON p.id = oi.product_id WHERE o.status = 'paid' GROUP BY p.id, p.name ORDER BY total_qty DESC, p.id ASC LIMIT 1",
-      "expectedSteps": 3,
-      "tags": ["join", "top_k"]
-    }
+    { "id": "t2s-val-01", "split": "hidden_val", "question": "统计每个等级（tier）的客户人数，按 tier 升序排列。", "goldSql": "SELECT tier, COUNT(*) AS cnt FROM customers GROUP BY tier ORDER BY tier ASC", "expectedSteps": 2, "tags": ["group_by"] },
+    { "id": "t2s-val-02", "split": "hidden_val", "question": "计算每个已支付订单的商品总额（未扣优惠券与退款），按订单 id 升序返回 order_id 和 gross_amount。", "goldSql": "SELECT o.id AS order_id, SUM(oi.quantity * oi.unit_price) AS gross_amount FROM orders o JOIN order_items oi ON oi.order_id = o.id WHERE o.status = 'paid' GROUP BY o.id ORDER BY o.id ASC", "expectedSteps": 3, "tags": ["join", "aggregation"] },
+    { "id": "t2s-val-03", "split": "hidden_val", "question": "找出累计已支付订单数量不少于 2 笔的客户姓名与订单数。", "goldSql": "SELECT c.name, COUNT(*) AS paid_orders FROM customers c JOIN orders o ON o.customer_id = c.id WHERE o.status = 'paid' GROUP BY c.id, c.name HAVING COUNT(*) >= 2 ORDER BY paid_orders DESC, c.id ASC", "expectedSteps": 3, "tags": ["having", "group_by"] },
+    { "id": "t2s-val-04", "split": "hidden_val", "question": "查询退款总金额（全部 refunds 记录之和）。", "goldSql": "SELECT COALESCE(SUM(amount), 0) AS total_refund FROM refunds", "expectedSteps": 2, "tags": ["null_guard", "refund"] },
+    { "id": "t2s-val-05", "split": "hidden_val", "question": "计算全部已支付订单在扣除优惠券与退款后的净收入总额 net_revenue。", "goldSql": "SELECT ROUND(SUM(oi.gross - COALESCE(o.coupon_amount, 0) - COALESCE(r.refund_amt, 0)), 2) AS net_revenue FROM orders o JOIN (SELECT order_id, SUM(quantity * unit_price) AS gross FROM order_items GROUP BY order_id) oi ON oi.order_id = o.id LEFT JOIN (SELECT order_id, SUM(amount) AS refund_amt FROM refunds GROUP BY order_id) r ON r.order_id = o.id WHERE o.status = 'paid'", "expectedSteps": 4, "tags": ["subquery", "null_guard", "refund"] },
+    { "id": "t2s-val-06", "split": "hidden_val", "question": "列出已支付订单中商品销量最高的商品名称和总销售件数。", "goldSql": "SELECT p.name, SUM(oi.quantity) AS total_qty FROM order_items oi JOIN orders o ON o.id = oi.order_id JOIN products p ON p.id = oi.product_id WHERE o.status = 'paid' GROUP BY p.id, p.name ORDER BY total_qty DESC, p.id ASC LIMIT 1", "expectedSteps": 3, "tags": ["join", "top_k"] },
+    { "id": "t2s-val-07", "split": "hidden_val", "question": "统计每个商品分类的商品均价（保留 2 位小数），按 category 升序排列。", "goldSql": "SELECT category, ROUND(AVG(unit_price), 2) AS avg_price FROM products GROUP BY category ORDER BY category ASC", "expectedSteps": 2, "tags": ["group_by", "aggregation"] },
+    { "id": "t2s-val-08", "split": "hidden_val", "question": "查询每个客户的总退款金额（未退款客户不返回），按客户总退款降序排列，返回 name 与 refund_total。", "goldSql": "SELECT c.name, SUM(r.amount) AS refund_total FROM refunds r JOIN orders o ON o.id = r.order_id JOIN customers c ON c.id = o.customer_id GROUP BY c.id, c.name ORDER BY refund_total DESC, c.id ASC", "expectedSteps": 3, "tags": ["join", "refund", "group_by"] },
+    { "id": "t2s-val-09", "split": "hidden_val", "question": "查询从未产生过订单明细被售出的商品名称（按当前库存检查：若均被售出则返回空集）。", "goldSql": "SELECT name FROM products WHERE id NOT IN (SELECT DISTINCT product_id FROM order_items) ORDER BY id ASC", "expectedSteps": 3, "tags": ["anti_join", "subquery"] },
+    { "id": "t2s-val-10", "split": "hidden_val", "question": "统计每个城市客户的已支付订单总数，按订单总数降序、城市升序。", "goldSql": "SELECT c.city, COUNT(o.id) AS paid_cnt FROM customers c LEFT JOIN orders o ON o.customer_id = c.id AND o.status = 'paid' GROUP BY c.city ORDER BY paid_cnt DESC, c.city ASC", "expectedSteps": 3, "tags": ["left_join", "group_by"] },
+    { "id": "t2s-val-11", "split": "hidden_val", "question": "查询已支付订单的商品总金额（不扣优惠券与退款）。", "goldSql": "SELECT ROUND(SUM(oi.quantity * oi.unit_price), 2) AS total_gross FROM order_items oi JOIN orders o ON o.id = oi.order_id WHERE o.status = 'paid'", "expectedSteps": 3, "tags": ["join", "aggregation"] },
+    { "id": "t2s-val-12", "split": "hidden_val", "question": "查询每个商品在已支付订单中的销售额（quantity * unit_price），按销售额降序、商品 id 升序排列。", "goldSql": "SELECT p.name, ROUND(SUM(oi.quantity * oi.unit_price), 2) AS sales FROM order_items oi JOIN orders o ON o.id = oi.order_id JOIN products p ON p.id = oi.product_id WHERE o.status = 'paid' GROUP BY p.id, p.name ORDER BY sales DESC, p.id ASC", "expectedSteps": 3, "tags": ["join", "group_by"] },
+    { "id": "t2s-val-13", "split": "hidden_val", "question": "统计每个等级（tier）的已支付订单商品总额，按 tier 升序。", "goldSql": "SELECT c.tier, ROUND(SUM(oi.quantity * oi.unit_price), 2) AS tier_gross FROM customers c JOIN orders o ON o.customer_id = c.id JOIN order_items oi ON oi.order_id = o.id WHERE o.status = 'paid' GROUP BY c.tier ORDER BY c.tier ASC", "expectedSteps": 3, "tags": ["join", "group_by"] },
+    { "id": "t2s-val-14", "split": "hidden_val", "question": "查询最高单价的商品名称、分类和单价。", "goldSql": "SELECT name, category, unit_price FROM products ORDER BY unit_price DESC, id ASC LIMIT 1", "expectedSteps": 2, "tags": ["top_k"] },
+    { "id": "t2s-val-15", "split": "hidden_val", "question": "查询 2026 年 6 月已支付订单数量。", "goldSql": "SELECT COUNT(*) AS jun_paid FROM orders WHERE status = 'paid' AND ordered_at >= '2026-06-01' AND ordered_at < '2026-07-01'", "expectedSteps": 2, "tags": ["date_filter"] },
+    { "id": "t2s-val-16", "split": "hidden_val", "question": "统计有待支付（pending）订单的客户姓名。", "goldSql": "SELECT DISTINCT c.name FROM customers c JOIN orders o ON o.customer_id = c.id WHERE o.status = 'pending' ORDER BY c.name ASC", "expectedSteps": 3, "tags": ["join", "distinct"] },
+    { "id": "t2s-val-17", "split": "hidden_val", "question": "使用 CTE 计算每个已支付订单的净额并筛选出净额大于 500 的订单 id。", "goldSql": "WITH order_net AS (SELECT o.id, SUM(oi.quantity * oi.unit_price) - COALESCE(o.coupon_amount, 0) - COALESCE((SELECT SUM(r.amount) FROM refunds r WHERE r.order_id = o.id), 0) AS net FROM orders o JOIN order_items oi ON oi.order_id = o.id WHERE o.status = 'paid' GROUP BY o.id) SELECT id FROM order_net WHERE net > 500 ORDER BY id ASC", "expectedSteps": 4, "tags": ["cte", "refund", "null_guard"] },
+    { "id": "t2s-val-18", "split": "hidden_val", "question": "使用窗口函数按单价从高到低给商品排名，返回 name、unit_price 和 price_rank（按排名升序、id 升序）。", "goldSql": "SELECT name, unit_price, RANK() OVER (ORDER BY unit_price DESC) AS price_rank FROM products ORDER BY price_rank ASC, id ASC", "expectedSteps": 3, "tags": ["window"] },
+    { "id": "t2s-val-19", "split": "hidden_val", "question": "计算已支付订单的平均优惠券金额（将 NULL 视作 0，保留 2 位小数）。", "goldSql": "SELECT ROUND(AVG(COALESCE(coupon_amount, 0)), 2) AS avg_coupon FROM orders WHERE status = 'paid'", "expectedSteps": 2, "tags": ["null_guard", "aggregation"] },
+    { "id": "t2s-val-20", "split": "hidden_val", "question": "统计包含商品「降噪耳机」的已支付订单数量。", "goldSql": "SELECT COUNT(DISTINCT o.id) AS headphone_orders FROM orders o JOIN order_items oi ON oi.order_id = o.id JOIN products p ON p.id = oi.product_id WHERE o.status = 'paid' AND p.name = '降噪耳机'", "expectedSteps": 3, "tags": ["join", "distinct"] }
   ]
 }

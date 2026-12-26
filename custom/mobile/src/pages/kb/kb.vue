@@ -106,8 +106,11 @@
       </scroll-view>
 
       <view class="row-between section-bar">
-        <text class="muted">共 {{ filteredMemories.length }} 条 · 本地保存，可随时引用</text>
-        <text class="text-link" @click="openMemoryEditor()">+ 新增</text>
+        <text class="muted">共 {{ filteredMemories.length }} 条 · {{ deviceBound ? '支持云端同步' : '本地保存' }}</text>
+        <view class="foot-right">
+          <text v-if="deviceBound" class="text-link" @click="syncMemoriesFromCloud">{{ syncingMem ? '同步中…' : '云端同步' }}</text>
+          <text class="text-link" @click="openMemoryEditor()">+ 新增</text>
+        </view>
       </view>
 
       <view class="group-card">
@@ -178,7 +181,15 @@
 <script setup lang="ts">
 import { onShow } from '@dcloudio/uni-app'
 import { computed, ref } from 'vue'
-import { createTask, fetchTasks, getBoundDevice, type MobileTask } from '../../api/relay'
+import {
+  createTask,
+  deleteRemoteMemory,
+  fetchTasks,
+  getBoundDevice,
+  listRemoteMemories,
+  upsertRemoteMemory,
+  type MobileTask,
+} from '../../api/relay'
 import {
   copyTextWithToast,
   formatRelativeTime,
@@ -218,6 +229,7 @@ const editableMemoryCats = MEMORY_CATEGORIES.filter(
 const activeMemCat = ref<MemoryCategory | 'all'>('all')
 
 const showEditor = ref(false)
+const syncingMem = ref(false)
 const editingId = ref('')
 const formTitle = ref('')
 const formCategory = ref<MemoryCategory>('style')
@@ -336,6 +348,30 @@ function openMemoryEditor(mem?: MemoryItem) {
   showEditor.value = true
 }
 
+async function syncMemoriesFromCloud() {
+  if (!getBoundDevice() || syncingMem.value) return
+  syncingMem.value = true
+  try {
+    const res = await listRemoteMemories()
+    const remoteItems = (res.items || []).filter((r) => !r.deleted)
+    const localList = getMemories()
+    const existingKeys = new Set(localList.map((m) => m.title))
+    let pulled = 0
+    for (const item of remoteItems) {
+      if (!existingKeys.has(item.topicKey)) {
+        saveMemory({ title: item.topicKey, category: 'context', text: item.content })
+        pulled += 1
+      }
+    }
+    memories.value = getMemories()
+    uni.showToast({ title: pulled > 0 ? `已拉取 ${pulled} 条云端记忆` : '已是最新', icon: 'none' })
+  } catch (err) {
+    uni.showToast({ title: (err as Error).message, icon: 'none' })
+  } finally {
+    syncingMem.value = false
+  }
+}
+
 function submitMemory() {
   const title = formTitle.value.trim()
   const text = formText.value.trim()
@@ -349,17 +385,28 @@ function submitMemory() {
     category: formCategory.value,
     text,
   })
+  if (getBoundDevice()) {
+    void upsertRemoteMemory({ topicKey: title, category: formCategory.value, content: text }).catch(() => {
+      // 离线或弱网时保留本地记录，下次同步再推
+    })
+  }
   showEditor.value = false
   uni.showToast({ title: editingId.value ? '已更新记忆' : '已新增记忆', icon: 'success' })
 }
 
 function removeMemory(id: string) {
+  const target = memories.value.find((m) => m.id === id)
   uni.showModal({
     title: '删除记忆',
     content: '确认删除这条记忆吗？删除后无法恢复。',
     success: (res) => {
       if (res.confirm) {
         memories.value = deleteMemory(id)
+        if (target && getBoundDevice()) {
+          void deleteRemoteMemory(target.title).catch(() => {
+            // 离线时仅删除本地记录
+          })
+        }
         uni.showToast({ title: '已删除', icon: 'none' })
       }
     },

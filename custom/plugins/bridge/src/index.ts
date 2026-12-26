@@ -189,11 +189,73 @@ export class BridgeService extends Service<BridgeConfig> {
       for (const task of pulled.items ?? []) {
         await this.executeTask(task)
       }
+      await this.syncMemories()
     } catch (error) {
       this.connected = false
       this.lastError = error instanceof Error ? error.message : String(error)
     } finally {
       this.polling = false
+    }
+  }
+
+  /** 与云端 Relay 双向同步个人长期记忆（仅当宿主挂载了 temporalMemory 服务时执行）。 */
+  private async syncMemories(): Promise<void> {
+    if (!this.identity) return
+    const memService = (this.ctx as Record<string, unknown>).temporalMemory as
+      | {
+          store: {
+            listActiveFacts(opts?: { domain?: string }): Array<{ topicKey: string; content: string; validAt: number }>
+            addFact(input: { domain: string; topicKey: string; content: string; validAt?: number; source?: string }): unknown
+            invalidateFact(id: string): boolean
+          }
+        }
+      | undefined
+    if (!memService) return
+
+    try {
+      const deviceId = encodeURIComponent(this.identity.deviceId)
+      const res = await fetch(`${this.relayUrl}/api/memory/list?deviceId=${deviceId}`, {
+        headers: { 'X-Device-Token': this.identity.token },
+        signal: AbortSignal.timeout(8_000),
+      })
+      if (!res.ok) return
+      const data = (await res.json()) as {
+        items?: Array<{ topicKey: string; category: string; content: string; updatedAt: number; deleted: boolean }>
+      }
+      const remoteItems = data.items ?? []
+      const localFacts = memService.store.listActiveFacts({ domain: 'personal' })
+      const localMap = new Map(localFacts.map((f) => [f.topicKey, f]))
+
+      // 1. 拉取远端较新的记忆到本地双时序记忆库
+      for (const remote of remoteItems) {
+        if (remote.deleted) continue
+        const local = localMap.get(remote.topicKey)
+        if (!local || (remote.updatedAt > local.validAt && remote.content !== local.content)) {
+          memService.store.addFact({
+            domain: 'personal',
+            topicKey: remote.topicKey,
+            content: remote.content,
+            validAt: remote.updatedAt,
+            source: 'mobile-sync',
+          })
+        }
+      }
+
+      // 2. 将本地独有或较新的个人规则推送到云端供小程序读取
+      const remoteMap = new Map(remoteItems.map((r) => [r.topicKey, r]))
+      for (const local of localFacts) {
+        const remote = remoteMap.get(local.topicKey)
+        if (!remote || (local.validAt > remote.updatedAt && local.content !== remote.content)) {
+          await this.post('/api/memory/upsert', {
+            deviceId: this.identity.deviceId,
+            topicKey: local.topicKey,
+            category: 'personal',
+            content: local.content,
+          })
+        }
+      }
+    } catch {
+      // 记忆同步失败不阻断心跳与任务执行
     }
   }
 
@@ -219,6 +281,19 @@ export class BridgeService extends Service<BridgeConfig> {
   private async executeTask(task: RelayTask): Promise<void> {
     await this.report(task.taskId, { status: 'running', message: `开始执行任务：${task.title}` })
     try {
+      if (task.payload.requireApproval === true) {
+        await this.post('/api/approvals/request', {
+          deviceId: this.identity?.deviceId,
+          taskId: task.taskId,
+          title: `确认执行：${task.title}`,
+          detail: task.prompt.slice(0, 240),
+        })
+        await this.report(task.taskId, {
+          status: 'waiting_approval',
+          message: '任务需要你在移动端确认审批后才会继续执行',
+        })
+        return
+      }
       const ctx = this.ctx as Record<string, unknown>
       if (task.kind === 'canvas_create') {
         const board = ctx.storyboard as
@@ -334,10 +409,12 @@ export class BridgeService extends Service<BridgeConfig> {
         }
       }
       const resolved = await this.chat.llm.resolveCallConfig({ provider: route.provider, model: route.model })
+      await this.report(task.taskId, { status: 'running', message: `已接入模型 ${resolved.model}，正在生成回答…` })
       const userPrompt = contextPrefix
         ? `参考以下知识库资料回答问题（资料无关时可忽略）：\n\n${contextPrefix}\n\n问题：${task.prompt}`
         : task.prompt
       let answer = ''
+      let lastReportAt = Date.now()
       for await (const chunk of this.chat.llm.stream({
         provider: resolved.provider,
         model: resolved.model,
@@ -346,7 +423,13 @@ export class BridgeService extends Service<BridgeConfig> {
         maxTokens: 1200,
         signal: AbortSignal.timeout(90_000),
       })) {
-        if (chunk.type === 'text-delta' && typeof chunk.text === 'string') answer += chunk.text
+        if (chunk.type === 'text-delta' && typeof chunk.text === 'string') {
+          answer += chunk.text
+          if (Date.now() - lastReportAt >= 2500) {
+            lastReportAt = Date.now()
+            await this.report(task.taskId, { status: 'running', message: `正在流式生成（已输出 ${answer.length} 字）…` })
+          }
+        }
       }
       await this.report(task.taskId, {
         status: 'succeeded',

@@ -157,6 +157,36 @@
       </view>
     </view>
 
+    <!-- 云端账号与 BYOK 密钥 -->
+    <text class="group-title">云端账号与密钥（BYOK）</text>
+    <view class="paper-card">
+      <template v-if="!accountUser">
+        <text class="muted block mb14">登录云端账号后可跨设备管理自带模型 API 密钥（服务端加密存储）。</text>
+        <input v-model="authUsername" class="input" placeholder="用户名（3–32 位字母/数字）" />
+        <input v-model="authPassword" class="input" password placeholder="密码（至少 6 位）" />
+        <view class="btn-row">
+          <button class="btn-accent flex1" :disabled="authBusy" @click="doAuth('login')">登录</button>
+          <button class="btn-soft flex1" :disabled="authBusy" @click="doAuth('register')">注册</button>
+        </view>
+      </template>
+      <template v-else>
+        <view class="row-between mb14">
+          <view>
+            <text class="section-title">{{ accountUser.displayName }}</text>
+            <text class="muted block">@{{ accountUser.username }}</text>
+          </view>
+          <text class="text-link" @click="doLogout">退出登录</text>
+        </view>
+        <view v-for="item in byokList" :key="item.provider" class="row-between mb10">
+          <text class="row-name">{{ item.provider }} · {{ item.masked }}</text>
+          <text class="text-link" @click="removeByok(item.provider)">删除</text>
+        </view>
+        <input v-model="byokProvider" class="input" placeholder="提供商（如 deepseek / openai）" />
+        <input v-model="byokSecret" class="input" password placeholder="API 密钥（保存后仅脱敏显示）" />
+        <button class="btn-soft" :disabled="authBusy" @click="saveByok">加密保存密钥</button>
+      </template>
+    </view>
+
     <!-- 服务连接配置 -->
     <text class="group-title">中继服务</text>
     <view class="paper-card">
@@ -184,16 +214,27 @@ import { onShow } from '@dcloudio/uni-app'
 import { ref } from 'vue'
 import {
   claimPairCode,
+  deleteUserKey,
+  fetchCurrentUser,
   fetchDevices,
   fetchTasks,
   getBoundDevice,
   getRelayUrl,
+  getUserToken,
+  listUserKeys,
+  loginAccount,
+  logoutAccount,
+  registerAccount,
+  saveUserKey,
   setBoundDevice,
   setClientToken,
   setRelayUrl,
+  setUserToken,
   unbindClient,
   type MobileArtifact,
+  type MobileByokItem,
   type MobileDevice,
+  type MobileUser,
   type RelayTaskKind,
 } from '../../api/relay'
 import { artifactKindLabel, copyTextWithToast, kindLabel } from '../../utils/format'
@@ -226,6 +267,14 @@ const bookmarkCount = ref(0)
 const customTplCount = ref(0)
 const memoryCount = ref(0)
 const prefs = ref<MobilePrefs>({ defaultKind: 'agent', autoPoll: true })
+
+const accountUser = ref<MobileUser | null>(null)
+const authUsername = ref('')
+const authPassword = ref('')
+const authBusy = ref(false)
+const byokList = ref<MobileByokItem[]>([])
+const byokProvider = ref('')
+const byokSecret = ref('')
 
 function onToggleTheme() {
   theme.value = toggleTheme()
@@ -414,12 +463,99 @@ function refreshStats() {
   memoryCount.value = getMemories().length
 }
 
+async function loadAccount() {
+  if (!getRelayUrl() || !getUserToken()) {
+    accountUser.value = null
+    byokList.value = []
+    return
+  }
+  try {
+    const me = await fetchCurrentUser()
+    accountUser.value = me.user
+    const keys = await listUserKeys()
+    byokList.value = keys.items || []
+  } catch {
+    setUserToken('')
+    accountUser.value = null
+    byokList.value = []
+  }
+}
+
+async function doAuth(mode: 'login' | 'register') {
+  if (!relayUrl.value.trim()) {
+    uni.showToast({ title: '请先填写中继地址', icon: 'none' })
+    return
+  }
+  setRelayUrl(relayUrl.value)
+  if (!authUsername.value.trim() || authPassword.value.length < 6) {
+    uni.showToast({ title: '请输入用户名与至少 6 位密码', icon: 'none' })
+    return
+  }
+  authBusy.value = true
+  try {
+    const res = mode === 'login'
+      ? await loginAccount({ username: authUsername.value.trim(), password: authPassword.value })
+      : await registerAccount({ username: authUsername.value.trim(), password: authPassword.value })
+    setUserToken(res.accessToken)
+    accountUser.value = res.user
+    authPassword.value = ''
+    await loadAccount()
+    uni.showToast({ title: mode === 'login' ? '已登录' : '注册并登录成功', icon: 'success' })
+  } catch (err) {
+    uni.showToast({ title: (err as Error).message, icon: 'none' })
+  } finally {
+    authBusy.value = false
+  }
+}
+
+async function doLogout() {
+  try {
+    await logoutAccount()
+  } catch {
+    // 忽略远端失败
+  }
+  setUserToken('')
+  accountUser.value = null
+  byokList.value = []
+  uni.showToast({ title: '已退出登录', icon: 'none' })
+}
+
+async function saveByok() {
+  if (!byokProvider.value.trim() || !byokSecret.value.trim()) {
+    uni.showToast({ title: '请填写提供商和密钥', icon: 'none' })
+    return
+  }
+  authBusy.value = true
+  try {
+    await saveUserKey(byokProvider.value.trim(), byokSecret.value.trim())
+    byokProvider.value = ''
+    byokSecret.value = ''
+    await loadAccount()
+    uni.showToast({ title: '密钥已加密保存', icon: 'success' })
+  } catch (err) {
+    uni.showToast({ title: (err as Error).message, icon: 'none' })
+  } finally {
+    authBusy.value = false
+  }
+}
+
+async function removeByok(provider: string) {
+  try {
+    await deleteUserKey(provider)
+    await loadAccount()
+    uni.showToast({ title: '已删除', icon: 'none' })
+  } catch (err) {
+    uni.showToast({ title: (err as Error).message, icon: 'none' })
+  }
+}
+
 onShow(() => {
   theme.value = getTheme()
   relayUrl.value = getRelayUrl()
   bound.value = getBoundDevice()
   refreshStats()
   void loadOutputs()
+  void loadAccount()
 })
 </script>
 

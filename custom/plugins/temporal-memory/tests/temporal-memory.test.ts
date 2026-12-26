@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { TemporalMemoryStore } from '../src/index.ts'
+import { detectFactConflicts } from '../src/conflict.ts'
+import { TemporalMemoryStore } from '../src/store.ts'
 
 const DAY = 86_400_000
 
@@ -99,4 +100,25 @@ test('混合检索按相关性、时间衰减与命中置信度加权排序并�
   })
   assert.match(contextBlock, /历史有效记忆与教训/)
   assert.match(contextBlock, /\[教训:refund_null_guard\]/)
+})
+
+test('detectFactConflicts 识别相同主题键与高相似冲突规则', async (t) => {
+  const store = new TemporalMemoryStore(':memory:')
+  t.after(() => store.close())
+
+  store.addFact({
+    domain: 'text2sql',
+    topicKey: 'net_revenue',
+    content: '订单净收入等于商品总额减去优惠券再减去退款总额。',
+  })
+
+  const conflicts = await detectFactConflicts(store, {
+    domain: 'text2sql',
+    topicKey: 'revenue_alt',
+    content: '订单净收入等于商品总额减去优惠券金额。',
+    threshold: 0.45,
+  })
+  assert.ok(conflicts.length >= 1)
+  assert.equal(conflicts[0].existing.topicKey, 'net_revenue')
+  assert.equal(conflicts[0].verdict, 'conflict')
 })

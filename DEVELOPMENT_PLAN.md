@@ -1,6 +1,8 @@
 # DeepSeek Harness 二次开发计划与路线图
 
 > 本文档用于持续规划、细化和追踪基于 DeepSeek Harness (`dsh`) 底座的功能扩展与跨端联动开发。
+>
+> **最新个人工作台总纲（截至 `wuli-v0.1.9`）**：见 [PERSONAL_WORKBENCH_PLAN.md](./PERSONAL_WORKBENCH_PLAN.md)（包含全部 10 个自研插件盘点、已知技术债及 Phase 7–11 路线图）。
 
 ---
 
@@ -245,3 +247,4 @@ flowchart LR
 | 2026-12-18 | 项目体检修复：同步 `custom/deploy/docker-compose.yml` 补全挂载 `wuli`/`assets`/`studio`/`canvas` 插件；`Dockerfile` 补装 `tsx` 并在 `entrypoint.sh` 注入 `NODE_OPTIONS=--import tsx/esm`、补齐持久化目录及 `custom/.user-skills` 映射；清理根目录空目录 `.screenshots/`；同步 Phase 3 音频与合成进度说明 |
 | 2026-12-19 | 视频创作台全面收口（P0/P1/P2 + Phase 2.5/3 闭环）：修复 `seq`/`speechModelId` 持久化、批量生成依赖顺延、音频取消与重启防卡死、视频轮询重试与 `externalTaskId` 断点续查；新增 `ratio` 透传、HTTP `Range` 206 拖拽、独立 CSS 拆分、上传前置校验、`lite=1` 轻量轮询、画布 `Ctrl+Z` 撤销重做；上线音频音色/语速、`/studio` 独立配音工作台、导出规格弹窗（720P/1080P、fade 转场、智能断句 SRT 烧录与归档、全局 BGM）、以及 4 个对话内 `canvas_*` 视频创作工具 |
 | 2026-12-19 | 启动 Phase 4 跨端联动骨架：新增零依赖 `custom/relay/`（协议 + `node:sqlite` 持久化 + 配对/任务/审批/产物 HTTP 服务与端到端测试）、`custom/plugins/bridge/`（本地 DSH Bridge 插件，默认待机不干扰开发）与 `custom/mobile/`（uni-app Vue 3 工程及遥控台/绑定/任务审批/产物 4 个核心页面） |
+| 2026-12-26 | 汇总截至 `wuli-v0.1.9` 的全部进展（Phase 4 隔离加固与 8 页小程序、Web 统一视觉体系、GitHub Actions CI/CD、Phase 6 `eval-engine`/`temporal-memory`/`rsi-loop` 及真实 LLM 闭环与 `/rsi` 工作台），后续路线图切换至 [PERSONAL_WORKBENCH_PLAN.md](./PERSONAL_WORKBENCH_PLAN.md) 持续维护 |

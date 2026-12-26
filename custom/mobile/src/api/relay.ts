@@ -109,6 +109,106 @@ export function claimPairCode(code: string): Promise<{ device: MobileDevice; cli
   return request('/api/pair/claim', 'POST', { code })
 }
 
+export interface RemoteMemoryItem {
+  deviceId: string
+  topicKey: string
+  category: string
+  content: string
+  deleted: boolean
+  updatedAt: number
+}
+
+export function listRemoteMemories(): Promise<{ items: RemoteMemoryItem[] }> {
+  return request('/api/memory/list', 'GET')
+}
+
+export function upsertRemoteMemory(input: {
+  topicKey: string
+  category?: string
+  content: string
+}): Promise<{ item: RemoteMemoryItem }> {
+  return request('/api/memory/upsert', 'POST', input)
+}
+
+const KEY_USER_TOKEN = 'wuli_user_token'
+
+export function getUserToken(): string {
+  return String(uni.getStorageSync(KEY_USER_TOKEN) || '').trim()
+}
+
+export function setUserToken(token: string): void {
+  if (!token) uni.removeStorageSync(KEY_USER_TOKEN)
+  else uni.setStorageSync(KEY_USER_TOKEN, token.trim())
+}
+
+function authRequest<T>(path: string, method: 'GET' | 'POST' | 'DELETE', data?: Record<string, unknown>): Promise<T> {
+  const baseUrl = getRelayUrl()
+  if (!baseUrl) return Promise.reject(new Error('请先填写云端中继地址'))
+  const token = getUserToken()
+  return new Promise((resolve, reject) => {
+    uni.request({
+      url: `${baseUrl}${path}`,
+      method,
+      data,
+      header: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      success: (res) => {
+        const body = (res.data || {}) as Record<string, unknown>
+        if (res.statusCode >= 200 && res.statusCode < 300) resolve(body as T)
+        else reject(new Error(String(body.error || `请求失败（${res.statusCode}）`)))
+      },
+      fail: (err) => reject(new Error(err.errMsg || '网络请求失败')),
+    })
+  })
+}
+
+export interface MobileUser {
+  userId: string
+  username: string
+  displayName: string
+  createdAt: number
+}
+
+export interface MobileByokItem {
+  provider: string
+  masked: string
+  updatedAt: number
+}
+
+export function registerAccount(input: { username: string; password: string; displayName?: string }): Promise<{ user: MobileUser; accessToken: string }> {
+  return authRequest('/api/auth/register', 'POST', input)
+}
+
+export function loginAccount(input: { username: string; password: string }): Promise<{ user: MobileUser; accessToken: string }> {
+  return authRequest('/api/auth/login', 'POST', input)
+}
+
+export function logoutAccount(): Promise<{ ok: boolean }> {
+  return authRequest('/api/auth/logout', 'POST', {})
+}
+
+export function fetchCurrentUser(): Promise<{ user: MobileUser }> {
+  return authRequest('/api/auth/me', 'GET')
+}
+
+export function listUserKeys(): Promise<{ items: MobileByokItem[] }> {
+  return authRequest('/api/user/keys', 'GET')
+}
+
+export function saveUserKey(provider: string, apiKey: string): Promise<{ item: MobileByokItem }> {
+  return authRequest('/api/user/keys', 'POST', { provider, apiKey })
+}
+
+export function deleteUserKey(provider: string): Promise<{ ok: boolean }> {
+  return authRequest(`/api/user/keys?provider=${encodeURIComponent(provider)}`, 'DELETE')
+}
+
+export function deleteRemoteMemory(topicKey: string): Promise<{ ok: boolean }> {
+  return request('/api/memory/delete', 'POST', { topicKey })
+}
+
 export function unbindClient(): Promise<{ ok: boolean }> {
   return request('/api/client/unbind', 'POST', {})
 }

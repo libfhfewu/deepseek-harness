@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { EvalStore } from '../../eval-engine/src/store.ts'
 import { TemporalMemoryStore } from '../../temporal-memory/src/store.ts'
-import { renderRsiHtml, RsiRegistryStore, runText2SqlDemoCycle } from '../src/index.ts'
+import { renderRsiHtml, RsiRegistryStore, runCodeRepairDemoCycle, runText2SqlDemoCycle } from '../src/index.ts'
 
 test('RSI 演示闭环：劣质候选触发门禁拒绝，优质候选晋升并写入双时序演化链，支持一键回滚', async (t) => {
   const evalStore = new EvalStore(':memory:')
@@ -43,4 +43,21 @@ test('RSI 演示闭环：劣质候选触发门禁拒绝，优质候选晋升并�
   const html = renderRsiHtml()
   assert.match(html, /评测与进化/)
   assert.match(html, /--accent: #1f4e46/)
+  assert.match(html, /code-repair/)
+})
+
+test('code-repair 双领域演示闭环通过 pass@1 门禁晋升并写入记忆', async (t) => {
+  const evalStore = new EvalStore(':memory:')
+  const memoryStore = new TemporalMemoryStore(':memory:')
+  const registry = new RsiRegistryStore(':memory:')
+  t.after(() => {
+    evalStore.close()
+    memoryStore.close()
+    registry.close()
+  })
+  const out = await runCodeRepairDemoCycle({ evalStore, memoryStore, registry })
+  assert.equal(out.baselineVersionId, 'cr-v0')
+  assert.equal(out.promotedVersionId, 'cr-v1')
+  assert.equal(registry.getActiveVersion('code-repair')?.metrics?.successRate, 1)
+  assert.equal(memoryStore.listActiveFacts({ domain: 'code-repair' }).length, 1)
 })

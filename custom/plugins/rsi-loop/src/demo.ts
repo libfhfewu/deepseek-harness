@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { scoreCodeRepair } from '../../../benchmarks/code-repair/scorer.ts'
 import { createEcommerceEvalDb } from '../../../benchmarks/text2sql/schema.ts'
 import { scoreText2Sql } from '../../../benchmarks/text2sql/scorer.ts'
 import { runEvalSuite, type EvalTask } from '../../eval-engine/src/index.ts'
@@ -210,4 +211,89 @@ export async function runText2SqlDemoCycle(deps: {
   } finally {
     db.close()
   }
+}
+
+interface RawCodeTask {
+  id: string
+  prompt: string
+  buggyCode: string
+  goldCode: string
+  testCode: string
+  expectedSteps: number
+  tags: string[]
+}
+
+/**
+ * 运行一次内置的 code-repair（代码修复）双领域演示闭环（真实执行 `node --test` pass@1 校验）。
+ */
+export async function runCodeRepairDemoCycle(deps: {
+  evalStore: EvalStore
+  memoryStore: TemporalMemoryStore
+  registry: RsiRegistryStore
+}): Promise<{ baselineVersionId: string; promotedVersionId: string | null }> {
+  const path = join(import.meta.dirname, '..', '..', '..', 'benchmarks', 'code-repair', 'dataset.json')
+  const raw = JSON.parse(readFileSync(path, 'utf8')) as { train: RawCodeTask[]; hidden_val: RawCodeTask[] }
+  const trainTasks: EvalTask<RawCodeTask>[] = raw.train.map((item) => ({
+    id: item.id, domain: 'code-repair', split: 'train', prompt: item.prompt, expectedSteps: item.expectedSteps, tags: item.tags, meta: item,
+  }))
+  const valTasks: EvalTask<RawCodeTask>[] = raw.hidden_val.map((item) => ({
+    id: item.id, domain: 'code-repair', split: 'hidden_val', prompt: item.prompt, expectedSteps: item.expectedSteps, tags: item.tags, meta: item,
+  }))
+  const scorer = (task: EvalTask<RawCodeTask>, t: { finalOutput: string }) =>
+    scoreCodeRepair(t.finalOutput, task.meta.testCode)
+
+  const existing = deps.registry.listVersions('code-repair')
+  const suffix = existing.length === 0 ? '' : `-r${existing.length}`
+  const v0Id = `cr-v0${suffix}`
+  const v1Id = `cr-v1${suffix}`
+
+  const baseTrain = await runEvalSuite({
+    domain: 'code-repair', split: 'train', versionId: v0Id, tasks: trainTasks, store: deps.evalStore, scorer,
+    solver: (task) => ({
+      finalOutput: task.id === 'cr-train-03' || task.id === 'cr-train-05' ? task.meta.buggyCode : task.meta.goldCode,
+      steps: task.expectedSteps, inputTokens: 320, outputTokens: 110, latencyMs: 520,
+      toolCalls: [{ step: 1, toolName: 'node_test', args: { id: task.id }, ok: true }],
+    }),
+  })
+  const baseVal = await runEvalSuite({
+    domain: 'code-repair', split: 'hidden_val', versionId: v0Id, tasks: valTasks, store: deps.evalStore, scorer,
+    solver: (task) => ({
+      finalOutput: task.id === 'cr-val-03' ? task.meta.buggyCode : task.meta.goldCode,
+      steps: task.expectedSteps, inputTokens: 310, outputTokens: 105, latencyMs: 490,
+      toolCalls: [{ step: 1, toolName: 'node_test', args: { id: task.id }, ok: true }],
+    }),
+  })
+
+  const baseVersion: RsiVersionSnapshot = {
+    versionId: v0Id, domain: 'code-repair', parentVersionId: null, status: 'baseline',
+    promptPatch: '基础 JS/TS 缺陷修复提示。', toolHintPatch: '', rulesSummary: '代码修复基线',
+    createdAt: Date.now() - 500, metrics: baseVal.summary, note: 'code-repair 初始基线',
+  }
+  deps.registry.saveVersion(baseVersion, true)
+
+  const iter = await runRsiIteration({
+    domain: 'code-repair', baseVersion, baseValRun: baseVal, trainRun: baseTrain, valTasks,
+    evalStore: deps.evalStore, memoryStore: deps.memoryStore, registry: deps.registry, scorer,
+    candidates: [
+      {
+        candidateId: 'cr-cand-good',
+        versionId: v1Id,
+        label: '空值与 falsy 安全边界守卫',
+        promptPatch: '合并默认值时使用 `!== undefined`，不得误覆盖 `0`/`false`/`""`；数值运算前校验 `Number.isFinite`。',
+        toolHintPatch: '每次修改后运行隔离单测确认 pass@1。',
+        rulesDelta: [
+          { topicKey: 'falsy_default_guard', content: '默认值合并与空值判断一律使用 `!== undefined` 或 `??`，严禁用 truthy 判断覆盖 0/false/空串。' },
+        ],
+        reflectionsDelta: [
+          { failureSignature: 'falsy_override', rootCause: '用 `if (v)` 判断导致 0/false/空串被默认值覆盖。', lessonRule: '遇到配置/参数合并时检查 falsy 边界，使用 `!== undefined`。' },
+        ],
+      },
+    ],
+    createSolver: () => (task) => ({
+      finalOutput: task.meta.goldCode,
+      steps: task.expectedSteps, inputTokens: 300, outputTokens: 95, latencyMs: 460,
+      toolCalls: [{ step: 1, toolName: 'node_test', args: { id: task.id }, ok: true }],
+    }),
+  })
+  return { baselineVersionId: v0Id, promotedVersionId: iter.selectedVersionId }
 }

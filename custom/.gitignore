@@ -7,9 +7,10 @@
 mcp-servers/node_modules/
 mcp-servers/package-lock.json
 
-# 自研插件独立依赖
+# 自研插件独立依赖（保留 kb/package-lock.json 以支持 CI 可复现 npm ci）
 plugins/*/node_modules/
 plugins/*/package-lock.json
+!plugins/kb/package-lock.json
 
 # 服务器部署密钥与持久化数据（切勿提交到 Git）
 deploy/.env
