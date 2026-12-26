@@ -24,6 +24,9 @@ export interface RenderApiOptions {
   ratio?: string
   resolution?: string
   transition?: 'none' | 'fade'
+  imageMotion?: 'none' | 'kenburns'
+  normalizeAudio?: boolean
+  duckBgm?: boolean
   burnSubtitles?: boolean
   bgmAssetId?: string
   bgmVolume?: number
@@ -39,8 +42,10 @@ export interface CanvasApi {
   createShot(input: ShotInput): unknown
   updateShot(id: string, patch: ShotPatch): unknown
   deleteShot(id: string): boolean
-  generateShot(id: string, count?: number): Promise<unknown>
-  generateProject(id: string): Promise<{ queued: number; skipped: number; deferred?: number }>
+  generateShot(id: string, count?: number, options?: { force?: boolean }): Promise<unknown>
+  generateProject(id: string): Promise<{ queued: number; skipped: number; deferred?: number; cacheHits?: number }>
+  estimateProjectGeneration?(id: string): Promise<unknown>
+  chainVideoLastFrame?(id: string): Promise<unknown>
   renderFilm(id: string, ratioOrOptions?: string | RenderApiOptions): Promise<unknown>
   startRender?(id: string, ratioOrOptions?: string | RenderApiOptions): unknown
   getRender?(taskId: string): unknown | undefined
@@ -214,6 +219,12 @@ export async function handleCanvasApiRequest(api: CanvasApi, req: IncomingMessag
       return sendJson(res, 200, bundle)
     }
 
+    if (pathname === '/canvas-api/projects/estimate' && method === 'GET') {
+      if (!api.estimateProjectGeneration) throw new CanvasRequestError(501, '当前服务不支持预估消耗')
+      const id = required(url.searchParams.get('id'), 'id')
+      return sendJson(res, 200, { estimate: await api.estimateProjectGeneration(id) })
+    }
+
     if (pathname === '/canvas-api/projects/generate' && method === 'POST') {
       const body = await readJsonBody(req)
       const id = required(body.id, 'id')
@@ -255,7 +266,16 @@ export async function handleCanvasApiRequest(api: CanvasApi, req: IncomingMessag
     if (pathname === '/canvas-api/shots/generate' && method === 'POST') {
       const body = await readJsonBody(req)
       const id = required(body.id, 'id')
-      return sendJson(res, 200, { shot: await api.generateShot(id, optionalNumber(body.count)) })
+      const result = await api.generateShot(id, optionalNumber(body.count), { force: body.force === true })
+      const cacheHit = Boolean(result && typeof result === 'object' && (result as { cacheHit?: boolean }).cacheHit === true)
+      return sendJson(res, 200, { shot: result, cacheHit })
+    }
+
+    if (pathname === '/canvas-api/shots/chain-last-frame' && method === 'POST') {
+      if (!api.chainVideoLastFrame) throw new CanvasRequestError(501, '当前服务不支持尾帧接力')
+      const body = await readJsonBody(req)
+      const id = required(body.id, 'id')
+      return sendJson(res, 200, await api.chainVideoLastFrame(id))
     }
 
     if (pathname === '/canvas-api/shots/duplicate' && method === 'POST') {
@@ -343,6 +363,9 @@ export async function handleCanvasApiRequest(api: CanvasApi, req: IncomingMessag
         ratio: optionalText(body.ratio),
         resolution: rawResolution && rawResolution.toUpperCase() === '1080P' ? '1080P' : rawResolution ? '720P' : undefined,
         transition: body.transition === 'fade' ? 'fade' : 'none',
+        imageMotion: body.imageMotion === 'kenburns' ? 'kenburns' : 'none',
+        normalizeAudio: body.normalizeAudio !== false,
+        duckBgm: body.duckBgm !== false,
         burnSubtitles: body.burnSubtitles === true,
         bgmAssetId: optionalText(body.bgmAssetId),
         bgmVolume: bgmVolumeRaw !== undefined ? Math.min(Math.max(bgmVolumeRaw, 0.01), 1) : undefined,

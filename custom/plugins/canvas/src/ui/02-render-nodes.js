@@ -210,6 +210,9 @@ function buildTools(shot, type) {
     tools.appendChild(toolButton('变体', 'layers', function () { variantShot(shot) }))
     tools.appendChild(toolButton('转视频', 'video', function () { videoFromShot(shot) }))
   }
+  if (type === 'video' && assetId) {
+    tools.appendChild(toolButton('抽尾帧接力', 'layers', function () { chainLastFrameShot(shot.id) }))
+  }
   if (type === 'image' || type === 'video') {
     tools.appendChild(toolButton('AI 修图', 'wand', function (event) { openRetouchMenu(event, shot) }))
     tools.appendChild(toolButton('评审', 'spark', function () { openCritique(shot.id) }))
@@ -795,7 +798,7 @@ function buildActions(shot, type) {
     generate.disabled = generating
     generate.addEventListener('click', function (event) {
       event.stopPropagation()
-      generateShot(shot.id)
+      generateShot(shot.id, shot.assetIds.length > 0)
     })
     actions.appendChild(generate)
   } else if (type === 'video') {
@@ -804,7 +807,7 @@ function buildActions(shot, type) {
     makeVideo.disabled = generating
     makeVideo.addEventListener('click', function (event) {
       event.stopPropagation()
-      generateShot(shot.id)
+      generateShot(shot.id, shot.assetIds.length > 0)
     })
     actions.appendChild(makeVideo)
   } else if (type === 'audio') {
@@ -813,7 +816,7 @@ function buildActions(shot, type) {
     speak.disabled = generating
     speak.addEventListener('click', function (event) {
       event.stopPropagation()
-      generateShot(shot.id)
+      generateShot(shot.id, shot.assetIds.length > 0)
     })
     actions.appendChild(speak)
   }
@@ -930,7 +933,7 @@ function ensureNodeVisible(id) {
     rect = node.getBoundingClientRect()
   }
   if (rect.height >= viewRect.height) return
-  var safeTop = viewRect.top + 24
+  var safeTop = viewRect.top + 56
   var safeBottom = viewRect.bottom - 160
   var shift = 0
   if (rect.bottom > safeBottom) shift = safeBottom - rect.bottom

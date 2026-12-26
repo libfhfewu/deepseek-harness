@@ -19,6 +19,7 @@
     worksKind: '',
     worksLoading: false,
     selectedWorkIds: {},
+    singleImportId: '',
     viewer: null,
     pollTimer: 0,
     pollFails: 0,
@@ -319,6 +320,49 @@
     q('generateSummary').textContent = parts.join('  ·  ')
   }
 
+  var IMAGE_PILLS = ['电影感', '商业产品摄影', '暖光人像', '国风插画', '赛博霓虹', '浅景深']
+  var VIDEO_PILLS = ['缓慢推近', '环绕运镜', '固定机位', '跟随拍摄', '平滑摇镜', '慢动作']
+  var SPEECH_TEMPLATES = [
+    ['科普开场', '今天用一分钟时间，带你把这件事的核心原理彻底讲清楚。'],
+    ['产品旁白', '极简设计，轻盈上手。每一处细节，都为更高效的日常体验而生。'],
+    ['故事独白', '那盏灯亮起来的时候，我就知道，一切终于迎来了转机。'],
+  ]
+
+  function renderStudioPills() {
+    var host = q('studioPromptPills')
+    if (!host) return
+    clear(host)
+    var words = state.mode === 'video' ? VIDEO_PILLS : IMAGE_PILLS
+    words.forEach(function (word) {
+      var btn = el('button', 'pill-tag', '+ ' + word)
+      btn.type = 'button'
+      btn.addEventListener('click', function () {
+        var input = q('promptInput')
+        var cur = input.value.trim()
+        if (cur.indexOf(word) >= 0) return
+        input.value = cur ? cur + '，' + word : word
+        q('promptCount').textContent = String(input.value.length)
+        input.focus()
+      })
+      host.appendChild(btn)
+    })
+  }
+
+  function renderSpeechTemplates() {
+    var host = q('speechTemplates')
+    if (!host) return
+    clear(host)
+    SPEECH_TEMPLATES.forEach(function (pair) {
+      var btn = el('button', 'pill-tag', pair[0])
+      btn.type = 'button'
+      btn.addEventListener('click', function () {
+        q('speechText').value = pair[1]
+        q('speechCount').textContent = String(pair[1].length)
+      })
+      host.appendChild(btn)
+    })
+  }
+
   function syncModeUI() {
     var isVideo = state.mode === 'video'
     document.documentElement.setAttribute('data-mode', state.mode)
@@ -337,6 +381,7 @@
       ? '可选：上传或选择一张图作为首帧，模型会从这一帧开始运动。'
       : '在「作品」里点开一张图，可直接用作参考图或图生视频。'
     q('generateBtn').textContent = isVideo ? '开始生成视频' : '开始生成图片'
+    renderStudioPills()
     updateSummary()
   }
 
@@ -888,8 +933,9 @@
     }
   }
 
-  async function openImportCanvasModal() {
-    var ids = selectedWorkIdList()
+  async function openImportCanvasModal(singleId) {
+    state.singleImportId = typeof singleId === 'string' ? singleId : ''
+    var ids = state.singleImportId ? [state.singleImportId] : selectedWorkIdList()
     if (!ids.length) return
     var modal = q('importCanvasModal')
     var select = q('importCanvasProject')
@@ -918,7 +964,7 @@
   }
 
   async function confirmImportToCanvas() {
-    var ids = selectedWorkIdList()
+    var ids = state.singleImportId ? [state.singleImportId] : selectedWorkIdList()
     var projectId = q('importCanvasProject').value
     if (!ids.length || !projectId) return
     var btn = q('importCanvasConfirm')
@@ -940,7 +986,8 @@
         imported += 1
       }
       q('importCanvasModal').hidden = true
-      state.selectedWorkIds = {}
+      if (state.singleImportId) state.singleImportId = ''
+      else state.selectedWorkIds = {}
       renderWorks()
       toast('已导入 ' + imported + ' 份素材到画布项目')
     } catch (error) {
@@ -1089,6 +1136,10 @@
         var dl = el('a', 'chip', '下载')
         dl.href = (item.url || ('/studio-api/asset?id=' + encodeURIComponent(item.id))) + '&download=1'
         foot.appendChild(dl)
+        var sendBtn = el('button', 'chip', '导入画布')
+        sendBtn.type = 'button'
+        sendBtn.addEventListener('click', function () { openImportCanvasModal(item.id) })
+        foot.appendChild(sendBtn)
         card.appendChild(foot)
         list.appendChild(card)
       })
@@ -1231,6 +1282,8 @@
 
   initTheme()
   bind()
+  renderSpeechTemplates()
+  renderStudioPills()
   renderReference()
   renderResults()
   renderJobs([])

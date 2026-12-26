@@ -1,5 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -25,6 +26,14 @@ export interface RenderOptions {
   resolution?: string
   /** 镜头转场：none 或 fade（首尾 0.35s 淡入淡出）。 */
   transition?: 'none' | 'fade'
+  /** 静态图片动态运镜：none（定格）或 kenburns（缓慢推拉/横移，零视频额度）。 */
+  imageMotion?: 'none' | 'kenburns'
+  /** 是否对含真实音频的音轨启用 loudnorm 响度均衡（默认 true）。 */
+  normalizeAudio?: boolean
+  /** 是否在添加 BGM 时启用侧链人声闪避（sidechaincompress，默认 true）。 */
+  duckBgm?: boolean
+  /** 片段级渲染缓存目录；传入后相同参数分片直接复用，跳过重复转码。 */
+  cacheDir?: string
   /** 是否把连线音频节点的台词生成 SRT 并烧录进画面。 */
   burnSubtitles?: boolean
   /** 全局背景音乐（BGM）文件绝对路径。 */
@@ -161,11 +170,63 @@ export interface RenderSegment {
   subtitleText?: string
 }
 
-/** 拼接结果：成片字节数、实际纳入的镜头数与可选 SRT 字幕内容。 */
+/** 拼接结果：成片字节数、实际纳入的镜头数、命中缓存分片数与可选 SRT 字幕内容。 */
 export interface RenderResult {
   bytes: Uint8Array
   segments: number
+  cachedSegments?: number
   srt?: string
+}
+
+/** 构造 BGM 混音滤镜；启用 duckBgm 时使用 sidechaincompress 在有人声处自动压低背景音乐。 */
+export function buildBgmMixFilter(volume: number, duckBgm = true): string {
+  const safeVol = Number.isFinite(volume) ? Math.min(1, Math.max(0.01, volume)) : 0.2
+  if (duckBgm) {
+    return (
+      `[1:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=${safeVol.toFixed(2)}[bgm];` +
+      '[0:a]asplit=2[main][sc];' +
+      '[bgm][sc]sidechaincompress=threshold=0.03:ratio=6:attack=40:release=400[ducked];' +
+      '[main][ducked]amix=inputs=2:duration=first:dropout_transition=2,aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo[a]'
+    )
+  }
+  return (
+    `[1:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=${safeVol.toFixed(2)}[bgm];` +
+    '[0:a][bgm]amix=inputs=2:duration=first:dropout_transition=2,aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo[a]'
+  )
+}
+
+/** 计算单个渲染分片的缓存键；任一素材或渲染参数变化都会失效。 */
+export function buildSegmentCacheKey(
+  segment: RenderSegment,
+  spec: {
+    width: number
+    height: number
+    targetDuration: number
+    imageMotion: 'none' | 'kenburns'
+    transition: 'none' | 'fade'
+    normalizeAudio: boolean
+    variant: number
+  },
+): string {
+  const sig = (path?: string): string => {
+    if (!path || !existsSync(path)) return ''
+    const stat = statSync(path)
+    return `${path}:${stat.size}:${Math.round(stat.mtimeMs)}`
+  }
+  const payload = {
+    v: 1,
+    kind: segment.kind,
+    media: sig(segment.path),
+    audio: sig(segment.audioPath),
+    width: spec.width,
+    height: spec.height,
+    duration: Number(spec.targetDuration.toFixed(2)),
+    imageMotion: spec.imageMotion,
+    transition: spec.transition,
+    normalizeAudio: spec.normalizeAudio,
+    variant: segment.kind === 'image' && spec.imageMotion === 'kenburns' ? Math.abs(Math.trunc(spec.variant)) % 3 : 0,
+  }
+  return createHash('sha256').update(JSON.stringify(payload)).digest('hex')
 }
 
 /**
@@ -267,6 +328,60 @@ export function probeMedia(bin: string, filePath: string): { duration?: number; 
 }
 
 /**
+ * 为静态图片构造 FFmpeg Ken Burns 动态运镜滤镜链（推近 / 拉远 / 横移交替）。
+ *
+ * 先按目标画幅 2 倍尺寸缩放填充再做 `zoompan`，避免单像素舍入抖动。
+ * @param width - 成片输出宽度（偶数）。
+ * @param height - 成片输出高度（偶数）。
+ * @param durationSec - 镜头持续秒数。
+ * @param variant - 镜头序号，用于交替变换运镜方向。
+ * @returns 可直接拼入 `-filter_complex` 的视频滤镜表达式数组。
+ */
+export function buildKenBurnsFilters(
+  width: number,
+  height: number,
+  durationSec: number,
+  variant: number,
+): string[] {
+  const frames = Math.max(2, Math.round(durationSec * RENDER_FPS))
+  const preW = width * 2
+  const preH = height * 2
+  const mode = Math.abs(Math.trunc(variant)) % 3
+  let zoomExpr: string
+  let xExpr: string
+  let yExpr: string
+  if (mode === 0) {
+    // 缓慢推近
+    zoomExpr = `min(1.0+0.12*on/${frames},1.14)`
+    xExpr = 'iw/2-(iw/zoom/2)'
+    yExpr = 'ih/2-(ih/zoom/2)'
+  } else if (mode === 1) {
+    // 缓慢拉远
+    zoomExpr = `max(1.12-0.12*on/${frames},1.0)`
+    xExpr = 'iw/2-(iw/zoom/2)'
+    yExpr = 'ih/2-(ih/zoom/2)'
+  } else {
+    // 轻微横向平移
+    zoomExpr = '1.10'
+    xExpr = `(iw-iw/zoom)*on/${frames}`
+    yExpr = 'ih/2-(ih/zoom/2)'
+  }
+  return [
+    `scale=${preW}:${preH}:force_original_aspect_ratio=increase`,
+    `crop=${preW}:${preH}`,
+    `zoompan=z='${zoomExpr}':x='${xExpr}':y='${yExpr}':d=${frames}:s=${width}x${height}:fps=${RENDER_FPS}`,
+    'setsar=1',
+    `fps=${RENDER_FPS}`,
+    'format=yuv420p',
+  ]
+}
+
+/** 构造可选的 FFmpeg 响度均衡滤镜片段；纯静音轨不做处理以免触发 NaN。 */
+export function buildAudioNormalizeSuffix(enabled: boolean, hasRealAudio: boolean): string {
+  return enabled && hasRealAudio ? ',loudnorm=I=-16:TP=-1.5:LRA=11' : ''
+}
+
+/**
  * 逐个镜头转码后按顺序拼成一条 mp4。
  *
  * 每段先统一到相同分辨率、帧率、像素格式与音轨规格，再用 concat 分离器无损拼接；
@@ -286,12 +401,17 @@ export async function renderSegments(
 ): Promise<RenderResult> {
   const { width, height } = resolveRenderSize(options.ratio, options.resolution)
   const useFade = options.transition === 'fade'
+  const useKenBurns = options.imageMotion === 'kenburns'
+  const normalizeAudio = options.normalizeAudio !== false
   const fadeDur = 0.35
   const dir = mkdtempSync(join(tmpdir(), 'dsh-canvas-render-'))
   try {
     const parts: string[] = []
     const srtEntries: SrtEntry[] = []
     let cursorSec = 0
+    let cachedSegments = 0
+    const cacheDir = options.cacheDir?.trim()
+    if (cacheDir) mkdirSync(cacheDir, { recursive: true })
     const total = segments.length
     options.onProgress?.(0, total)
     for (let index = 0; index < total; index += 1) {
@@ -308,19 +428,44 @@ export async function renderSegments(
         if (audioInfo?.duration && audioInfo.duration > targetDuration) {
           targetDuration = audioInfo.duration + 0.1
         }
-        args.push('-loop', '1', '-t', stillSeconds(targetDuration))
+        if (!useKenBurns) args.push('-loop', '1', '-t', stillSeconds(targetDuration))
       } else if (videoInfo?.duration && videoInfo.duration > 0) {
         targetDuration = videoInfo.duration
       }
+      const cacheKey = cacheDir
+        ? buildSegmentCacheKey(segment, {
+            width,
+            height,
+            targetDuration,
+            imageMotion: useKenBurns ? 'kenburns' : 'none',
+            transition: useFade ? 'fade' : 'none',
+            normalizeAudio,
+            variant: index,
+          })
+        : ''
+      const cachedPart = cacheDir && cacheKey ? join(cacheDir, `${cacheKey}.mp4`) : ''
+      if (cachedPart && existsSync(cachedPart)) {
+        copyFileSync(cachedPart, output)
+        cachedSegments += 1
+        parts.push(output)
+        if (segment.subtitleText && segment.subtitleText.trim()) {
+          srtEntries.push(...buildTimedSubtitleEntries(cursorSec, Math.max(0.5, targetDuration - 0.1), segment.subtitleText))
+        }
+        cursorSec += targetDuration
+        options.onProgress?.(index + 1, total)
+        continue
+      }
       args.push('-i', segment.path)
 
-      const vChain: string[] = [
-        `scale=${width}:${height}:force_original_aspect_ratio=decrease`,
-        `pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=black`,
-        'setsar=1',
-        `fps=${RENDER_FPS}`,
-        'format=yuv420p',
-      ]
+      const vChain: string[] = segment.kind === 'image' && useKenBurns
+        ? buildKenBurnsFilters(width, height, targetDuration, index)
+        : [
+            `scale=${width}:${height}:force_original_aspect_ratio=decrease`,
+            `pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=black`,
+            'setsar=1',
+            `fps=${RENDER_FPS}`,
+            'format=yuv420p',
+          ]
       if (useFade && targetDuration > fadeDur * 2.2) {
         const outStart = Math.max(0, targetDuration - fadeDur).toFixed(2)
         vChain.push(`fade=t=in:st=0:d=${fadeDur}`, `fade=t=out:st=${outStart}:d=${fadeDur}`)
@@ -330,16 +475,18 @@ export async function renderSegments(
 
       if (segment.audioPath) {
         args.push('-i', segment.audioPath)
+        const norm = buildAudioNormalizeSuffix(normalizeAudio, true)
         if (videoInfo?.hasAudio) {
           audioFilter =
             '[0:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=0.25[orig];' +
             '[1:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,apad[vo];' +
-            '[orig][vo]amix=inputs=2:duration=first:dropout_transition=2,aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,apad[a]'
+            `[orig][vo]amix=inputs=2:duration=first:dropout_transition=2,aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo${norm},apad[a]`
         } else {
-          audioFilter = '[1:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,apad[a]'
+          audioFilter = `[1:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo${norm},apad[a]`
         }
       } else if (videoInfo?.hasAudio) {
-        audioFilter = '[0:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,apad[a]'
+        const norm = buildAudioNormalizeSuffix(normalizeAudio, true)
+        audioFilter = `[0:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo${norm},apad[a]`
       } else {
         args.push('-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=stereo')
         audioFilter = '[1:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,apad[a]'
@@ -372,6 +519,13 @@ export async function renderSegments(
         output,
       )
       await runFfmpeg(bin, args, options.signal)
+      if (cachedPart) {
+        try {
+          copyFileSync(output, cachedPart)
+        } catch {
+          // 缓存写入失败不阻断本次成片导出。
+        }
+      }
       parts.push(output)
       if (segment.subtitleText && segment.subtitleText.trim()) {
         srtEntries.push(...buildTimedSubtitleEntries(cursorSec, Math.max(0.5, targetDuration - 0.1), segment.subtitleText))
@@ -438,8 +592,7 @@ export async function renderSegments(
           '-i',
           options.bgmPath,
           '-filter_complex',
-          `[1:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=${vol.toFixed(2)}[bgm];` +
-            `[0:a][bgm]amix=inputs=2:duration=first:dropout_transition=2,aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo[a]`,
+          buildBgmMixFilter(vol, options.duckBgm !== false),
           '-map',
           '0:v',
           '-map',
@@ -460,7 +613,12 @@ export async function renderSegments(
       currentFilm = bgmFilm
     }
 
-    return { bytes: new Uint8Array(readFileSync(currentFilm)), segments: parts.length, srt: srt || undefined }
+    return {
+      bytes: new Uint8Array(readFileSync(currentFilm)),
+      segments: parts.length,
+      cachedSegments,
+      srt: srt || undefined,
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -498,6 +656,37 @@ export async function extractVideoFrame(bin: string, input: string, atSeconds = 
   } catch {
     // 视频太短、没有可解码画面或 ffmpeg 拒绝输入时抽帧失败，评审退回纯文本。
     return undefined
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+/**
+ * 从视频末尾抽取最后一帧 PNG，供「尾帧接力下一镜」使用。
+ * 若 `-sseof` 抽帧失败（如极短片段），则自动回退到首帧。
+ * @param bin - ffmpeg 可执行文件路径或命令名。
+ * @param input - 视频文件路径。
+ * @returns PNG 字节；视频无法解码时返回 undefined。
+ */
+export async function extractVideoLastFrame(bin: string, input: string): Promise<Uint8Array | undefined> {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-canvas-lastframe-'))
+  try {
+    const output = join(dir, 'last-frame.png')
+    await runFfmpeg(bin, [
+      '-y',
+      '-sseof',
+      '-0.15',
+      '-i',
+      input,
+      '-frames:v',
+      '1',
+      '-update',
+      '1',
+      output,
+    ])
+    return new Uint8Array(readFileSync(output))
+  } catch {
+    return extractVideoFrame(bin, input, 0)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

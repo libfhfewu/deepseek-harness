@@ -1200,3 +1200,63 @@ test('多轨时间线、导演台、导出前自检、分镜搜索与本地修�
   mouse(harness.window, document.getElementById('exportProjectJson') as HTMLElement, 'click', { button: 0 })
   assert.ok(harness.blobs.length >= 1, '导出项目 JSON 应生成下载 Blob')
 })
+
+test('全局风格锁批量追加、导出 SRT 字幕、任务一键重试失败与 AI 分镜可编辑草稿', async (t) => {
+  const harness = boot(t, [
+    { ...SHOTS[0], id: 'shot-fail', seq: 4, prompt: '失误镜头', text: '这是测试旁白', status: 'failed', error: '超时' },
+  ])
+  await harness.waitFor(() => harness.dom.window.document.querySelectorAll('.node').length === 4)
+  const document = harness.dom.window.document
+
+  // 全局风格锁保存并批量追加
+  mouse(harness.window, document.getElementById('projectMenuBtn') as HTMLElement, 'click', { button: 0 })
+  mouse(harness.window, document.getElementById('styleLockBtn') as HTMLElement, 'click', { button: 0 })
+  assert.equal((document.getElementById('styleLockModal') as HTMLElement).hidden, false)
+  mouse(harness.window, buttonByText(document.getElementById('stylePresetChips') as HTMLElement, '电影感写实'), 'click', { button: 0 })
+  mouse(harness.window, document.getElementById('styleApplyAllBtn') as HTMLElement, 'click', { button: 0 })
+  await harness.waitFor(() =>
+    harness.requests.some((req) => req.path.includes('/canvas-api/shots/update') && req.body.includes('电影感胶片质感')),
+  )
+
+  // 导出 SRT 字幕
+  const blobsBefore = harness.blobs.length
+  mouse(harness.window, document.getElementById('projectMenuBtn') as HTMLElement, 'click', { button: 0 })
+  mouse(harness.window, document.getElementById('exportSrtBtn') as HTMLElement, 'click', { button: 0 })
+  assert.equal(harness.blobs.length, blobsBefore + 1, '应导出 .srt 字幕文件 Blob')
+
+  // 任务面板一键重试全部失败节点
+  mouse(harness.window, document.getElementById('toggleDrawer') as HTMLElement, 'click', { button: 0 })
+  mouse(harness.window, document.querySelectorAll('#drawerTabs button')[1] as HTMLElement, 'click', { button: 0 })
+  const retryAll = document.getElementById('taskRetryAll') as HTMLButtonElement
+  assert.equal(retryAll.hidden, false)
+  mouse(harness.window, retryAll, 'click', { button: 0 })
+  await harness.waitFor(() =>
+    harness.requests.some((req) => req.path === '/canvas-api/shots/generate' && req.body.includes('shot-fail')),
+  )
+
+  // AI 分镜草稿支持手动新增一镜与切换图/视类型
+  mouse(harness.window, document.getElementById('aiPlan') as HTMLElement, 'click', { button: 0 })
+  mouse(harness.window, document.getElementById('planAddRow') as HTMLElement, 'click', { button: 0 })
+  const typeBtn = document.querySelector('.plan-type-btn') as HTMLButtonElement
+  assert.equal(typeBtn.textContent, '图片')
+  mouse(harness.window, typeBtn, 'click', { button: 0 })
+  assert.equal((document.querySelector('.plan-type-btn') as HTMLButtonElement).textContent, '视频')
+})
+
+test('视频节点抽尾帧接力与导出弹窗默认开启运镜/响度均衡/人声闪避', async (t) => {
+  const harness = boot(t)
+  await harness.waitFor(() => harness.dom.window.document.querySelectorAll('.node').length === 3)
+  const document = harness.dom.window.document
+
+  const videoNode = document.querySelector('.node[data-id="shot-3"]') as HTMLElement
+  mouse(harness.window, videoNode, 'mousedown', { button: 0 })
+  const chainBtn = videoNode.querySelector('button[aria-label="抽尾帧接力"]') as HTMLButtonElement
+  assert.ok(chainBtn, '有素材的视频节点应显示抽尾帧接力按钮')
+  mouse(harness.window, chainBtn, 'click', { button: 0 })
+  await harness.waitFor(() => harness.requests.some((req) => req.path === '/canvas-api/shots/chain-last-frame'))
+
+  mouse(harness.window, document.getElementById('exportFilmBtn') as HTMLElement, 'click', { button: 0 })
+  assert.equal((document.getElementById('renderKenBurns') as HTMLInputElement).checked, true)
+  assert.equal((document.getElementById('renderLoudnorm') as HTMLInputElement).checked, true)
+  assert.equal((document.getElementById('renderDuckBgm') as HTMLInputElement).checked, true)
+})

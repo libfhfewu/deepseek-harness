@@ -6,8 +6,9 @@ import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { ServerResponse, type IncomingMessage } from 'node:http'
 import { Readable } from 'node:stream'
+import { buildGenerationFingerprint, findReusableAsset } from '../src/cache.ts'
 import { closestDuration, closestResolution, speechCapabilityOf, videoCapabilityOf } from '../src/index.ts'
-import { buildSrtContent, buildTimedSubtitleEntries, collectRenderShots, escapeSubtitlesFilterPath, formatSrtTimestamp, resolveRenderSize, splitSubtitleClauses } from '../src/render.ts'
+import { buildAudioNormalizeSuffix, buildBgmMixFilter, buildKenBurnsFilters, buildSegmentCacheKey, buildSrtContent, buildTimedSubtitleEntries, collectRenderShots, escapeSubtitlesFilterPath, formatSrtTimestamp, resolveRenderSize, splitSubtitleClauses } from '../src/render.ts'
 import { StoryboardStore } from '../src/store.ts'
 import { handleCanvasApiRequest, type CanvasApi } from '../src/web-api.ts'
 import { renderCanvasHtml } from '../src/web-ui.ts'
@@ -494,4 +495,161 @@ test('画布轻量状态接口透传 lite 参数，页面渲染正确注入独�
   await handleCanvasApiRequest(api, req, res)
   assert.equal(statusCode, 200)
   assert.deepEqual(seen, [{ id: 'p1', lite: true }])
+})
+
+test('Ken Burns 动态运镜滤镜按序号交替推近/拉远/横移，loudnorm 仅作用真实音轨', () => {
+  const f0 = buildKenBurnsFilters(1280, 720, 4, 0).join(',')
+  const f1 = buildKenBurnsFilters(1280, 720, 4, 1).join(',')
+  const f2 = buildKenBurnsFilters(1280, 720, 4, 2).join(',')
+  assert.match(f0, /scale=2560:1440/)
+  assert.match(f0, /min\(1\.0\+0\.12\*on\/120,1\.14\)/)
+  assert.match(f1, /max\(1\.12-0\.12\*on\/120,1\.0\)/)
+  assert.match(f2, /zoompan=z='1\.10'/)
+
+  assert.equal(buildAudioNormalizeSuffix(true, true), ',loudnorm=I=-16:TP=-1.5:LRA=11')
+  assert.equal(buildAudioNormalizeSuffix(true, false), '')
+  assert.equal(buildAudioNormalizeSuffix(false, true), '')
+})
+
+test('生成参数指纹缓存精确复用有效素材并在参数变更或文件缺失时失效', (t) => {
+  const store = withStore(t)
+  const project = store.createProject('缓存测试')
+  const a = store.createShot({ projectId: project.id, x: 0, y: 0, type: 'image', prompt: '雨夜橘猫' })
+  const readyA = store.updateShot(a.id, { status: 'ready', assetIds: ['asset-ok'] })!
+  const b = store.createShot({ projectId: project.id, x: 300, y: 0, type: 'image', prompt: '雨夜橘猫' })
+  const c = store.createShot({ projectId: project.id, x: 600, y: 0, type: 'image', prompt: '晴天白猫' })
+
+  assert.equal(buildGenerationFingerprint(readyA, 'm1'), buildGenerationFingerprint(b, 'm1'))
+  assert.notEqual(buildGenerationFingerprint(readyA, 'm1'), buildGenerationFingerprint(c, 'm1'))
+  assert.notEqual(buildGenerationFingerprint(readyA, 'm1'), buildGenerationFingerprint(b, 'm2'))
+
+  const hit = findReusableAsset([readyA, b, c], b, 'm1', (id) => id === 'asset-ok')
+  assert.equal(hit?.sourceShotId, readyA.id)
+  assert.deepEqual(hit?.assetIds, ['asset-ok'])
+
+  // 素材文件缺失时不误命中
+  assert.equal(findReusableAsset([readyA, b, c], b, 'm1', () => false), undefined)
+  // 提示词不同不误命中
+  assert.equal(findReusableAsset([readyA, b, c], c, 'm1', () => true), undefined)
+})
+
+test('HTTP 生成接口透传 force 标志，导出接口透传 imageMotion 与 normalizeAudio', async () => {
+  const seenGenerate: Array<{ force?: boolean }> = []
+  const seenRender: Array<{ imageMotion?: string; normalizeAudio?: boolean }> = []
+  const call = async (url: string, body: Record<string, unknown>) => {
+    const req = Readable.from([JSON.stringify(body)]) as IncomingMessage
+    req.url = url
+    req.method = 'POST'
+    const res = new ServerResponse(req)
+    let raw = ''
+    res.writeHead = (() => res) as ServerResponse['writeHead']
+    res.end = ((chunk?: string) => {
+      raw = typeof chunk === 'string' ? chunk : ''
+      return res
+    }) as ServerResponse['end']
+    const api = {
+      generateShot: async (_id, _count, options) => {
+        seenGenerate.push(options ?? {})
+        return { id: 's1', cacheHit: !options?.force }
+      },
+      startRender: (_id, opts) => {
+        if (opts && typeof opts !== 'string') {
+          seenRender.push({ imageMotion: opts.imageMotion, normalizeAudio: opts.normalizeAudio })
+        }
+        return { id: 'rt-2', status: 'running' }
+      },
+    } as CanvasApi
+    await handleCanvasApiRequest(api, req, res)
+    return JSON.parse(raw) as Record<string, unknown>
+  }
+
+  const cachedRes = await call('/canvas-api/shots/generate', { id: 's1' })
+  assert.equal(cachedRes.cacheHit, true)
+  const forcedRes = await call('/canvas-api/shots/generate', { id: 's1', force: true })
+  assert.equal(forcedRes.cacheHit, false)
+  assert.deepEqual(seenGenerate, [{ force: false }, { force: true }])
+
+  await call('/canvas-api/render', { id: 'p1', async: true, imageMotion: 'kenburns', normalizeAudio: false })
+  assert.deepEqual(seenRender, [{ imageMotion: 'kenburns', normalizeAudio: false }])
+})
+
+test('BGM 人声闪避滤镜与片段级渲染缓存键行为正确', () => {
+  const ducked = buildBgmMixFilter(0.25, true)
+  assert.match(ducked, /sidechaincompress/)
+  assert.match(ducked, /volume=0\.25/)
+  assert.doesNotMatch(buildBgmMixFilter(0.25, false), /sidechaincompress/)
+
+  const base = {
+    shotId: 's1',
+    kind: 'image' as const,
+    path: '/nonexistent/a.png',
+    duration: 3,
+  }
+  const spec = {
+    width: 1280,
+    height: 720,
+    targetDuration: 3,
+    imageMotion: 'kenburns' as const,
+    transition: 'none' as const,
+    normalizeAudio: true,
+    variant: 0,
+  }
+  const k1 = buildSegmentCacheKey(base, spec)
+  const k2 = buildSegmentCacheKey(base, { ...spec, targetDuration: 5 })
+  const k3 = buildSegmentCacheKey(base, { ...spec, variant: 1 })
+  assert.notEqual(k1, k2)
+  assert.notEqual(k1, k3)
+  assert.equal(k1, buildSegmentCacheKey(base, spec))
+})
+
+test('HTTP 接口支持预估消耗、尾帧接力与 duckBgm 透传', async () => {
+  const seenDuck: Array<boolean | undefined> = []
+  const call = async (method: string, url: string, body?: Record<string, unknown>) => {
+    const req = Readable.from(body ? [JSON.stringify(body)] : []) as IncomingMessage
+    req.url = url
+    req.method = method
+    const res = new ServerResponse(req)
+    let statusCode = 0
+    let raw = ''
+    res.writeHead = ((s: number) => {
+      statusCode = s
+      return res
+    }) as ServerResponse['writeHead']
+    res.end = ((chunk?: string) => {
+      raw = typeof chunk === 'string' ? chunk : ''
+      return res
+    }) as ServerResponse['end']
+    const api = {
+      estimateProjectGeneration: async () => ({
+        newImages: 2,
+        newVideoSeconds: 6,
+        newAudioChars: 0,
+        cacheHits: 1,
+        skipped: 0,
+        deferred: 0,
+      }),
+      chainVideoLastFrame: async (id) => ({
+        shot: { id: 'next-video', refShotId: id, refAssetId: 'last-png' },
+        frameAsset: { id: 'last-png', kind: 'image' },
+      }),
+      startRender: (_id, opts) => {
+        if (opts && typeof opts !== 'string') seenDuck.push(opts.duckBgm)
+        return { id: 'rt-3', status: 'running' }
+      },
+    } as CanvasApi
+    await handleCanvasApiRequest(api, req, res)
+    return { statusCode, data: JSON.parse(raw) as Record<string, unknown> }
+  }
+
+  const est = await call('GET', '/canvas-api/projects/estimate?id=p1')
+  assert.equal(est.statusCode, 200)
+  assert.equal((est.data.estimate as { cacheHits: number }).cacheHits, 1)
+
+  const chained = await call('POST', '/canvas-api/shots/chain-last-frame', { id: 'v1' })
+  assert.equal(chained.statusCode, 200)
+  assert.equal((chained.data.shot as { refAssetId: string }).refAssetId, 'last-png')
+
+  await call('POST', '/canvas-api/render', { id: 'p1', async: true, duckBgm: false })
+  await call('POST', '/canvas-api/render', { id: 'p1', async: true })
+  assert.deepEqual(seenDuck, [false, true])
 })

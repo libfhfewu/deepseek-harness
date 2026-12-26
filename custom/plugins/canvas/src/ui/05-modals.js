@@ -26,14 +26,53 @@ function renderPlan() {
     return
   }
   state.plan.shots.forEach(function (shot, index) {
-    var row = el('div', 'plan-shot')
+    var wrap = el('div', 'plan-shot-wrap plan-shot')
+    var row = el('div', 'plan-shot-main')
     row.appendChild(el('span', 'seq', ('0' + (index + 1)).slice(-2)))
-    row.appendChild(el('span', 'type-chip ' + shot.type, TYPE_INFO[shot.type].short))
+    var typeBtn = el('button', 'plan-type-btn', shot.type === 'video' ? '视频' : '图片')
+    typeBtn.type = 'button'
+    typeBtn.title = '点击切换图片/视频类型'
+    typeBtn.addEventListener('click', function () {
+      shot.type = shot.type === 'video' ? 'image' : 'video'
+      shot.duration = shot.type === 'video' ? 6 : 3
+      renderPlan()
+    })
+    row.appendChild(typeBtn)
     var input = el('input')
     input.value = shot.prompt
+    input.placeholder = '输入这一镜的画面提示词…'
     input.addEventListener('input', function () { shot.prompt = input.value })
     row.appendChild(input)
-    row.appendChild(el('span', 'meta', shot.type === 'video' ? shot.duration + 's · 视频' : '图片'))
+    var durBtn = el(
+      'button',
+      'plan-dur-btn',
+      (shot.duration || (shot.type === 'video' ? 6 : 3)) + 's · ' + (shot.type === 'video' ? '视频' : '图片'),
+    )
+    durBtn.type = 'button'
+    durBtn.title = '点击切换时长'
+    durBtn.addEventListener('click', function () {
+      shot.duration = shot.type === 'video' ? (shot.duration === 10 ? 6 : 10) : (shot.duration >= 5 ? 2 : (shot.duration || 3) + 1)
+      renderPlan()
+    })
+    row.appendChild(durBtn)
+    var upBtn = el('button', 'drop', '↑')
+    upBtn.type = 'button'
+    upBtn.disabled = index === 0
+    upBtn.addEventListener('click', function () {
+      var moved = state.plan.shots.splice(index, 1)[0]
+      state.plan.shots.splice(index - 1, 0, moved)
+      renderPlan()
+    })
+    row.appendChild(upBtn)
+    var downBtn = el('button', 'drop', '↓')
+    downBtn.type = 'button'
+    downBtn.disabled = index === state.plan.shots.length - 1
+    downBtn.addEventListener('click', function () {
+      var moved = state.plan.shots.splice(index, 1)[0]
+      state.plan.shots.splice(index + 1, 0, moved)
+      renderPlan()
+    })
+    row.appendChild(downBtn)
     var drop = el('button', 'drop', '×')
     drop.type = 'button'
     drop.title = '移除这一镜'
@@ -42,7 +81,16 @@ function renderPlan() {
       renderPlan()
     })
     row.appendChild(drop)
-    host.appendChild(row)
+    wrap.appendChild(row)
+    var subRow = el('div', 'plan-shot-sub')
+    subRow.appendChild(el('span', 'meta', '旁白'))
+    var narInput = el('input')
+    narInput.value = shot.narration || ''
+    narInput.placeholder = '可选：创建时自动附带一条连线配音节点'
+    narInput.addEventListener('input', function () { shot.narration = narInput.value })
+    subRow.appendChild(narInput)
+    wrap.appendChild(subRow)
+    host.appendChild(wrap)
   })
 }
 
@@ -678,8 +726,8 @@ async function applyRetouch() {
           rt.shot.x + NODE_WIDTH + 80 + col2 * (NODE_WIDTH + 40),
           rt.shot.y + row2 * (NODE_HEIGHT + 30),
         )
-        await patchShot(nodeAdded.id, { params: { ratio: presets[p][3] } })
-        state.shots.push(nodeAdded)
+        var patchedAdded = await patchShot(nodeAdded.id, { params: { ratio: presets[p][3] } })
+        state.shots.push(normalizeShot(patchedAdded || nodeAdded))
       }
       renderNodes()
       closeRetouchModal()
@@ -832,8 +880,30 @@ function renderTimeline() {
       var clip = el('div', 'tl-clip audio' + (isSelected(shot.id) ? ' on' : ''))
       clip.style.width = Math.max(120, Math.min(320, dur * 28)) + 'px'
       clip.appendChild(el('div', 'tl-clip-title', '🔊 ' + shotLine(shot)))
-      var src = shot.refShotId ? shotById(shot.refShotId) : null
-      clip.appendChild(el('div', 'tl-clip-controls', dur + 's' + (src ? ' · 绑 #' + src.seq : '')))
+      var aCtrl = el('div', 'tl-clip-controls')
+      aCtrl.appendChild(el('span', '', dur + 's'))
+      var bindSel = document.createElement('select')
+      bindSel.className = 'tl-bind-select'
+      var unOpt = el('option', '', '未绑定镜头')
+      unOpt.value = ''
+      bindSel.appendChild(unOpt)
+      visuals.forEach(function (vs, vIdx) {
+        var opt = el('option', '', '绑 #' + (vIdx + 1))
+        opt.value = vs.id
+        if (shot.refShotId === vs.id) opt.selected = true
+        bindSel.appendChild(opt)
+      })
+      bindSel.addEventListener('click', function (e) { e.stopPropagation() })
+      bindSel.addEventListener('change', function (e) {
+        e.stopPropagation()
+        patchShot(shot.id, { refShotId: bindSel.value }).then(function () {
+          renderNodes()
+          renderTimeline()
+          toast(bindSel.value ? '已绑定旁白到镜头' : '已解除旁白绑定')
+        })
+      })
+      aCtrl.appendChild(bindSel)
+      clip.appendChild(aCtrl)
       clip.addEventListener('click', function () {
         selectOnly(shot.id)
         renderTimeline()
@@ -911,6 +981,163 @@ async function createNodeFromDirector(type) {
     q('directorModal').hidden = true
     toast('已创建' + (type === 'video' ? '视频' : '图片') + '节点')
   }
+}
+
+/* ---------- 全局风格锁 / 导出 SRT / 批量生成旁白 ---------- */
+
+var STYLE_PRESETS = [
+  ['电影感写实', '电影感胶片质感，自然柔和光影，浅景深，细节真实', '模糊、水印、过曝、低画质'],
+  ['日系清透胶片', '日系清透胶片色调，柔和逆光，空气感，细腻颗粒', '浓重滤镜、畸形、文字水印'],
+  ['极简产品影棚', '商业影棚产品摄影，干净纯色背景，柔和轮廓光，高质感', '杂乱背景、反光过强、变形'],
+  ['赛博朋克霓虹', '赛博朋克雨夜霓虹，蓝紫粉冷暖对比，湿地倒影，氛围感', '灰蒙蒙、低对比、多余文字'],
+  ['温暖绘本插画', '温暖手绘插画风格，柔和粉彩色盘，纸感肌理，构图舒展', '照片写实、阴暗恐怖、杂色'],
+  ['国风工笔水墨', '新中式国风工笔水墨，留白意境，淡雅青绿设色', '现代欧美卡通、刺眼荧光色'],
+]
+
+function styleLockKey() {
+  return state.project ? 'wuli-canvas-style-' + state.project.id : ''
+}
+
+function loadStyleLock() {
+  var key = styleLockKey()
+  if (!key) return { prefix: '', negative: '' }
+  try {
+    var raw = window.localStorage.getItem(key)
+    var parsed = raw ? JSON.parse(raw) : null
+    return {
+      prefix: parsed && typeof parsed.prefix === 'string' ? parsed.prefix : '',
+      negative: parsed && typeof parsed.negative === 'string' ? parsed.negative : '',
+    }
+  } catch (error) {
+    return { prefix: '', negative: '' }
+  }
+}
+
+function saveStyleLock(data) {
+  var key = styleLockKey()
+  if (!key) return
+  try {
+    window.localStorage.setItem(key, JSON.stringify({ prefix: data.prefix || '', negative: data.negative || '' }))
+  } catch (error) { /* 忽略本地存储配额错误 */ }
+}
+
+function openStyleLockModal() {
+  if (!state.project) {
+    toast('请先新建项目', true)
+    return
+  }
+  var current = loadStyleLock()
+  q('stylePrefixInput').value = current.prefix
+  q('styleNegInput').value = current.negative
+  var chips = q('stylePresetChips')
+  chips.textContent = ''
+  STYLE_PRESETS.forEach(function (preset) {
+    var btn = el('button', 'chip', preset[0])
+    btn.type = 'button'
+    btn.addEventListener('click', function () {
+      q('stylePrefixInput').value = preset[1]
+      q('styleNegInput').value = preset[2]
+    })
+    chips.appendChild(btn)
+  })
+  q('styleLockModal').hidden = false
+}
+
+async function applyStyleLockToAll() {
+  var prefix = q('stylePrefixInput').value.trim()
+  var negative = q('styleNegInput').value.trim()
+  saveStyleLock({ prefix: prefix, negative: negative })
+  var targets = state.shots.filter(function (s) {
+    var t = typeOf(s)
+    return t === 'image' || t === 'video'
+  })
+  if (!targets.length || (!prefix && !negative)) {
+    q('styleLockModal').hidden = true
+    toast('已保存项目风格锁')
+    return
+  }
+  var updatedCount = 0
+  for (var i = 0; i < targets.length; i += 1) {
+    var shot = targets[i]
+    var patch = {}
+    if (prefix) {
+      var p = String(shot.prompt || '').trim()
+      if (p.indexOf(prefix) < 0) patch.prompt = p ? p + '，' + prefix : prefix
+    }
+    if (negative && typeOf(shot) === 'image') {
+      var n = String(shot.negativePrompt || '').trim()
+      if (n.indexOf(negative) < 0) patch.negativePrompt = n ? n + '，' + negative : negative
+    }
+    if (Object.keys(patch).length) {
+      await patchShot(shot.id, patch)
+      updatedCount += 1
+    }
+  }
+  q('styleLockModal').hidden = true
+  renderNodes()
+  toast('已保存风格锁，并更新了 ' + updatedCount + ' 个镜头')
+}
+
+function fmtSrtTime(sec) {
+  var safe = Math.max(0, Number(sec) || 0)
+  var ms = Math.round(safe * 1000)
+  var h = Math.floor(ms / 3600000)
+  var m = Math.floor((ms % 3600000) / 60000)
+  var s = Math.floor((ms % 60000) / 1000)
+  var rem = ms % 1000
+  var pad2 = function (v) { return (v < 10 ? '0' : '') + v }
+  var pad3 = function (v) { return (v < 10 ? '00' : v < 100 ? '0' : '') + v }
+  return pad2(h) + ':' + pad2(m) + ':' + pad2(s) + ',' + pad3(rem)
+}
+
+function exportSrtSubtitles() {
+  if (!state.project) {
+    toast('请先新建项目', true)
+    return
+  }
+  var visuals = orderedShots().filter(function (s) {
+    var t = typeOf(s)
+    return t === 'image' || t === 'video'
+  })
+  var cursor = 0
+  var blocks = []
+  var idx = 1
+  visuals.forEach(function (shot) {
+    var dur = Number(shot.duration || (typeOf(shot) === 'video' ? 6 : 3))
+    var linkedAudio = state.shots.find(function (s) { return typeOf(s) === 'audio' && s.refShotId === shot.id && (s.text || '').trim() })
+    var text = (shot.text || '').trim() || (linkedAudio ? linkedAudio.text.trim() : '')
+    if (text) {
+      blocks.push(idx + '\n' + fmtSrtTime(cursor) + ' --> ' + fmtSrtTime(cursor + dur) + '\n' + text)
+      idx += 1
+    }
+    cursor += dur
+  })
+  if (!blocks.length) {
+    toast('没有找到可导出的台词/旁白正文', true)
+    return
+  }
+  downloadText(blocks.join('\n\n') + '\n', safeFileName(state.project.title) + '.srt')
+  toast('已导出 SRT 字幕（' + blocks.length + ' 条）')
+}
+
+async function generateAllAudios() {
+  var speechCap = state.capability && state.capability.speech
+  if (!(speechCap && speechCap.configured)) {
+    toast('请先在「系统设置 → 模型 → 语音合成」配置语音模型', true)
+    return
+  }
+  var targets = state.shots.filter(function (s) {
+    return typeOf(s) === 'audio' && String(s.text || '').trim() && !mediaAsset(s) && s.status !== 'generating'
+  })
+  if (!targets.length) {
+    toast('没有待生成的旁白音频节点')
+    return
+  }
+  var queued = 0
+  for (var i = 0; i < targets.length; i += 1) {
+    if (await generateShot(targets[i].id)) queued += 1
+  }
+  toast('已排队生成 ' + queued + ' 条旁白配音')
 }
 
 /* ---------- 分镜连贯预演播放器（声画同步 Animatic Preview） ---------- */
@@ -1107,6 +1334,9 @@ async function startExportFilm() {
   var ratio = q('renderRatio').value || state.project.ratio || '16:9'
   var resolution = q('renderResolution').value || '720P'
   var transition = q('renderTransition').value === 'fade' ? 'fade' : 'none'
+  var imageMotion = q('renderKenBurns') && q('renderKenBurns').checked ? 'kenburns' : 'none'
+  var normalizeAudio = !q('renderLoudnorm') || Boolean(q('renderLoudnorm').checked)
+  var duckBgm = !q('renderDuckBgm') || Boolean(q('renderDuckBgm').checked)
   var burnSubtitles = Boolean(q('renderSubtitles').checked)
   var bgmAssetId = q('renderBgm').value || ''
   var bgmVolume = Math.min(1, Math.max(0.05, Number(q('renderBgmVolume').value || 20) / 100))
@@ -1122,6 +1352,9 @@ async function startExportFilm() {
         ratio: ratio,
         resolution: resolution,
         transition: transition,
+        imageMotion: imageMotion,
+        normalizeAudio: normalizeAudio,
+        duckBgm: duckBgm,
         burnSubtitles: burnSubtitles,
         bgmAssetId: bgmAssetId || undefined,
         bgmVolume: bgmAssetId ? bgmVolume : undefined,
@@ -1154,7 +1387,8 @@ async function startExportFilm() {
       throw new Error(task.error || '成片导出失败')
     }
     setRenderProgress(true, '成片导出完成', 1, 1)
-    toast('成片已存入素材库')
+    var cachedNote = task.cachedSegments ? '（复用分片缓存 ' + task.cachedSegments + ' 段）' : ''
+    toast('成片已存入素材库' + cachedNote)
     openPreview(task.asset.id, '成片', 'video')
   } catch (error) {
     toast(error.message, true)

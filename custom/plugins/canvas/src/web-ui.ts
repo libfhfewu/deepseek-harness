@@ -55,6 +55,8 @@ ${CANVAS_CSS}  </style>
           <div class="pop-menu" id="projectMenu" hidden>
             <button type="button" id="newProject">新建项目</button>
             <button type="button" id="renameProject">重命名当前项目</button>
+            <button type="button" id="styleLockBtn">全局风格锁（画风统一）</button>
+            <button type="button" id="exportSrtBtn">导出 SRT 字幕</button>
             <button type="button" id="exportProjectJson">导出项目备份（JSON）</button>
             <button type="button" id="importProjectJson">导入项目备份（JSON）</button>
             <button type="button" id="deleteProject" class="danger">删除当前项目</button>
@@ -79,6 +81,7 @@ ${CANVAS_CSS}  </style>
           <button type="button" id="moreMenuBtn" class="ghost" aria-expanded="false">更多 ▾</button>
           <div class="pop-menu align-right" id="moreMenu" hidden>
             <button type="button" id="generateSelected">生成选中节点</button>
+            <button type="button" id="retryAllFailed">重试全部失败节点</button>
             <button type="button" id="insertAsset">从素材库插入</button>
             <button type="button" id="autoLayout">自动整理排版</button>
             <button type="button" id="refreshStatus">刷新生成状态</button>
@@ -214,7 +217,10 @@ ${CANVAS_CSS}  </style>
           <div id="inspectorBody"></div>
         </div>
         <div class="drawer-pane" id="tasksPane" hidden>
-          <p class="drawer-note" id="taskSummary"></p>
+          <div class="task-head">
+            <p class="drawer-note" id="taskSummary"></p>
+            <button type="button" id="taskRetryAll" class="ghost" hidden>全部重试</button>
+          </div>
           <div id="taskList" style="display:flex;flex-direction:column;gap:6px"></div>
         </div>
       </div>
@@ -294,6 +300,7 @@ ${CANVAS_CSS}  </style>
         </div>
         <div class="modal-actions">
           <label class="plan-check"><input type="checkbox" id="planGenerate" checked /> 创建后立即生成</label>
+          <button type="button" id="planAddRow" class="ghost">＋ 新增一镜</button>
           <button type="button" id="planClose" class="ghost">关闭</button>
           <button type="button" id="planCreate" class="primary" disabled>创建镜头</button>
         </div>
@@ -349,6 +356,15 @@ ${CANVAS_CSS}  </style>
             <input type="range" id="renderBgmVolume" min="5" max="100" step="5" value="20" />
           </label>
           <label class="plan-check render-full">
+            <input type="checkbox" id="renderKenBurns" checked /> 静态图片动态运镜（Ken Burns 缓慢推拉，零视频额度）
+          </label>
+          <label class="plan-check render-full">
+            <input type="checkbox" id="renderLoudnorm" checked /> 自动均衡人声与 BGM 响度（loudnorm 防爆音）
+          </label>
+          <label class="plan-check render-full">
+            <input type="checkbox" id="renderDuckBgm" checked /> BGM 人声智能闪避（有人声时自动压低背景音乐）
+          </label>
+          <label class="plan-check render-full">
             <input type="checkbox" id="renderSubtitles" /> 烧录台词字幕（使用连线音频节点正文生成 SRT）
           </label>
         </div>
@@ -401,7 +417,9 @@ ${CANVAS_CSS}  </style>
         </div>
         <div class="timeline-tracks" id="timelineTracks"></div>
         <div class="modal-actions">
-          <span class="status">点击镜头块定位 · 用箭头重排顺序 · 修改秒数即时保存</span>
+          <span class="status">点击镜头块定位 · 下拉绑定旁白镜头 · 修改秒数即时保存</span>
+          <button type="button" id="timelineGenAudio" class="ghost">生成全部旁白</button>
+          <button type="button" id="timelineSrt" class="ghost">导出 SRT</button>
           <button type="button" id="timelineAnimatic" class="ghost">声画预演</button>
           <button type="button" id="timelineExport" class="accent">导出 MP4</button>
           <button type="button" id="timelineClose" class="ghost">关闭</button>
@@ -425,6 +443,27 @@ ${CANVAS_CSS}  </style>
           <button type="button" id="directorCreateImage">新建图片节点</button>
           <button type="button" id="directorCreateVideo" class="primary">新建视频节点</button>
           <button type="button" id="directorClose" class="ghost">关闭</button>
+        </div>
+      </div>
+    </div>
+    <div class="modal" id="styleLockModal" hidden>
+      <div class="modal-card style-card">
+        <h3>项目全局风格锁（画风统一）</h3>
+        <p class="drawer-note">锁定全项目的统一风格词与反向词，一键批量追加到所有图片/视频镜头，避免前后画风乱跳。</p>
+        <div class="chips" id="stylePresetChips"></div>
+        <label class="render-field">
+          <span>全局风格关键词（自动追加去重）</span>
+          <textarea id="stylePrefixInput" rows="2" placeholder="例如：电影感胶片色调，柔和轮廓光，浅景深，细节丰富"></textarea>
+        </label>
+        <label class="render-field">
+          <span>全局反向提示词（仅图片节点）</span>
+          <input id="styleNegInput" placeholder="例如：模糊、文字水印、畸形手指、低分辨率" />
+        </label>
+        <div class="modal-actions">
+          <button type="button" id="styleClearBtn" class="ghost danger">清空锁定</button>
+          <button type="button" id="styleSaveBtn" class="ghost">仅保存</button>
+          <button type="button" id="styleApplyAllBtn" class="primary">保存并应用到全画布</button>
+          <button type="button" id="styleCloseBtn" class="ghost">关闭</button>
         </div>
       </div>
     </div>

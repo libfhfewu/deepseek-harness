@@ -528,6 +528,7 @@ function renderTasks() {
   host.textContent = ''
   var generating = state.shots.filter(function (shot) { return shot.status === 'generating' })
   var failed = state.shots.filter(function (shot) { return shot.status === 'failed' })
+  if (q('taskRetryAll')) q('taskRetryAll').hidden = failed.length === 0
   q('taskSummary').textContent = generating.length || failed.length
     ? generating.length + ' 个生成中 · ' + failed.length + ' 个失败'
     : '当前没有进行中的生成任务'
@@ -811,6 +812,19 @@ function renderMinimap() {
   }
 }
 
+async function retryAllFailedShots() {
+  var failed = state.shots.filter(function (s) { return s.status === 'failed' && isGenerative(s) })
+  if (!failed.length) {
+    toast('当前没有失败的生成节点')
+    return
+  }
+  var queued = 0
+  for (var i = 0; i < failed.length; i += 1) {
+    if (await generateShot(failed[i].id)) queued += 1
+  }
+  toast('已重新排队 ' + queued + ' 个失败节点')
+}
+
 /* ---------- 项目 JSON 完整备份导出 / 导入 ---------- */
 
 function exportProjectJsonBackup() {
@@ -910,6 +924,38 @@ function bind() {
       toggleHeaderMenu('moreMenuBtn', 'moreMenu')
     })
   }
+  if (q('styleLockBtn')) q('styleLockBtn').addEventListener('click', function () {
+    closeHeaderMenus()
+    openStyleLockModal()
+  })
+  if (q('styleCloseBtn')) q('styleCloseBtn').addEventListener('click', function () { q('styleLockModal').hidden = true })
+  if (q('styleClearBtn')) q('styleClearBtn').addEventListener('click', function () {
+    q('stylePrefixInput').value = ''
+    q('styleNegInput').value = ''
+    saveStyleLock({ prefix: '', negative: '' })
+    toast('已清空项目风格锁')
+  })
+  if (q('styleSaveBtn')) q('styleSaveBtn').addEventListener('click', function () {
+    saveStyleLock({ prefix: q('stylePrefixInput').value.trim(), negative: q('styleNegInput').value.trim() })
+    q('styleLockModal').hidden = true
+    toast('已保存项目风格锁')
+  })
+  if (q('styleApplyAllBtn')) q('styleApplyAllBtn').addEventListener('click', applyStyleLockToAll)
+  if (q('exportSrtBtn')) q('exportSrtBtn').addEventListener('click', function () {
+    closeHeaderMenus()
+    exportSrtSubtitles()
+  })
+  if (q('timelineSrt')) q('timelineSrt').addEventListener('click', exportSrtSubtitles)
+  if (q('timelineGenAudio')) q('timelineGenAudio').addEventListener('click', generateAllAudios)
+  if (q('retryAllFailed')) q('retryAllFailed').addEventListener('click', function () {
+    closeHeaderMenus()
+    retryAllFailedShots()
+  })
+  if (q('taskRetryAll')) q('taskRetryAll').addEventListener('click', retryAllFailedShots)
+  if (q('planAddRow')) q('planAddRow').addEventListener('click', function () {
+    state.plan.shots.push({ type: 'image', prompt: '', duration: 3, narration: '', ref: 0 })
+    renderPlan()
+  })
   if (q('exportProjectJson')) q('exportProjectJson').addEventListener('click', function () {
     closeHeaderMenus()
     exportProjectJsonBackup()
@@ -1222,6 +1268,10 @@ function bind() {
       closeHeaderMenus()
       if (q('zoomMenu')) q('zoomMenu').hidden = true
       closeMenu()
+      if (q('styleLockModal') && !q('styleLockModal').hidden) {
+        q('styleLockModal').hidden = true
+        return
+      }
       if (q('timelineModal') && !q('timelineModal').hidden) {
         q('timelineModal').hidden = true
         return
@@ -1323,6 +1373,34 @@ function bind() {
     if ((event.ctrlKey || event.metaKey) && !event.altKey && (event.key === 'y' || event.key === 'Y')) {
       event.preventDefault()
       redo()
+      return
+    }
+    if (
+      state.selected.length &&
+      (event.key === 'ArrowUp' || event.key === 'ArrowDown' || event.key === 'ArrowLeft' || event.key === 'ArrowRight')
+    ) {
+      event.preventDefault()
+      var step = event.shiftKey ? 1 : 10
+      var dx = event.key === 'ArrowLeft' ? -step : event.key === 'ArrowRight' ? step : 0
+      var dy = event.key === 'ArrowUp' ? -step : event.key === 'ArrowDown' ? step : 0
+      var movedItems = []
+      state.selected.forEach(function (id) {
+        var row = shotById(id)
+        var node = document.querySelector('.node[data-id="' + id + '"]')
+        if (!row || !node) return
+        row.x += dx
+        row.y += dy
+        node.style.left = row.x + 'px'
+        node.style.top = row.y + 'px'
+        movedItems.push({ id: row.id, x: row.x, y: row.y })
+      })
+      renderLinks()
+      window.clearTimeout(state.nudgeTimer)
+      state.nudgeTimer = window.setTimeout(function () {
+        if (movedItems.length) {
+          api('/canvas-api/shots/positions', { method: 'POST', body: JSON.stringify({ items: movedItems }) }).catch(function () {})
+        }
+      }, 250)
       return
     }
     if ((event.ctrlKey || event.metaKey) && (event.key === 'a' || event.key === 'A')) {

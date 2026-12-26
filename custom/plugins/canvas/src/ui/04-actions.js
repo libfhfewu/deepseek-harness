@@ -195,13 +195,15 @@ function addShotAtRight() {
   openNewMenu(rect.width / 2 - 90, 76, null, '')
 }
 
-async function generateShot(id) {
+async function generateShot(id, force) {
   try {
-    var payload = await api('/canvas-api/shots/generate', { method: 'POST', body: JSON.stringify({ id: id }) })
+    var body = force ? { id: id, force: true } : { id: id }
+    var payload = await api('/canvas-api/shots/generate', { method: 'POST', body: JSON.stringify(body) })
     var shot = shotById(id)
     if (shot) Object.assign(shot, payload.shot)
     renderNodes()
     schedulePolling()
+    if (payload.cacheHit) toast('命中参数缓存，已秒级复用已有素材（0 额度消耗）')
     return true
   } catch (error) {
     toast(error.message, true)
@@ -220,15 +222,51 @@ async function generateSelected() {
   toast(queued ? '已排队 ' + queued + ' 个图片或视频节点' : '没有可生成的节点（缺提示词、不是图片或视频节点，或正在生成中）')
 }
 
+async function chainLastFrameShot(id) {
+  toast('正在抽取视频尾帧并创建接力节点…')
+  try {
+    var payload = await api('/canvas-api/shots/chain-last-frame', {
+      method: 'POST',
+      body: JSON.stringify({ id: id }),
+    })
+    var created = normalizeShot(payload.shot)
+    state.shots.push(created)
+    renderNodes()
+    selectOnly(created.id)
+    toast('已抽取尾帧并接出下游视频节点')
+  } catch (error) {
+    toast('尾帧接力失败：' + error.message, true)
+  }
+}
+
 async function generateAll() {
   if (!state.project) return
   try {
+    var estPayload = null
+    try {
+      estPayload = await api('/canvas-api/projects/estimate?id=' + encodeURIComponent(state.project.id))
+    } catch (error) {
+      estPayload = null
+    }
+    var est = estPayload && estPayload.estimate
+    if (est && (est.newImages > 0 || est.newVideoSeconds > 0 || est.newAudioChars > 0)) {
+      var parts = []
+      if (est.newImages > 0) parts.push('图片 ' + est.newImages + ' 张')
+      if (est.newVideoSeconds > 0) parts.push('视频约 ' + est.newVideoSeconds + ' 秒')
+      if (est.newAudioChars > 0) parts.push('配音 ' + est.newAudioChars + ' 字')
+      var tip = '即将新生成：' + parts.join(' / ')
+      if (est.cacheHits > 0) tip += '\n（另有 ' + est.cacheHits + ' 个镜头命中缓存将 0 额度复用）'
+      if (est.deferred > 0) tip += '\n（' + est.deferred + ' 个依赖上游镜头的节点将顺延）'
+      tip += '\n\n确认继续排队？'
+      if (!window.confirm(tip)) return
+    }
     var payload = await api('/canvas-api/projects/generate', {
       method: 'POST',
       body: JSON.stringify({ id: state.project.id }),
     })
     var extra = payload.result.deferred ? '（含 ' + payload.result.deferred + ' 个等待参考镜头完成）' : ''
-    toast('已排队 ' + payload.result.queued + ' 个节点，跳过 ' + payload.result.skipped + ' 个' + extra)
+    var cacheNote = payload.result.cacheHits ? '，缓存复用 ' + payload.result.cacheHits + ' 个' : ''
+    toast('已排队 ' + payload.result.queued + ' 个节点' + cacheNote + '，跳过 ' + payload.result.skipped + ' 个' + extra)
     await openProject(state.project.id)
   } catch (error) {
     toast(error.message, true)

@@ -186,6 +186,8 @@ test('创作中心页面渲染正确注入独立样式表与批量管理控件',
   assert.ok(html.includes('id="worksMoreBtn"'))
   assert.ok(html.includes('id="importCanvasModal"'))
   assert.ok(html.includes('id="viewerAudio"'))
+  assert.ok(html.includes('id="studioPromptPills"'))
+  assert.ok(html.includes('id="speechTemplates"'))
 })
 
 test('批量删除接口 POST /studio-api/assets/batch-delete 去重并汇总结果', async (t) => {

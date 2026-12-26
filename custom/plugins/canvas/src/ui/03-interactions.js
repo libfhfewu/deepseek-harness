@@ -402,6 +402,9 @@ function openMenu(x, y, shot) {
         openPreview(mediaAsset(shot), nodeName(shot), type === 'video' ? 'video' : 'audio')
       })
     }
+    if (type === 'video' && shot.assetIds.length) {
+      menuItem(menu, '抽尾帧接力下一镜', function () { chainLastFrameShot(shot.id) })
+    }
     if (shot.refShotId || shot.refAssetId || shot.refAssetIds.length) {
       menuItem(menu, '取消参考关系', function () {
         patchShot(shot.id, { refShotId: '', refAssetId: '', refAssetIds: [] }).then(function () { renderNodes() })

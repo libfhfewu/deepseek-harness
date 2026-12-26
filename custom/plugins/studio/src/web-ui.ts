@@ -81,6 +81,7 @@ ${STUDIO_CSS}  </style>
                 </button>
                 <span class="status" id="optimizeStatus"></span>
               </div>
+              <div class="prompt-pills" id="studioPromptPills"></div>
             </div>
           </div>
 
@@ -167,6 +168,7 @@ ${STUDIO_CSS}  </style>
           </div>
           <div class="field">
             <div class="field-label"><span class="idx">02</span><span class="name">台词正文</span><span class="tail" id="speechCount">0</span></div>
+            <div class="prompt-pills" id="speechTemplates"></div>
             <textarea id="speechText" rows="5" maxlength="2000" placeholder="输入需要朗读的旁白或台词（最多 2000 字）…"></textarea>
           </div>
           <div class="field">
