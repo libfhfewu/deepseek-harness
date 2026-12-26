@@ -2,12 +2,14 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { EvalStore } from '../../eval-engine/src/store.ts'
 import type { TemporalMemoryStore } from '../../temporal-memory/src/store.ts'
 import { runText2SqlDemoCycle } from './demo.ts'
+import { runRealText2SqlRsiCycle, type RsiLlmCaller } from './real-runner.ts'
 import type { RsiRegistryStore } from './registry.ts'
 
 export interface RsiApiDeps {
   evalStore: EvalStore
   memoryStore: TemporalMemoryStore
   registry: RsiRegistryStore
+  getLlm?: () => { ready: boolean; modelLabel?: string; callLlm?: RsiLlmCaller }
 }
 
 function sendJson(res: ServerResponse, status: number, payload: unknown): void {
@@ -58,6 +60,7 @@ export async function handleRsiApiRequest(
         const list = deps.memoryStore.getTopicTimeline(domain, key)
         if (list.length > 0) timelines[key] = list
       }
+      const llmInfo = deps.getLlm?.() ?? { ready: false }
       return sendJson(res, 200, {
         domain,
         activeVersion,
@@ -67,6 +70,7 @@ export async function handleRsiApiRequest(
         activeFacts,
         reflections,
         timelines,
+        llmStatus: { ready: llmInfo.ready, modelLabel: llmInfo.modelLabel ?? '' },
       })
     }
 
@@ -107,6 +111,23 @@ export async function handleRsiApiRequest(
 
     if (pathname === '/rsi-api/demo/run' && method === 'POST') {
       const result = await runText2SqlDemoCycle(deps)
+      return sendJson(res, 200, result)
+    }
+
+    if (pathname === '/rsi-api/real/run' && method === 'POST') {
+      const llmInfo = deps.getLlm?.()
+      if (!llmInfo?.ready || !llmInfo.callLlm) {
+        return sendJson(res, 400, { error: '尚未检测到可用的默认对话模型，请先在设置中配置模型与 API 密钥。' })
+      }
+      const body = await readBody(req)
+      const maxCandidates = typeof body.maxCandidates === 'number' ? Math.max(1, Math.min(3, Math.trunc(body.maxCandidates))) : 2
+      const result = await runRealText2SqlRsiCycle({
+        callLlm: llmInfo.callLlm,
+        evalStore: deps.evalStore,
+        memoryStore: deps.memoryStore,
+        registry: deps.registry,
+        maxCandidates,
+      })
       return sendJson(res, 200, result)
     }
 

@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { EvalStore } from '../../eval-engine/src/store.ts'
 import { TemporalMemoryStore } from '../../temporal-memory/src/store.ts'
+import type { RsiLlmCaller } from './real-runner.ts'
 import { RsiRegistryStore } from './registry.ts'
 import { handleRsiApiRequest } from './web-api.ts'
 import { renderRsiHtml } from './web-ui.ts'
@@ -12,6 +13,7 @@ export * from './gatekeeper.ts'
 export * from './registry.ts'
 export * from './loop.ts'
 export * from './demo.ts'
+export * from './real-runner.ts'
 export * from './web-api.ts'
 export * from './web-ui.ts'
 
@@ -28,20 +30,121 @@ interface WebServerLike {
   }): () => void
 }
 
+interface ChatRuntime {
+  controller: { catalog(): Promise<{ default?: { provider?: string; model?: string } | null }> }
+  llm: {
+    resolveCallConfig(input: { provider: string; model: string }): Promise<{ provider: string; model: string }>
+    stream(input: {
+      provider: string
+      model: string
+      system: string
+      messages: Array<{ role: 'user'; content: Array<{ type: 'text'; text: string }> }>
+      maxTokens: number
+      signal: AbortSignal
+    }): AsyncIterable<{
+      type: string
+      text?: string
+      usage?: { inputTokens?: number; outputTokens?: number }
+    }>
+  }
+}
+
 export const name = 'dsh-custom-rsi'
 export const inject = ['webServer']
 
 /**
- * Cordis 插件入口：注册 `/rsi` 原生「评测与进化」工作台与 `/rsi-api/*` 接口。
+ * Cordis 插件入口：注册 `/rsi` 原生「评测与进化」工作台与 `/rsi-api/*` 接口，
+ * 并可选接入宿主默认对话模型（`modelController` + `llm`）运行真实 Text2SQL RSI 闭环。
  */
 export function apply(ctx: Context, config: RsiPluginConfig = {}): void {
   const dataDir = config.dataDir || join(process.cwd(), 'custom', '.dsh-dev', 'rsi')
   const evalStore = new EvalStore(join(dataDir, 'eval.sqlite'))
   const memoryStore = new TemporalMemoryStore(join(dataDir, 'temporal-memory.sqlite'))
   const registry = new RsiRegistryStore(join(dataDir, 'rsi.sqlite'))
-  const deps = { evalStore, memoryStore, registry }
-  const host = ctx as Context & { webServer: WebServerLike }
 
+  let chat: ChatRuntime | undefined
+  let cachedModelLabel = ''
+
+  ctx.inject(['modelController', 'llm'], (modelHost) => {
+    const typed = modelHost as Context & {
+      modelController: ChatRuntime['controller']
+      llm: ChatRuntime['llm']
+    }
+    chat = { controller: typed.modelController, llm: typed.llm }
+    void typed.modelController
+      .catalog()
+      .then((catalog) => {
+        if (catalog.default?.model) cachedModelLabel = catalog.default.model
+      })
+      .catch(() => {
+        // 忽略启动期目录读取失败，运行时再实时获取
+      })
+    modelHost.effect(() => () => {
+      chat = undefined
+      cachedModelLabel = ''
+    })
+  })
+
+  const callLlm: RsiLlmCaller = async ({ system, user, maxTokens = 512, signal }) => {
+    if (!chat) throw new Error('宿主尚未挂载默认对话模型服务')
+    const catalog = await chat.controller.catalog()
+    const provider = catalog.default?.provider
+    const model = catalog.default?.model
+    if (!provider || !model) throw new Error('尚未设置默认对话模型，请先在设置中配置模型与 API 密钥')
+    cachedModelLabel = model
+
+    const resolved = await chat.llm.resolveCallConfig({ provider, model })
+    const startMs = Date.now()
+    let text = ''
+    let inputTokens = 0
+    let outputTokens = 0
+    const abortController = new AbortController()
+    const onAbort = () => abortController.abort()
+    signal?.addEventListener('abort', onAbort, { once: true })
+
+    try {
+      for await (const chunk of chat.llm.stream({
+        provider: resolved.provider,
+        model: resolved.model,
+        system,
+        messages: [{ role: 'user', content: [{ type: 'text', text: user }] }],
+        maxTokens,
+        signal: abortController.signal,
+      })) {
+        if (typeof chunk.text === 'string') text += chunk.text
+        if (chunk.usage) {
+          if (typeof chunk.usage.inputTokens === 'number') inputTokens = chunk.usage.inputTokens
+          if (typeof chunk.usage.outputTokens === 'number') outputTokens = chunk.usage.outputTokens
+        }
+      }
+    } finally {
+      signal?.removeEventListener('abort', onAbort)
+    }
+
+    // 若供应商流式响应未返回 usage 字段，使用字符数做保守估算
+    if (inputTokens === 0) inputTokens = Math.ceil((system.length + user.length) / 3)
+    if (outputTokens === 0) outputTokens = Math.ceil(text.length / 3)
+
+    return {
+      text,
+      inputTokens,
+      outputTokens,
+      latencyMs: Date.now() - startMs,
+    }
+  }
+
+  const deps = {
+    evalStore,
+    memoryStore,
+    registry,
+    getLlm: () => ({
+      ready: Boolean(chat),
+      modelLabel: cachedModelLabel,
+      callLlm: chat ? callLlm : undefined,
+    }),
+  }
+
+  const host = ctx as Context & { webServer: WebServerLike }
   ctx.effect(() => {
     const disposePage = host.webServer.register({
       kind: 'exact',
