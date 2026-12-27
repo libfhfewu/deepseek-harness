@@ -7,6 +7,8 @@ import type { AssetsService } from '../../assets/src/index.ts'
 import { sniffFile } from '../../assets/src/store.ts'
 import type { AssetMeta } from '../../assets/src/types.ts'
 import { profileView, recordProfiles } from '../../wuli/profiles.ts'
+import { CallLedger } from '../../wuli/call-ledger.ts'
+import { isFallbackEligibleError, ProfileCircuitBreaker } from '../../wuli/circuit-breaker.ts'
 import { generateImages, isMiniMaxUrl, type ReferenceImage } from './image-client.ts'
 import { JobStore, StudioQueue, type JobRecord } from './jobs.ts'
 import { normalizePresets, resolvePreset } from './presets.ts'
@@ -81,6 +83,8 @@ export class StudioService extends Service<StudioConfig> {
   private readonly concurrency: number
   private readonly timeoutMs: number
   private readonly optimizeSystem: string
+  private readonly ledger: CallLedger
+  private readonly imageBreaker = new ProfileCircuitBreaker()
   private readRecord?: (id: CredentialKey) => Promise<CredentialRecord | undefined>
   private chat?: ChatRuntime
 
@@ -96,6 +100,7 @@ export class StudioService extends Service<StudioConfig> {
     this.timeoutMs = Math.max(Math.trunc(config.requestTimeoutMs ?? 180_000), 10_000)
     this.optimizeSystem = config.optimizeSystemPrompt?.trim() || DEFAULT_OPTIMIZE_SYSTEM
     this.assets = ctx.assets as AssetsService
+    this.ledger = new CallLedger(join(dirname(dirname(config.dbPath)), 'workbench', 'ledger.sqlite'))
 
     this.store = new JobStore(config.dbPath)
     const resumed = this.store.requeueExternalVideoJobs()
@@ -112,6 +117,7 @@ export class StudioService extends Service<StudioConfig> {
       return () => {
         this.queue.shutdown()
         this.store.close()
+        this.ledger.close()
         console.log('[studio] 创作中心已关闭')
       }
     })
@@ -311,14 +317,31 @@ export class StudioService extends Service<StudioConfig> {
     const timeout = AbortSignal.timeout(60_000)
     const signal = callerSignal ? AbortSignal.any([callerSignal, timeout]) : timeout
     const request = buildSpeechRequest(profile.baseUrl, profile.model, apiKey, text, voice, speed)
+    const t0 = Date.now()
     let response: Response
     try {
       response = await fetch(request.url, { ...request.init, signal })
     } catch (error) {
+      this.ledger.record({
+        module: 'studio',
+        kind: 'speech',
+        model: profile.model,
+        status: 'failed',
+        latencyMs: Date.now() - t0,
+        errorCode: callerSignal?.aborted ? 'aborted' : 'network',
+      })
       if (callerSignal?.aborted) throw new StudioRequestError(499, '已取消语音合成')
       throw new StudioRequestError(502, `语音合成请求失败：${error instanceof Error ? error.message : String(error)}`)
     }
     if (!response.ok) {
+      this.ledger.record({
+        module: 'studio',
+        kind: 'speech',
+        model: profile.model,
+        status: 'failed',
+        latencyMs: Date.now() - t0,
+        errorCode: `http-${response.status}`,
+      })
       let detail = ''
       try {
         detail = (await response.text()).slice(0, 300)
@@ -329,11 +352,45 @@ export class StudioService extends Service<StudioConfig> {
     }
     if (request.encoding === 'hex') {
       const decoded = decodeMiniMaxSpeech(await response.json())
-      if ('error' in decoded) throw new StudioRequestError(502, `语音合成失败：${decoded.error}`)
+      if ('error' in decoded) {
+        this.ledger.record({
+          module: 'studio',
+          kind: 'speech',
+          model: profile.model,
+          status: 'failed',
+          latencyMs: Date.now() - t0,
+          errorCode: 'decode',
+        })
+        throw new StudioRequestError(502, `语音合成失败：${decoded.error}`)
+      }
+      this.ledger.record({
+        module: 'studio',
+        kind: 'speech',
+        model: profile.model,
+        status: 'succeeded',
+        latencyMs: Date.now() - t0,
+      })
       return { bytes: decoded.bytes, mediaType: 'audio/mpeg', ext: 'mp3', model: profile.model }
     }
     const bytes = new Uint8Array(await response.arrayBuffer())
-    if (bytes.length === 0) throw new StudioRequestError(502, '语音合成返回空音频')
+    if (bytes.length === 0) {
+      this.ledger.record({
+        module: 'studio',
+        kind: 'speech',
+        model: profile.model,
+        status: 'failed',
+        latencyMs: Date.now() - t0,
+        errorCode: 'empty',
+      })
+      throw new StudioRequestError(502, '语音合成返回空音频')
+    }
+    this.ledger.record({
+      module: 'studio',
+      kind: 'speech',
+      model: profile.model,
+      status: 'succeeded',
+      latencyMs: Date.now() - t0,
+    })
     return { bytes, mediaType: 'audio/mpeg', ext: 'mp3', model: profile.model }
   }
 
@@ -419,6 +476,7 @@ export class StudioService extends Service<StudioConfig> {
       assets: this.assets.stats(),
       concurrency: this.concurrency,
       running: this.queue.running,
+      circuitBreakers: this.imageBreaker.snapshot(),
     }
   }
 
@@ -534,22 +592,45 @@ export class StudioService extends Service<StudioConfig> {
         firstFrame = { bytes, mime: meta.mime, filename: this.assets.filename(meta) }
       }
 
-      const result = await generateVideo({
-        baseUrl: profile.baseUrl,
-        apiKey: await this.profileKey(VIDEO_KEY, profile.id),
-        model: profile.model,
-        prompt: job.prompt,
-        duration: job.duration || 6,
-        resolution: job.resolution || '768P',
-        ratio: job.ratio || undefined,
-        firstFrame,
-        timeoutMs: Math.max(this.timeoutMs, 600_000),
-        existingTaskId: job.externalTaskId || undefined,
-        onTaskCreated: (taskId) => {
-          this.store.update(job.id, { externalTaskId: taskId })
-        },
-        signal,
-      })
+      const videoStart = Date.now()
+      let result
+      try {
+        result = await generateVideo({
+          baseUrl: profile.baseUrl,
+          apiKey: await this.profileKey(VIDEO_KEY, profile.id),
+          model: profile.model,
+          prompt: job.prompt,
+          duration: job.duration || 6,
+          resolution: job.resolution || '768P',
+          ratio: job.ratio || undefined,
+          firstFrame,
+          timeoutMs: Math.max(this.timeoutMs, 600_000),
+          existingTaskId: job.externalTaskId || undefined,
+          onTaskCreated: (taskId) => {
+            this.store.update(job.id, { externalTaskId: taskId })
+          },
+          signal,
+        })
+        this.ledger.record({
+          module: 'studio',
+          kind: 'video',
+          provider: job.presetId || 'minimax-video',
+          model: profile.model,
+          status: 'succeeded',
+          latencyMs: Date.now() - videoStart,
+        })
+      } catch (error) {
+        this.ledger.record({
+          module: 'studio',
+          kind: 'video',
+          provider: job.presetId || 'minimax-video',
+          model: profile.model,
+          status: 'failed',
+          latencyMs: Date.now() - videoStart,
+          errorCode: String((error as { code?: string })?.code ?? 'error'),
+        })
+        throw error
+      }
 
       return [
         this.assets.put({
@@ -573,13 +654,11 @@ export class StudioService extends Service<StudioConfig> {
       ]
     }
 
-    const models = await this.imageProfiles()
-    const profile = job.profileId ? models.find((row) => row.id === job.profileId) : models[0]
-    if (!profile?.baseUrl || !profile.model) {
+    const models = (await this.imageProfiles()).filter((row) => Boolean(row.baseUrl && row.model))
+    if (models.length === 0) {
       throw new StudioRequestError(409, '任务对应的图片模型已被删除或配置失效，请重新选择模型')
     }
-    const preset = this.presetsConfig.find((row) => row.id === job.presetId)
-      ?? resolvePreset(this.presetsConfig, this.defaultPresetId, profile.baseUrl)
+    const candidates = this.imageBreaker.pickCandidates(models, job.profileId || undefined)
 
     let reference: ReferenceImage | undefined
     if (job.referenceId) {
@@ -589,34 +668,71 @@ export class StudioService extends Service<StudioConfig> {
       reference = { bytes, mime: meta.mime, filename: this.assets.filename(meta) }
     }
 
-    const results = await generateImages({
-      baseUrl: profile.baseUrl,
-      apiKey: await this.profileKey(IMAGE_KEY, profile.id),
-      model: profile.model,
-      preset,
-      prompt: job.prompt,
-      negativePrompt: job.negativePrompt,
-      size: job.size,
-      count: job.count,
-      reference,
-      timeoutMs: this.timeoutMs,
-      signal,
-    })
-
-    return results.map((result) =>
-      this.assets.put({
-        bytes: result.bytes,
-        kind: 'image',
-        mime: result.mime,
-        prompt: job.prompt,
-        negativePrompt: job.negativePrompt,
-        provider: preset.id,
-        model: profile.model,
-        params: { size: job.size, count: job.count, referenceId: job.referenceId, revisedPrompt: result.revisedPrompt },
-        source: 'image-gen',
-        title: titleFromPrompt(job.prompt),
-      }).id,
-    )
+    let lastError: unknown
+    for (let idx = 0; idx < candidates.length; idx += 1) {
+      const profile = candidates[idx]
+      const fallbackUsed = idx > 0 || (Boolean(job.profileId) && profile.id !== job.profileId)
+      const preset = resolvePreset(this.presetsConfig, this.defaultPresetId, profile.baseUrl)
+      if (reference && !preset.supportsReference && idx > 0) continue
+      const imgStart = Date.now()
+      try {
+        const results = await generateImages({
+          baseUrl: profile.baseUrl,
+          apiKey: await this.profileKey(IMAGE_KEY, profile.id),
+          model: profile.model,
+          preset,
+          prompt: job.prompt,
+          negativePrompt: job.negativePrompt,
+          size: job.size,
+          count: job.count,
+          reference,
+          timeoutMs: this.timeoutMs,
+          signal,
+        })
+        this.imageBreaker.recordSuccess(profile.id)
+        this.ledger.record({
+          module: 'studio',
+          kind: 'image',
+          provider: preset.id,
+          model: profile.model,
+          status: 'succeeded',
+          latencyMs: Date.now() - imgStart,
+          fallbackUsed,
+        })
+        return results.map((result) =>
+          this.assets.put({
+            bytes: result.bytes,
+            kind: 'image',
+            mime: result.mime,
+            prompt: job.prompt,
+            negativePrompt: job.negativePrompt,
+            provider: preset.id,
+            model: profile.model,
+            params: { size: job.size, count: job.count, referenceId: job.referenceId, revisedPrompt: result.revisedPrompt },
+            source: 'image-gen',
+            title: titleFromPrompt(job.prompt),
+          }).id,
+        )
+      } catch (error) {
+        lastError = error
+        const eligible = isFallbackEligibleError(error)
+        if (eligible) {
+          this.imageBreaker.recordFailure(profile.id, error instanceof Error ? error.message : String(error))
+        }
+        this.ledger.record({
+          module: 'studio',
+          kind: 'image',
+          provider: preset.id,
+          model: profile.model,
+          status: 'failed',
+          latencyMs: Date.now() - imgStart,
+          fallbackUsed,
+          errorCode: String((error as { code?: string })?.code ?? 'error'),
+        })
+        if (!eligible || signal.aborted || idx >= candidates.length - 1) throw error
+      }
+    }
+    throw lastError ?? new StudioRequestError(502, '图片生成失败')
   }
 
   /** 读取指定模型的密钥；密钥只在发起请求时取出，不进入任务记录或界面快照。 */

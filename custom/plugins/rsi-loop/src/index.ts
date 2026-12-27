@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { CallLedger } from '../../wuli/call-ledger.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import { EvalStore } from '../../eval-engine/src/store.ts'
 import { TemporalMemoryStore } from '../../temporal-memory/src/store.ts'
@@ -57,6 +58,7 @@ export function apply(ctx: Context, config: RsiPluginConfig = {}): void {
   const evalStore = new EvalStore(join(dataDir, 'eval.sqlite'))
   const memoryStore = new TemporalMemoryStore(join(dataDir, 'temporal-memory.sqlite'))
   const registry = new RsiRegistryStore(join(dataDir, 'rsi.sqlite'))
+  const ledger = new CallLedger(join(dirname(dataDir), 'workbench', 'ledger.sqlite'))
 
   let chat: ChatRuntime | undefined
   let cachedModelLabel = ''
@@ -112,6 +114,17 @@ export function apply(ctx: Context, config: RsiPluginConfig = {}): void {
       text = collected.text
       inputTokens = collected.inputTokens
       outputTokens = collected.outputTokens
+    } catch (error) {
+      ledger.record({
+        module: 'rsi-loop',
+        kind: 'llm',
+        provider: resolved.provider,
+        model: resolved.model,
+        status: 'failed',
+        latencyMs: Date.now() - startMs,
+        errorCode: 'rsi-llm-error',
+      })
+      throw error
     } finally {
       signal?.removeEventListener('abort', onAbort)
     }
@@ -119,12 +132,23 @@ export function apply(ctx: Context, config: RsiPluginConfig = {}): void {
     // 若供应商流式响应未返回 usage 字段，使用字符数做保守估算
     if (inputTokens === 0) inputTokens = Math.ceil((system.length + user.length) / 3)
     if (outputTokens === 0) outputTokens = Math.ceil(text.length / 3)
+    const latencyMs = Date.now() - startMs
+    ledger.record({
+      module: 'rsi-loop',
+      kind: 'llm',
+      provider: resolved.provider,
+      model: resolved.model,
+      status: 'succeeded',
+      latencyMs,
+      inputTokens,
+      outputTokens,
+    })
 
     return {
       text,
       inputTokens,
       outputTokens,
-      latencyMs: Date.now() - startMs,
+      latencyMs,
     }
   }
 
@@ -164,6 +188,7 @@ export function apply(ctx: Context, config: RsiPluginConfig = {}): void {
       evalStore.close()
       memoryStore.close()
       registry.close()
+      ledger.close()
     }
   })
 }

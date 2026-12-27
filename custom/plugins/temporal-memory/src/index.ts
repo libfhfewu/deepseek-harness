@@ -3,6 +3,7 @@ import type { PreStepDecision } from '@deepseek-ai/dsh-agent'
 import { createUserMessage, type ContextFormed, type UserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { TemporalMemoryStore } from './store.ts'
+import { DEFAULT_CONTEXT_BUDGETS, trimContextText } from '../../wuli/context-budget.ts'
 
 export * from './types.ts'
 export * from './scoring.ts'
@@ -25,6 +26,8 @@ export interface TemporalMemoryConfig {
   defaultDomain?: string
   /** 自动注入最大条数。 */
   injectTopK?: number
+  /** 自动注入的 Token 预算上限，默认 600。 */
+  maxContextTokens?: number
 }
 
 /** 从消息列表中提取最近一条用户纯文本输入。 */
@@ -61,6 +64,7 @@ export class TemporalMemoryService extends Service<TemporalMemoryConfig> {
   private readonly autoInject: boolean
   private readonly defaultDomain?: string
   private readonly injectTopK: number
+  private readonly maxContextTokens: number
 
   constructor(ctx: Context, config: TemporalMemoryConfig) {
     super(ctx, 'temporalMemory')
@@ -71,6 +75,7 @@ export class TemporalMemoryService extends Service<TemporalMemoryConfig> {
     this.autoInject = config.autoInject !== false
     this.defaultDomain = config.defaultDomain?.trim() || undefined
     this.injectTopK = Math.max(1, Math.min(10, Math.trunc(config.injectTopK ?? 4)))
+    this.maxContextTokens = Math.max(120, Math.trunc(config.maxContextTokens ?? DEFAULT_CONTEXT_BUDGETS.memoryMaxTokens))
 
     this.registerTools(ctx)
     if (this.autoInject) {
@@ -241,11 +246,13 @@ export class TemporalMemoryService extends Service<TemporalMemoryConfig> {
           if (decision.kind === 'reject' || signal.aborted || step !== 1) return decision
           const query = extractLatestHumanText(messages)
           if (!query || query.length < 2) return decision
-          const contextText = this.store.buildPreStepContext(query, {
+          const rawContextText = this.store.buildPreStepContext(query, {
             domain: this.defaultDomain,
             topK: this.injectTopK,
             minScore: 0.12,
           })
+          if (!rawContextText) return decision
+          const contextText = trimContextText(rawContextText, this.maxContextTokens).text
           if (!contextText) return decision
           return {
             ...decision,

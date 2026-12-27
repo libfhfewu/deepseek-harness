@@ -3,6 +3,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { CallLedger } from '../../wuli/call-ledger.ts'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type AttachmentStore from '../../../../packages/attachment/attachment/src/index.ts'
 import type { ImageAttachmentRef, ImageMediaType } from '../../../../packages/attachment/attachment/src/index.ts'
@@ -145,6 +146,8 @@ export class StoryboardService extends Service<CanvasConfig> {
   private readonly ffmpegPath: string
   /** 片段级渲染缓存目录，默认落在数据库同级 render-cache/ 下。 */
   private readonly renderCacheDir: string
+  /** 跨插件共享的统一调用账本（workbench/ledger.sqlite）。 */
+  private readonly ledger: CallLedger
   /** AI 分镜与镜头评审语义缓存（TTL 1 小时，零新依赖）。 */
   private readonly planCache = new SemanticTtlCache<PlanResult>(60 * 60 * 1000, 64)
   private readonly critiqueCache = new SemanticTtlCache<CritiqueResult>(60 * 60 * 1000, 64)
@@ -175,6 +178,7 @@ export class StoryboardService extends Service<CanvasConfig> {
     const interrupted = this.store.markInterruptedSyncShots()
     this.ffmpegPath = config.ffmpegPath?.trim() ?? ''
     this.renderCacheDir = join(dirname(config.dbPath), 'render-cache')
+    this.ledger = new CallLedger(join(dirname(dirname(config.dbPath)), 'workbench', 'ledger.sqlite'))
 
     ctx.effect(() => {
       console.log(`[canvas] 视频创作画布已就绪 | ${config.dbPath}${interrupted ? ` | 清理中断节点 ${interrupted} 个` : ''}`)
@@ -184,6 +188,7 @@ export class StoryboardService extends Service<CanvasConfig> {
         for (const task of this.renderTasks.values()) task.controller.abort()
         this.renderTasks.clear()
         this.store.close()
+        this.ledger.close()
         console.log('[canvas] 视频创作画布已关闭')
       }
     })
@@ -1442,9 +1447,19 @@ export class StoryboardService extends Service<CanvasConfig> {
     if (cachedPlan) {
       this.planCache.set(cacheKey, cachedPlan)
       this.addOptStat('llmCacheHits', 1)
+      this.ledger.record({
+        module: 'canvas',
+        kind: 'llm',
+        provider: resolved.provider,
+        model: resolved.model,
+        status: 'succeeded',
+        latencyMs: 0,
+        cacheHit: true,
+      })
       return cachedPlan
     }
     let output = ''
+    const planStart = Date.now()
     try {
       for await (const chunk of this.chat.llm.stream({
         provider: resolved.provider,
@@ -1457,12 +1472,31 @@ export class StoryboardService extends Service<CanvasConfig> {
         if (chunk.type === 'text-delta' && typeof chunk.text === 'string') output += chunk.text
       }
     } catch (error) {
+      this.ledger.record({
+        module: 'canvas',
+        kind: 'llm',
+        provider: resolved.provider,
+        model: resolved.model,
+        status: 'failed',
+        latencyMs: Date.now() - planStart,
+        errorCode: 'plan-error',
+      })
       throw new CanvasRequestError(502, `生成分镜失败：${error instanceof Error ? error.message : String(error)}`)
     }
     try {
       const parsed = parsePlan(output, limit)
       this.planCache.set(cacheKey, parsed)
       this.store.setSemanticCache(cacheKey, 'plan', parsed)
+      this.ledger.record({
+        module: 'canvas',
+        kind: 'llm',
+        provider: resolved.provider,
+        model: resolved.model,
+        status: 'succeeded',
+        latencyMs: Date.now() - planStart,
+        inputTokens: Math.ceil((PLAN_SYSTEM_PROMPT.length + text.length) / 3),
+        outputTokens: Math.ceil(output.length / 3),
+      })
       return parsed
     } catch (error) {
       throw new CanvasRequestError(502, error instanceof Error ? error.message : String(error))
@@ -1500,6 +1534,15 @@ export class StoryboardService extends Service<CanvasConfig> {
     if (cachedCritique) {
       this.critiqueCache.set(cacheKey, cachedCritique)
       this.addOptStat('llmCacheHits', 1)
+      this.ledger.record({
+        module: 'canvas',
+        kind: 'llm',
+        provider: resolved.provider,
+        model: resolved.model,
+        status: 'succeeded',
+        latencyMs: 0,
+        cacheHit: true,
+      })
       return cachedCritique
     }
     const lines = [
@@ -1529,6 +1572,7 @@ export class StoryboardService extends Service<CanvasConfig> {
       }
     }
     let output = ''
+    const critiqueStart = Date.now()
     try {
       for await (const chunk of this.chat.llm.stream({
         provider: resolved.provider,
@@ -1541,12 +1585,31 @@ export class StoryboardService extends Service<CanvasConfig> {
         if (chunk.type === 'text-delta' && typeof chunk.text === 'string') output += chunk.text
       }
     } catch (error) {
+      this.ledger.record({
+        module: 'canvas',
+        kind: 'llm',
+        provider: resolved.provider,
+        model: resolved.model,
+        status: 'failed',
+        latencyMs: Date.now() - critiqueStart,
+        errorCode: 'critique-error',
+      })
       throw new CanvasRequestError(502, `评审失败：${error instanceof Error ? error.message : String(error)}`)
     }
     try {
       const result: CritiqueResult = { ...parseCritique(output), withImage }
       this.critiqueCache.set(cacheKey, result)
       this.store.setSemanticCache(cacheKey, 'critique', result)
+      this.ledger.record({
+        module: 'canvas',
+        kind: 'llm',
+        provider: resolved.provider,
+        model: resolved.model,
+        status: 'succeeded',
+        latencyMs: Date.now() - critiqueStart,
+        inputTokens: Math.ceil((CRITIQUE_SYSTEM_PROMPT.length + prompt.length) / 3),
+        outputTokens: Math.ceil(output.length / 3),
+      })
       return result
     } catch (error) {
       throw new CanvasRequestError(502, error instanceof Error ? error.message : String(error))

@@ -1,7 +1,7 @@
 /**
  * 个人工作台浏览器端入口（dsh-custom-workbench）：
  * 1. 侧栏注册「行动中心」（order: 3），主区展示 /workbench 今日概览；
- * 2. 全局注册 Ctrl/Cmd + K 命令面板浮层，支持模糊搜索并一键切换全部工作台模块。
+ * 2. 全局注册 Ctrl/Cmd + K 命令面板浮层，接入 /workbench-api/search 跨模块模糊搜索。
  */
 window.__ModuleLoader__.load({
   id: 'dsh-custom-workbench',
@@ -11,13 +11,13 @@ window.__ModuleLoader__.load({
     const PANEL_ID = 'custom-workbench'
 
     const PALETTE_ITEMS = [
-      { id: 'nav-chat', title: '返回对话首页', hint: '主对话与快捷场景', panelId: null, keywords: 'chat home 对话 首页' },
-      { id: 'nav-workbench', title: '行动中心 · 今日概览', hint: '待办、任务与模块状态总览', panelId: 'custom-workbench', keywords: 'action overview 行动 概览 待办' },
-      { id: 'nav-skills', title: '技能中心', hint: '搜索、收藏与自建技能 SOP', panelId: 'wuli-skills', keywords: 'skill 技能 模板' },
-      { id: 'nav-kb', title: '知识库', hint: '文档入库、目录精读与混合检索', panelId: 'custom-kb', keywords: 'kb rag 知识库 文档' },
-      { id: 'nav-studio', title: '创作中心', hint: '生图、生视频、配音与作品库', panelId: 'custom-studio', keywords: 'studio 创作 配音 生图' },
-      { id: 'nav-canvas', title: '视频创作画布', hint: '无限画布分镜编排与导出', panelId: 'custom-canvas', keywords: 'canvas 视频 分镜 画布' },
-      { id: 'nav-rsi', title: '评测与进化', hint: '双时序记忆、五维评测与 RSI 门禁', panelId: 'custom-rsi-loop', keywords: 'rsi eval memory 评测 进化 记忆' },
+      { id: 'nav-chat', group: '导航', title: '返回对话首页', hint: '主对话与快捷场景', panelId: null, keywords: 'chat home 对话 首页' },
+      { id: 'nav-workbench', group: '导航', title: '行动中心 · 今日概览', hint: '待办、健康探针与省 Token 总账', panelId: 'custom-workbench', keywords: 'action overview 行动 概览 待办' },
+      { id: 'nav-skills', group: '导航', title: '技能中心', hint: '搜索、收藏与自建技能 SOP', panelId: 'wuli-skills', keywords: 'skill 技能 模板' },
+      { id: 'nav-kb', group: '导航', title: '知识库', hint: '文档入库、目录精读与混合检索', panelId: 'custom-kb', keywords: 'kb rag 知识库 文档' },
+      { id: 'nav-studio', group: '导航', title: '创作中心', hint: '生图、生视频、配音与作品库', panelId: 'custom-studio', keywords: 'studio 创作 配音 生图' },
+      { id: 'nav-canvas', group: '导航', title: '视频创作画布', hint: '无限画布分镜编排与导出', panelId: 'custom-canvas', keywords: 'canvas 视频 分镜 画布' },
+      { id: 'nav-rsi', group: '导航', title: '评测与进化', hint: '双时序记忆、五维评测与 RSI 门禁', panelId: 'custom-rsi-loop', keywords: 'rsi eval memory 评测 进化 记忆' },
     ]
 
     function detectTheme() {
@@ -52,9 +52,11 @@ window.__ModuleLoader__.load({
     function CommandPaletteOverlay({ open, onClose, onSelect }) {
       const [query, setQuery] = React.useState('')
       const [cursor, setCursor] = React.useState(0)
+      const [remoteItems, setRemoteItems] = React.useState(null)
+      const [searching, setSearching] = React.useState(false)
       const inputRef = React.useRef(null)
 
-      const filtered = React.useMemo(() => {
+      const localFiltered = React.useMemo(() => {
         const q = query.trim().toLowerCase()
         if (!q) return PALETTE_ITEMS
         return PALETTE_ITEMS.filter((it) => `${it.title} ${it.hint} ${it.keywords}`.toLowerCase().includes(q))
@@ -64,9 +66,45 @@ window.__ModuleLoader__.load({
         if (open) {
           setQuery('')
           setCursor(0)
+          setRemoteItems(null)
+          setSearching(false)
           setTimeout(() => inputRef.current?.focus(), 0)
         }
       }, [open])
+
+      React.useEffect(() => {
+        if (!open) return
+        const q = query.trim()
+        if (!q) {
+          setRemoteItems(null)
+          setSearching(false)
+          return
+        }
+        let canceled = false
+        setSearching(true)
+        const timer = setTimeout(() => {
+          fetch(`/workbench-api/search?q=${encodeURIComponent(q)}&limit=18`)
+            .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
+            .then((data) => {
+              if (!canceled && data && Array.isArray(data.items)) {
+                setRemoteItems(data.items)
+                setCursor(0)
+              }
+            })
+            .catch(() => {
+              if (!canceled) setRemoteItems(null)
+            })
+            .finally(() => {
+              if (!canceled) setSearching(false)
+            })
+        }, 160)
+        return () => {
+          canceled = true
+          clearTimeout(timer)
+        }
+      }, [open, query])
+
+      const filtered = query.trim() && remoteItems ? remoteItems : localFiltered
 
       if (!open) return null
       const dark = detectTheme() === 'dark'
@@ -91,7 +129,7 @@ window.__ModuleLoader__.load({
           React.createElement('div', {
             onClick: (e) => e.stopPropagation(),
             style: {
-              width: 'min(520px, calc(100vw - 24px))', background: bg, color: fg,
+              width: 'min(580px, calc(100vw - 24px))', background: bg, color: fg,
               border: `1px solid ${line}`, borderRadius: 14, overflow: 'hidden',
               boxShadow: '0 24px 64px rgba(0,0,0,0.32)',
             },
@@ -99,11 +137,11 @@ window.__ModuleLoader__.load({
             React.createElement('input', {
               ref: inputRef,
               value: query,
-              placeholder: '输入页面名称或关键词跳转…（Esc 关闭）',
+              placeholder: '搜页面、知识库文档、视频项目、角色、作品或记忆…（Esc 关闭）',
               onChange: (e) => { setQuery(e.target.value); setCursor(0) },
               onKeyDown: (e) => {
                 if (e.key === 'Escape') onClose()
-                else if (e.key === 'ArrowDown') { e.preventDefault(); setCursor((c) => Math.min(filtered.length - 1, c + 1)) }
+                else if (e.key === 'ArrowDown') { e.preventDefault(); setCursor((c) => Math.min(Math.max(0, filtered.length - 1), c + 1)) }
                 else if (e.key === 'ArrowUp') { e.preventDefault(); setCursor((c) => Math.max(0, c - 1)) }
                 else if (e.key === 'Enter' && filtered[cursor]) { onSelect(filtered[cursor].panelId); onClose() }
               },
@@ -112,24 +150,38 @@ window.__ModuleLoader__.load({
                 background: 'transparent', color: fg, padding: '14px 16px', fontSize: 15, outline: 'none',
               },
             }),
-            React.createElement('div', { style: { maxHeight: 340, overflowY: 'auto', padding: 6 } },
-              filtered.length === 0
-                ? React.createElement('div', { style: { padding: 24, textAlign: 'center', color: muted, fontSize: 13 } }, '无匹配命令')
-                : filtered.map((item, idx) =>
-                  React.createElement('button', {
-                    key: item.id, type: 'button',
-                    onMouseEnter: () => setCursor(idx),
-                    onClick: () => { onSelect(item.panelId); onClose() },
-                    style: {
-                      width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center',
-                      border: 'none', borderRadius: 8, padding: '10px 12px', cursor: 'pointer', textAlign: 'left',
-                      background: idx === cursor ? accentBg : 'transparent', color: idx === cursor ? accentFg : fg,
+            React.createElement('div', { style: { maxHeight: 360, overflowY: 'auto', padding: 6 } },
+              searching && filtered.length === 0
+                ? React.createElement('div', { style: { padding: 24, textAlign: 'center', color: muted, fontSize: 13 } }, '正在跨模块检索…')
+                : filtered.length === 0
+                  ? React.createElement('div', { style: { padding: 24, textAlign: 'center', color: muted, fontSize: 13 } }, '无匹配命令或内容')
+                  : filtered.map((item, idx) =>
+                    React.createElement('button', {
+                      key: item.id, type: 'button',
+                      onMouseEnter: () => setCursor(idx),
+                      onClick: () => { onSelect(item.panelId); onClose() },
+                      style: {
+                        width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10,
+                        border: 'none', borderRadius: 8, padding: '9px 12px', cursor: 'pointer', textAlign: 'left',
+                        background: idx === cursor ? accentBg : 'transparent', color: idx === cursor ? accentFg : fg,
+                      },
                     },
-                  },
-                    React.createElement('span', { style: { fontWeight: 550, fontSize: 14 } }, item.title),
-                    React.createElement('span', { style: { fontSize: 12, color: muted } }, item.hint),
+                      React.createElement('span', { style: { display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 } },
+                        React.createElement('span', {
+                          style: {
+                            fontSize: 11, padding: '1px 7px', borderRadius: 999, flexShrink: 0,
+                            background: accentBg, color: accentFg,
+                          },
+                        }, item.group || '跳转'),
+                        React.createElement('span', {
+                          style: { fontWeight: 550, fontSize: 13.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+                        }, item.title),
+                      ),
+                      React.createElement('span', {
+                        style: { fontSize: 12, color: muted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '40%' },
+                      }, item.hint),
+                    ),
                   ),
-                ),
             ),
           ),
         ),

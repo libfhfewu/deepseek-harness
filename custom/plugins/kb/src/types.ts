@@ -28,6 +28,8 @@ export interface KnowledgeBaseConfig {
   rerankModel?: string
   /** 外部 API 超时毫秒数，默认 30000。 */
   apiTimeoutMs?: number
+  /** 对话自动预检索注入的上下文 Token 预算上限，默认 2500。 */
+  maxContextTokens?: number
 }
 
 /** 知识库集合概览。 */

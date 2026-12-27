@@ -81,6 +81,7 @@ jobs:
           node --check custom/plugins/wuli/client.js
           node --check custom/plugins/rsi-loop/src/client.js
           node --check custom/plugins/workbench/src/client.js
+          node --check custom/plugins/workbench/src/client-app.js
           node --check custom/plugins/studio/src/client-app.js
           for f in custom/plugins/canvas/src/ui/*.js; do
             node --check "$f"
@@ -91,6 +92,8 @@ jobs:
           TSX_ESM="file://$(npm root -g)/tsx/dist/esm/index.mjs"
           node --import "$TSX_ESM" --test \
             custom/plugins/wuli/studio-skills.test.js \
+            custom/plugins/wuli/observability.test.ts \
+            custom/plugins/wuli/context-budget.test.ts \
             custom/plugins/assets/tests/assets.test.ts \
             custom/plugins/kb/tests/kb.test.ts \
             custom/plugins/studio/tests/minimax.test.ts \
