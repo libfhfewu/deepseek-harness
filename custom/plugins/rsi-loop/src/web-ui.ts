@@ -84,6 +84,7 @@ export function renderRsiHtml(): string {
           <input id="factContent" placeholder="规则内容（同主题键会自动将旧规则标为 expired 并保留演化链）" />
           <button id="addFactBtn" class="primary" type="button">写入规则</button>
         </div>
+        <div id="memorySvgBox" style="margin:12px 0;overflow-x:auto;"></div>
         <div id="timelinesBox" class="timeline empty">暂无双时序规则</div>
       </div>
       <div class="card">
@@ -98,6 +99,10 @@ export function renderRsiHtml(): string {
         <div class="form-row" style="grid-template-columns:1fr auto;">
           <input id="sessionPath" placeholder="输入服务器或本机 Session JSONL 文件路径" />
           <button id="importSessionBtn" type="button">解析并回流</button>
+        </div>
+        <div class="form-row" style="grid-template-columns:1fr auto;margin-top:8px;">
+          <textarea id="sessionText" rows="2" placeholder="或直接粘贴 JSONL 对话/工具调用日志，自动分类错误并沉淀教训…" style="border:1px solid var(--line-strong);background:var(--bg);color:var(--text);border-radius:8px;padding:7px 10px;font-size:12.5px;"></textarea>
+          <button id="importTextBtn" type="button">粘贴回流</button>
         </div>
         <div id="importResult" class="sub"></div>
       </div>
@@ -269,10 +274,31 @@ export function renderRsiHtml(): string {
         }
 
         const tb = document.getElementById('timelinesBox');
+        const svgBox = document.getElementById('memorySvgBox');
         const tEntries = Object.entries(data.timelines || {});
         if (!tEntries.length) {
           tb.className = 'timeline empty'; tb.textContent = '暂无双时序规则';
+          if (svgBox) svgBox.innerHTML = '';
         } else {
+          if (svgBox) {
+            const rowH = 38;
+            const svgH = Math.max(54, tEntries.length * rowH + 16);
+            const parts = [];
+            tEntries.slice(0, 8).forEach(([key, list], ri) => {
+              const y = 24 + ri * rowH;
+              const asc = list.slice().reverse();
+              parts.push('<text x="6" y="' + (y + 4) + '" font-size="11" fill="var(--muted)">' + esc(String(key).slice(0, 14)) + '</text>');
+              asc.forEach((f, ci) => {
+                const x = 128 + ci * 74;
+                const active = !f.expiredAt && !f.invalidAt;
+                const color = f.invalidAt ? 'var(--danger)' : f.expiredAt ? 'var(--warn)' : 'var(--accent)';
+                if (ci > 0) parts.push('<line x1="' + (x - 62) + '" y1="' + y + '" x2="' + (x - 12) + '" y2="' + y + '" stroke="var(--line-strong)" stroke-width="2" />');
+                parts.push('<circle cx="' + x + '" cy="' + y + '" r="8" fill="' + color + '" opacity="' + (active ? '1' : '0.65') + '" />');
+                parts.push('<text x="' + x + '" y="' + (y + 20) + '" text-anchor="middle" font-size="9" fill="var(--muted)">' + (active ? '生效' : f.invalidAt ? '失效' : '旧版') + '</text>');
+              });
+            });
+            svgBox.innerHTML = '<svg viewBox="0 0 640 ' + svgH + '" style="width:100%;max-height:240px;background:var(--bg);border:1px solid var(--line);border-radius:10px;">' + parts.join('') + '</svg>';
+          }
           tb.className = 'timeline';
           tb.innerHTML = tEntries.map(([key, list]) => list.map((f) => {
             const expired = Boolean(f.expiredAt || f.invalidAt);
@@ -366,6 +392,21 @@ export function renderRsiHtml(): string {
         if (!r.ok) { box.textContent = out.error || '导入失败'; return; }
         box.textContent = '解析完成：步数 ' + out.imported.transcript.steps + '，工具调用 ' + out.imported.transcript.toolCalls.length + ' 次' + (out.reflectionId ? '，已自动沉淀教训 ' + out.reflectionId : '。');
         toast('轨迹已回流');
+        await load();
+      });
+      document.getElementById('importTextBtn').addEventListener('click', async () => {
+        const text = document.getElementById('sessionText').value.trim();
+        const box = document.getElementById('importResult');
+        if (!text) return toast('请先粘贴 JSONL 内容');
+        const r = await fetch('/rsi-api/sessions/import-text', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text, domain: currentDomain() }),
+        });
+        const out = await r.json();
+        if (!r.ok) { box.textContent = out.error || '回流失败'; return; }
+        const tax = Object.entries(out.errorTaxonomy || {}).map(([k, v]) => k + ':' + v).join(' / ');
+        box.textContent = '回流完成：步数 ' + out.steps + '，工具调用 ' + out.toolCalls + '，失败 ' + out.failedCount + (tax ? '（' + tax + '）' : '') + (out.reflectionId ? '，已沉淀教训 ' + out.reflectionId : '');
+        toast('已解析并回流轨迹');
         await load();
       });
       document.getElementById('realBtn').addEventListener('click', async () => {

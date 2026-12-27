@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { EvalStore } from '../../eval-engine/src/store.ts'
 import { TemporalMemoryStore } from '../../temporal-memory/src/store.ts'
-import { renderRsiHtml, RsiRegistryStore, runCodeRepairDemoCycle, runText2SqlDemoCycle } from '../src/index.ts'
+import { classifyToolErrors, renderRsiHtml, RsiRegistryStore, runCodeRepairDemoCycle, runText2SqlDemoCycle } from '../src/index.ts'
 
 test('RSI 演示闭环：劣质候选触发门禁拒绝，优质候选晋升并写入双时序演化链，支持一键回滚', async (t) => {
   const evalStore = new EvalStore(':memory:')
@@ -60,4 +60,23 @@ test('code-repair 双领域演示闭环通过 pass@1 门禁晋升并写入记忆
   assert.equal(out.promotedVersionId, 'cr-v1')
   assert.equal(registry.getActiveVersion('code-repair')?.metrics?.successRate, 1)
   assert.equal(memoryStore.listActiveFacts({ domain: 'code-repair' }).length, 1)
+})
+
+test('classifyToolErrors 对工具报错按类型归类，页面含记忆 SVG 时间轴与粘贴回流', () => {
+  const tax = classifyToolErrors([
+    { toolName: 'kb_search', ok: false, error: '0 hits not found' },
+    { toolName: 'fetch_url', ok: false, error: 'request timeout' },
+    { toolName: 'sql_exec', ok: false, error: 'JSON parse error' },
+    { toolName: 'tool_a', ok: false, error: 'missing required param' },
+    { toolName: 'tool_ok', ok: true },
+  ])
+  assert.deepEqual(tax, {
+    retrieval_miss: 1,
+    timeout: 1,
+    format_error: 1,
+    invalid_args: 1,
+  })
+  const html = renderRsiHtml()
+  assert.match(html, /memorySvgBox/)
+  assert.match(html, /importTextBtn/)
 })

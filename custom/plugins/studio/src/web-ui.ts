@@ -20,6 +20,8 @@ export function renderStudioHtml(): string {
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#1f4e46" />
+  <link rel="manifest" href="/workbench-manifest.webmanifest" />
   <title>创作中心 · WuLi Agent</title>
   <style>
 ${STUDIO_CSS}  </style>

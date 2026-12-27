@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { pathToFileURL } from 'node:url'
 import { isRelayTaskKind, type RelayArtifact, type RelayDevice, type RelayTaskStatus } from './protocol.ts'
@@ -80,6 +81,8 @@ function authorizedClientDevice(store: RelayStore, req: IncomingMessage): string
 export function createRelayHandler(store: RelayStore) {
   const generalLimiter = createRateLimiter(180)
   const authLimiter = createRateLimiter(20)
+  const taskEvents = new EventEmitter()
+  taskEvents.setMaxListeners(100)
 
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const method = (req.method ?? 'GET').toUpperCase()
@@ -191,6 +194,7 @@ export function createRelayHandler(store: RelayStore) {
           prompt,
           payload,
         })
+        taskEvents.emit(`task:${deviceId}`)
         return sendJson(res, 200, { task })
       }
 
@@ -208,11 +212,31 @@ export function createRelayHandler(store: RelayStore) {
       if (pathname === '/api/tasks/pull' && method === 'POST') {
         const body = await readJson(req)
         const deviceId = typeof body.deviceId === 'string' ? body.deviceId.trim() : ''
-        if (!store.verifyDeviceToken(deviceId, deviceToken(req))) {
+        const token = deviceToken(req)
+        if (!store.verifyDeviceToken(deviceId, token)) {
           return sendJson(res, 401, { error: '设备认证失败' })
         }
-        const limit = Number(body.limit ?? 5)
-        return sendJson(res, 200, { items: store.pullPendingTasks(deviceId, deviceToken(req), Number.isFinite(limit) ? limit : 5) })
+        const rawLimit = Number(body.limit ?? 5)
+        const limit = Number.isFinite(rawLimit) ? rawLimit : 5
+        let items = store.pullPendingTasks(deviceId, token, limit)
+        const rawWait = Number(body.waitMs ?? 0)
+        const waitMs = Number.isFinite(rawWait) ? Math.max(0, Math.min(25_000, Math.trunc(rawWait))) : 0
+        if (items.length === 0 && waitMs > 0) {
+          await new Promise<void>((resolve) => {
+            const eventKey = `task:${deviceId}`
+            const done = () => {
+              clearTimeout(timer)
+              taskEvents.off(eventKey, done)
+              req.off('close', done)
+              resolve()
+            }
+            const timer = setTimeout(done, waitMs)
+            taskEvents.once(eventKey, done)
+            req.once('close', done)
+          })
+          items = store.pullPendingTasks(deviceId, token, limit)
+        }
+        return sendJson(res, 200, { items })
       }
 
       if (pathname === '/api/tasks/detail' && method === 'GET') {

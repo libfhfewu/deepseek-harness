@@ -94,6 +94,7 @@ jobs:
             custom/plugins/wuli/studio-skills.test.js \
             custom/plugins/wuli/observability.test.ts \
             custom/plugins/wuli/context-budget.test.ts \
+            custom/mcp-servers/wuli-mcp.test.ts \
             custom/plugins/assets/tests/assets.test.ts \
             custom/plugins/kb/tests/kb.test.ts \
             custom/plugins/studio/tests/minimax.test.ts \

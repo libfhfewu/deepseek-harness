@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { CallLedger } from '../../wuli/call-ledger.ts'
+import { saveMarkdownToKb } from '../../wuli/kb-writer.ts'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type AttachmentStore from '../../../../packages/attachment/attachment/src/index.ts'
 import type { ImageAttachmentRef, ImageMediaType } from '../../../../packages/attachment/attachment/src/index.ts'
@@ -146,6 +147,8 @@ export class StoryboardService extends Service<CanvasConfig> {
   private readonly ffmpegPath: string
   /** 片段级渲染缓存目录，默认落在数据库同级 render-cache/ 下。 */
   private readonly renderCacheDir: string
+  /** 相邻知识库 SQLite 路径，用于一键将分镜表与旁白沉淀进知识库。 */
+  private readonly kbDbPath: string
   /** 跨插件共享的统一调用账本（workbench/ledger.sqlite）。 */
   private readonly ledger: CallLedger
   /** AI 分镜与镜头评审语义缓存（TTL 1 小时，零新依赖）。 */
@@ -178,6 +181,7 @@ export class StoryboardService extends Service<CanvasConfig> {
     const interrupted = this.store.markInterruptedSyncShots()
     this.ffmpegPath = config.ffmpegPath?.trim() ?? ''
     this.renderCacheDir = join(dirname(config.dbPath), 'render-cache')
+    this.kbDbPath = join(dirname(dirname(config.dbPath)), 'kb', 'kb.sqlite')
     this.ledger = new CallLedger(join(dirname(dirname(config.dbPath)), 'workbench', 'ledger.sqlite'))
 
     ctx.effect(() => {
@@ -494,6 +498,7 @@ export class StoryboardService extends Service<CanvasConfig> {
       generateShot: (id: string, count?: number, options?: { force?: boolean }) => this.generateShot(id, count, options),
       generateProject: (id: string, options?: { autoChain?: boolean }) => this.generateProject(id, options),
       estimateProjectGeneration: (id: string) => this.estimateProjectGeneration(id),
+      syncProjectToKb: (id: string) => this.syncProjectToKb(id),
       listGlobalSubjects: () => this.store.listGlobalSubjects(),
       saveGlobalSubject: (input: { id?: string; name: string; appearance?: string; refAssetIds?: string[] }) =>
         this.store.saveGlobalSubject(input),
@@ -515,6 +520,34 @@ export class StoryboardService extends Service<CanvasConfig> {
       tokenStats: () => ({ ...this.optStats }),
       capability: () => this.capability(),
     }
+  }
+
+  /** 将指定画布项目的分镜、角色设定与旁白台词沉淀到个人知识库「视频分镜归档」。 */
+  syncProjectToKb(projectId: string): { docId: string; collectionId: string; replaced: boolean; title: string } {
+    const project = this.store.getProject(projectId)
+    if (!project) throw new CanvasRequestError(404, '项目不存在')
+    const shots = this.store.listShots(projectId)
+    if (!shots.length) throw new CanvasRequestError(409, '该项目还没有可沉淀的镜头')
+    const lines = [
+      `# ${project.title}（画幅 ${project.ratio || '16:9'}）`,
+      '',
+      ...shots.map((s) => {
+        const heading = `## #${s.seq} [${s.type}]`
+        const body = [
+          s.prompt ? `提示词：${s.prompt}` : '',
+          s.text ? `台词/正文：${s.text}` : '',
+          `时长：${s.duration}s · 状态：${s.status}`,
+        ].filter(Boolean).join('\n')
+        return `${heading}\n${body}`
+      }),
+    ]
+    const saved = saveMarkdownToKb(this.kbDbPath, {
+      collectionName: '视频分镜归档',
+      sourcePath: `canvas://project/${project.id}`,
+      title: `分镜归档 · ${project.title}`,
+      markdown: lines.join('\n\n'),
+    })
+    return { ...saved, title: `分镜归档 · ${project.title}` }
   }
 
   /** 列出项目并附带镜头统计。 */

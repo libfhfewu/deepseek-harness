@@ -49,6 +49,7 @@ export interface CanvasApi {
     options?: { autoChain?: boolean },
   ): Promise<{ queued: number; skipped: number; deferred?: number; cacheHits?: number; pipelineActive?: boolean }>
   estimateProjectGeneration?(id: string): Promise<unknown>
+  syncProjectToKb?(id: string): unknown
   listGlobalSubjects?(): unknown
   saveGlobalSubject?(input: { id?: string; name: string; appearance?: string; refAssetIds?: string[] }): unknown
   deleteGlobalSubject?(id: string): boolean
@@ -271,6 +272,13 @@ export async function handleCanvasApiRequest(api: CanvasApi, req: IncomingMessag
       if (!api.estimateProjectGeneration) throw new CanvasRequestError(501, '当前服务不支持预估消耗')
       const id = required(url.searchParams.get('id'), 'id')
       return sendJson(res, 200, { estimate: await api.estimateProjectGeneration(id) })
+    }
+
+    if (pathname === '/canvas-api/projects/sync-kb' && method === 'POST') {
+      if (!api.syncProjectToKb) throw new CanvasRequestError(501, '当前服务不支持分镜沉淀入库')
+      const body = await readJsonBody(req)
+      const id = required(body.id, 'id')
+      return sendJson(res, 200, api.syncProjectToKb(id))
     }
 
     if (pathname === '/canvas-api/projects/generate' && method === 'POST') {

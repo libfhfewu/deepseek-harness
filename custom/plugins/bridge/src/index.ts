@@ -183,7 +183,11 @@ export class BridgeService extends Service<BridgeConfig> {
       await this.post('/api/devices/heartbeat', { deviceId: this.identity.deviceId })
       this.connected = true
       this.lastError = ''
-      const pulled = (await this.post('/api/tasks/pull', { deviceId: this.identity.deviceId, limit: 3 })) as {
+      const pulled = (await this.post('/api/tasks/pull', {
+        deviceId: this.identity.deviceId,
+        limit: 3,
+        waitMs: 12_000,
+      })) as {
         items?: RelayTask[]
       }
       for (const task of pulled.items ?? []) {

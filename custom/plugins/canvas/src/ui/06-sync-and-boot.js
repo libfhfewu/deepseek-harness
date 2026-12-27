@@ -991,6 +991,19 @@ function bind() {
     closeHeaderMenus()
     exportSrtSubtitles()
   })
+  if (q('syncKbBtn')) q('syncKbBtn').addEventListener('click', async function () {
+    closeHeaderMenus()
+    if (!state.project) return toast('请先打开一个项目', true)
+    try {
+      var res = await api('/canvas-api/projects/sync-kb', {
+        method: 'POST',
+        body: JSON.stringify({ id: state.project.id }),
+      })
+      toast((res.replaced ? '已更新' : '已沉淀') + '知识库文档「' + (res.title || '分镜归档') + '」')
+    } catch (error) {
+      toast('沉淀到知识库失败：' + error.message, true)
+    }
+  })
   if (q('timelineSrt')) q('timelineSrt').addEventListener('click', exportSrtSubtitles)
   if (q('timelineGenAudio')) q('timelineGenAudio').addEventListener('click', generateAllAudios)
   if (q('retryAllFailed')) q('retryAllFailed').addEventListener('click', function () {

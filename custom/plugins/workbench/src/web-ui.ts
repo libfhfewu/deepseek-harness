@@ -13,6 +13,9 @@ export function renderWorkbenchHtml(): string {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#1f4e46" />
+  <link rel="manifest" href="/workbench-manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="/workbench-icon.svg" />
   <title>行动中心 · WuLi Agent</title>
   <style>
 ${WORKBENCH_CSS}  </style>
@@ -25,6 +28,7 @@ ${WORKBENCH_CSS}  </style>
         <p class="sub">统一检索、失败任务直达重试、系统健康与省 Token 总账 · 随时按 <span class="kbd">Ctrl</span> + <span class="kbd">K</span> 打开全局命令面板</p>
       </div>
       <div class="top-actions">
+        <button id="briefingBtn" type="button">今日简报</button>
         <button id="paletteBtn" type="button">打开命令面板 (Ctrl+K)</button>
         <button id="refreshBtn" type="button">刷新</button>
       </div>
@@ -78,6 +82,18 @@ ${WORKBENCH_CSS}  </style>
       <div class="card">
         <h2>最近创作任务</h2>
         <div id="tasksBox" class="empty">暂无任务记录</div>
+      </div>
+    </div>
+  </div>
+  <div id="briefingModal" class="wb-modal" hidden>
+    <div class="wb-modal-card">
+      <div class="wb-modal-head">
+        <h3 id="briefingTitle">每日简报</h3>
+        <button id="briefingCloseBtn" type="button">关闭</button>
+      </div>
+      <pre id="briefingContent" class="briefing-pre"></pre>
+      <div class="wb-modal-foot">
+        <button id="briefingSaveKbBtn" class="retry" type="button">存入知识库</button>
       </div>
     </div>
   </div>

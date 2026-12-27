@@ -144,6 +144,7 @@ export async function handleRsiApiRequest(
       const imported = importSessionJsonl(filePath)
       if (!imported) return sendJson(res, 404, { error: '文件不存在或无法解析出有效轨迹' })
       let reflectionId: string | null = null
+      const errorTaxonomy = classifyToolErrors(imported.transcript.toolCalls)
       if (imported.hasToolErrors) {
         const errMsgs = imported.transcript.toolCalls.filter((c) => !c.ok).map((c) => c.error || c.toolName).join('；')
         const refl = deps.memoryStore.recordReflection({
@@ -154,7 +155,54 @@ export async function handleRsiApiRequest(
         })
         reflectionId = refl.id
       }
-      return sendJson(res, 200, { imported, reflectionId })
+      return sendJson(res, 200, { imported, reflectionId, errorTaxonomy })
+    }
+
+    if (pathname === '/rsi-api/sessions/import-text' && method === 'POST') {
+      const body = await readBody(req)
+      const rawText = String(body.text || '').trim()
+      const domain = String(body.domain || 'text2sql').trim()
+      if (!rawText) return sendJson(res, 400, { error: '请先粘贴 Session JSONL 内容' })
+      const toolCalls: Array<{ step: number; toolName: string; ok: boolean; error?: string }> = []
+      let steps = 0
+      for (const line of rawText.split(/\r?\n/)) {
+        const t = line.trim()
+        if (!t) continue
+        try {
+          const evt = JSON.parse(t) as Record<string, unknown>
+          const type = String(evt.type ?? '')
+          if (type === 'assistant' || type === 'assistant_message') steps += 1
+          if (type === 'tool_call' || type === 'tool_result') {
+            toolCalls.push({
+              step: Math.max(1, steps),
+              toolName: String(evt.toolName ?? evt.name ?? 'unknown'),
+              ok: evt.ok !== false && !evt.error,
+              error: typeof evt.error === 'string' ? evt.error : undefined,
+            })
+          }
+        } catch {
+          // 跳过非 JSON 行
+        }
+      }
+      const errorTaxonomy = classifyToolErrors(toolCalls)
+      const failed = toolCalls.filter((c) => !c.ok)
+      let reflectionId: string | null = null
+      if (failed.length > 0) {
+        const refl = deps.memoryStore.recordReflection({
+          domain,
+          failureSignature: 'session_text_error',
+          rootCause: `粘贴回流发现 ${failed.length} 次工具错误：${failed.map((c) => c.error || c.toolName).join('；').slice(0, 160)}`,
+          lessonRule: '调用工具前核对参数格式、检索范围与超时重试策略。',
+        })
+        reflectionId = refl.id
+      }
+      return sendJson(res, 200, {
+        steps: Math.max(steps, toolCalls.length ? 1 : 0),
+        toolCalls: toolCalls.length,
+        failedCount: failed.length,
+        errorTaxonomy,
+        reflectionId,
+      })
     }
 
     if (pathname === '/rsi-api/real/run' && method === 'POST') {
@@ -187,4 +235,24 @@ export async function handleRsiApiRequest(
   } catch (error) {
     return sendJson(res, 500, { error: error instanceof Error ? error.message : String(error) })
   }
+}
+
+/**
+ * 对失败的工具调用进行轻量错误分类统计（用于回流评测与反思归因）。
+ */
+export function classifyToolErrors(
+  toolCalls: ReadonlyArray<{ toolName: string; ok: boolean; error?: string }>,
+): Record<string, number> {
+  const counts: Record<string, number> = {}
+  for (const call of toolCalls) {
+    if (call.ok) continue
+    const msg = `${call.toolName} ${call.error ?? ''}`.toLowerCase()
+    let bucket = 'other'
+    if (/timeout|超时|timed out|abort/.test(msg)) bucket = 'timeout'
+    else if (/not found|未命中|\bmiss\b|empty|无结果|0 hits/.test(msg)) bucket = 'retrieval_miss'
+    else if (/json|parse|format|格式|syntax/.test(msg)) bucket = 'format_error'
+    else if (/param|invalid|missing|缺少|required|schema|400/.test(msg)) bucket = 'invalid_args'
+    counts[bucket] = (counts[bucket] ?? 0) + 1
+  }
+  return counts
 }

@@ -284,3 +284,42 @@ button.retry:hover:not(:disabled) { filter: brightness(1.06); }
   z-index: 60;
 }
 .toast.error { color: var(--danger); border-color: var(--danger); }
+
+.wb-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: grid;
+  place-items: center;
+  background: rgba(16, 18, 17, 0.5);
+  padding: 18px;
+}
+.wb-modal[hidden] { display: none; }
+.wb-modal-card {
+  width: min(640px, 94vw);
+  max-height: 82vh;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px;
+  border-radius: 14px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.32);
+}
+.wb-modal-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.wb-modal-head h3 { margin: 0; font-size: 16px; }
+.wb-modal-foot { display: flex; justify-content: flex-end; gap: 8px; }
+.briefing-pre {
+  margin: 0;
+  padding: 12px;
+  overflow: auto;
+  max-height: 54vh;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  font-size: 12.5px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+}

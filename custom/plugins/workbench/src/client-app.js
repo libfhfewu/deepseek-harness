@@ -374,6 +374,31 @@
       }
     })
     q('refreshBtn').addEventListener('click', loadOverview)
+    if (q('briefingBtn')) q('briefingBtn').addEventListener('click', async function () {
+      q('briefingModal').hidden = false
+      q('briefingContent').textContent = '正在生成今日简报…'
+      try {
+        var res = await fetch('/workbench-api/briefing')
+        var data = await res.json()
+        q('briefingTitle').textContent = data.title || '每日简报'
+        q('briefingContent').textContent = data.markdown || ''
+      } catch (err) {
+        q('briefingContent').textContent = '生成简报失败：' + err.message
+      }
+    })
+    if (q('briefingCloseBtn')) q('briefingCloseBtn').addEventListener('click', function () {
+      q('briefingModal').hidden = true
+    })
+    if (q('briefingSaveKbBtn')) q('briefingSaveKbBtn').addEventListener('click', async function () {
+      try {
+        var res = await fetch('/workbench-api/briefing/save-kb', { method: 'POST' })
+        var data = await res.json()
+        if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status))
+        toast((data.replaced ? '已更新' : '已归档') + '到知识库「每日简报」')
+      } catch (err) {
+        toast('存入知识库失败：' + err.message, true)
+      }
+    })
 
     var omnibox = q('omniboxInput')
     var results = q('searchResults')
@@ -400,4 +425,7 @@
   initTheme()
   bind()
   loadOverview()
+  if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+    navigator.serviceWorker.register('/workbench-sw.js').catch(function () {})
+  }
 })()

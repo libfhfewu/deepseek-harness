@@ -139,6 +139,22 @@ test('Relay v2：跨端记忆同步隔离 + 多用户账号认证 + BYOK 密钥�
   assert.match(sseText, /event: done/)
   assert.match(sseText, /succeeded/)
 
+  // 测试长轮询：空队列挂起等待，任务入队后立即唤醒返回
+  const pullPromise = fetch(`${baseUrl}/api/tasks/pull`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Device-Token': regDev.token },
+    body: JSON.stringify({ deviceId: regDev.device.deviceId, limit: 3, waitMs: 3000 }),
+  }).then((r) => r.json() as Promise<{ items: Array<{ prompt: string }> }>)
+  await new Promise((r) => setTimeout(r, 60))
+  await fetch(`${baseUrl}/api/tasks`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Client-Token': claimed.clientToken },
+    body: JSON.stringify({ kind: 'agent', prompt: '长轮询唤醒任务' }),
+  })
+  const pulled = await pullPromise
+  assert.equal(pulled.items.length, 1)
+  assert.equal(pulled.items[0].prompt, '长轮询唤醒任务')
+
   // 登出后 /api/auth/me 返回 401
   await fetch(`${baseUrl}/api/auth/logout`, {
     method: 'POST', headers: { Authorization: `Bearer ${alice.accessToken}` },

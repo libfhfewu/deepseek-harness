@@ -40,6 +40,8 @@ export function renderCanvasHtml(): string {
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#1f4e46" />
+  <link rel="manifest" href="/workbench-manifest.webmanifest" />
   <title>视频创作画布 · WuLi Agent</title>
   <style>
 ${CANVAS_CSS}  </style>
@@ -58,6 +60,7 @@ ${CANVAS_CSS}  </style>
             <button type="button" id="styleLockBtn">全局风格锁（画风统一）</button>
             <button type="button" id="subjectLibraryBtn">角色库（跨项目复用）</button>
             <button type="button" id="exportSrtBtn">导出 SRT 字幕</button>
+            <button type="button" id="syncKbBtn">沉淀分镜到知识库</button>
             <button type="button" id="exportProjectJson">导出项目备份（JSON）</button>
             <button type="button" id="importProjectJson">导入项目备份（JSON）</button>
             <button type="button" id="deleteProject" class="danger">删除当前项目</button>

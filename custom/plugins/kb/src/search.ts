@@ -5,6 +5,21 @@ import type { KbSearchHit, KbSearchOptions, KbSearchResult } from './types.ts'
 /** RRF 平滑常数（行业标准取 60）。 */
 const RRF_K = 60
 
+/**
+ * 根据查询特征自适应调整 FTS5 精确词权重与向量语义权重：
+ * - 含报错名、代码路径、SQL/标识符等精确特征时抬高 FTS5 权重；
+ * - 偏向自然语言概念问答（如“为什么/怎么/区别/原理”）时抬高向量权重。
+ */
+export function computeAdaptiveWeights(query: string): { fts: number; vector: number; profile: 'exact' | 'semantic' | 'balanced' } {
+  const q = query.trim()
+  const isExact =
+    /[`\\/]|\.[a-z]{1,4}\b|[A-Z][a-z]+[A-Z]|[a-z]+_[a-z]+|\b(?:error|exception|sql|select|insert|update|delete|http|status|\d{3})\b/i.test(q)
+  if (isExact) return { fts: 1.35, vector: 0.75, profile: 'exact' }
+  const isSemantic = /为什么|怎么|如何|区别|原理|思路|方案|建议|总结|适合/.test(q) && q.length >= 6
+  if (isSemantic) return { fts: 0.85, vector: 1.25, profile: 'semantic' }
+  return { fts: 1, vector: 1, profile: 'balanced' }
+}
+
 interface MergedCandidate {
   chunkId: string
   parentId: string
@@ -44,11 +59,12 @@ export async function executeHybridSearch(
   }
 
   const merged = new Map<string, MergedCandidate>()
+  const weights = computeAdaptiveWeights(query)
 
   // 1. 路 1：FTS5 BM25 关键词检索
   const ftsRows = store.searchFts(query, ids, 30)
   ftsRows.forEach((row, index) => {
-    const rrf = 1 / (RRF_K + index + 1)
+    const rrf = weights.fts / (RRF_K + index + 1)
     merged.set(row.chunkId, {
       chunkId: row.chunkId,
       parentId: row.parentId,
@@ -83,7 +99,7 @@ export async function executeHybridSearch(
             .slice(0, 30)
 
           scored.forEach(({ row }, index) => {
-            const rrf = 1 / (RRF_K + index + 1)
+            const rrf = weights.vector / (RRF_K + index + 1)
             const existing = merged.get(row.chunkId)
             if (existing) {
               existing.score += rrf

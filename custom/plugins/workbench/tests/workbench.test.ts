@@ -35,19 +35,52 @@ function seedWorkspace(t: test.TestContext): { root: string; backupDir: string }
   const backupDir = join(root, 'backups')
   t.after(() => rmSync(root, { recursive: true, force: true }))
 
-  // KB 真实表结构：kb_collections / kb_documents
+  // KB 真实表结构：kb_collections / kb_documents / kb_parents / kb_chunks / kb_chunks_fts
   mkdirSync(join(root, 'kb'), { recursive: true })
   const kbDb = new DatabaseSync(join(root, 'kb', 'kb.sqlite'))
   kbDb.exec(`
-    CREATE TABLE kb_collections (id TEXT PRIMARY KEY, name TEXT NOT NULL);
+    CREATE TABLE kb_collections (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL UNIQUE,
+      description TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL DEFAULT 0,
+      updated_at INTEGER NOT NULL DEFAULT 0
+    );
     CREATE TABLE kb_documents (
       id TEXT PRIMARY KEY,
-      collection_id TEXT NOT NULL,
+      collection_id TEXT NOT NULL REFERENCES kb_collections(id) ON DELETE CASCADE,
       source_path TEXT NOT NULL,
       title TEXT NOT NULL,
+      sha256 TEXT NOT NULL DEFAULT '',
+      mtime_ms INTEGER NOT NULL DEFAULT 0,
+      toc_json TEXT NOT NULL DEFAULT '[]',
+      total_chars INTEGER NOT NULL DEFAULT 0,
+      parent_count INTEGER NOT NULL DEFAULT 0,
+      chunk_count INTEGER NOT NULL DEFAULT 0,
       updated_at INTEGER NOT NULL
     );
-    INSERT INTO kb_collections (id, name) VALUES ('c1', '技术笔记');
+    CREATE TABLE kb_parents (
+      id TEXT PRIMARY KEY,
+      doc_id TEXT NOT NULL REFERENCES kb_documents(id) ON DELETE CASCADE,
+      seq INTEGER NOT NULL,
+      heading_path TEXT NOT NULL,
+      content TEXT NOT NULL
+    );
+    CREATE TABLE kb_chunks (
+      id TEXT PRIMARY KEY,
+      parent_id TEXT NOT NULL REFERENCES kb_parents(id) ON DELETE CASCADE,
+      doc_id TEXT NOT NULL REFERENCES kb_documents(id) ON DELETE CASCADE,
+      collection_id TEXT NOT NULL REFERENCES kb_collections(id) ON DELETE CASCADE,
+      seq INTEGER NOT NULL,
+      heading_path TEXT NOT NULL,
+      content TEXT NOT NULL,
+      context_text TEXT NOT NULL,
+      embedding_blob BLOB,
+      embedding_dim INTEGER,
+      embedding_model TEXT
+    );
+    CREATE VIRTUAL TABLE kb_chunks_fts USING fts5(chunk_id UNINDEXED, collection_id UNINDEXED, doc_id UNINDEXED, tokens);
+    INSERT INTO kb_collections (id, name, description, created_at, updated_at) VALUES ('c1', '技术笔记', '', 1000, 1000);
     INSERT INTO kb_documents (id, collection_id, source_path, title, updated_at)
       VALUES ('d1', 'c1', '/docs/rag.md', '混合检索 100% 指南', 1000);
   `)
@@ -265,6 +298,28 @@ test('workbench 插件注册 /workbench、/workbench-api/overview 与 /workbench
   assert.equal(searchRes.status, 200)
   const sData = (await searchRes.json()) as { items: Array<{ group: string }> }
   assert.equal(sData.items.some((i) => i.group === '角色库'), true)
+
+  // 每日简报生成与归档至知识库
+  const briefRes = await fetch(`http://127.0.0.1:${port}/workbench-api/briefing`)
+  assert.equal(briefRes.status, 200)
+  const brief = (await briefRes.json()) as { markdown: string }
+  assert.match(brief.markdown, /WuLi 工作台简报/)
+  const saveBrief = await fetch(`http://127.0.0.1:${port}/workbench-api/briefing/save-kb`, { method: 'POST' })
+  assert.equal(saveBrief.status, 200)
+  const savedBrief = (await saveBrief.json()) as { docId: string; replaced: boolean }
+  assert.ok(savedBrief.docId)
+  assert.equal(savedBrief.replaced, false)
+
+  // PWA 资源路由
+  const manifestRes = await fetch(`http://127.0.0.1:${port}/workbench-manifest.webmanifest`)
+  assert.equal(manifestRes.status, 200)
+  assert.match(await manifestRes.text(), /"start_url": "\/workbench"/)
+  const swRes = await fetch(`http://127.0.0.1:${port}/workbench-sw.js`)
+  assert.equal(swRes.status, 200)
+  assert.match(await swRes.text(), /SHELL_CACHE/)
+  const iconRes = await fetch(`http://127.0.0.1:${port}/workbench-icon.svg`)
+  assert.equal(iconRes.status, 200)
+  assert.match(await iconRes.text(), /<svg/)
 
   // 卸载清理应注销所有路由
   cleanups.forEach((fn) => fn())

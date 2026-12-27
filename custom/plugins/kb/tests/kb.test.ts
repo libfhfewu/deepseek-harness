@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { KnowledgeBaseEngine } from '../src/engine.ts'
+import { computeAdaptiveWeights } from '../src/search.ts'
 import ExcelJS from 'exceljs'
 
 test('技能检索偏好按命令保存，指定模型不改全局选择，失效引用不回退', async t => {
@@ -225,4 +226,12 @@ test('KnowledgeBaseEngine 全链路测试：入库、增量跳过、目录树、
     engine.close()
     rmSync(workDir, { recursive: true, force: true })
   }
+})
+
+test('computeAdaptiveWeights 按查询特征动态倾斜 FTS5 与向量权重', () => {
+  assert.equal(computeAdaptiveWeights('kb/src/search.ts 502 error').profile, 'exact')
+  assert.ok(computeAdaptiveWeights('SELECT * FROM kb_documents').fts > computeAdaptiveWeights('SELECT * FROM kb_documents').vector)
+  assert.equal(computeAdaptiveWeights('为什么需要双时序记忆与混合检索原理').profile, 'semantic')
+  assert.ok(computeAdaptiveWeights('为什么需要双时序记忆与混合检索原理').vector > computeAdaptiveWeights('为什么需要双时序记忆与混合检索原理').fts)
+  assert.equal(computeAdaptiveWeights('工作台概览').profile, 'balanced')
 })
