@@ -186,6 +186,7 @@ import {
   deleteRemoteMemory,
   fetchTasks,
   getBoundDevice,
+  isWorkspaceConnected,
   listRemoteMemories,
   upsertRemoteMemory,
   type MobileTask,
@@ -267,17 +268,17 @@ function goBind() {
 }
 
 async function load(manual = false) {
-  const device = getBoundDevice()
-  deviceBound.value = Boolean(device)
+  const connected = isWorkspaceConnected()
+  deviceBound.value = connected
   searchHistory.value = getSearchHistory()
   memories.value = getMemories()
-  if (!device) {
+  if (!connected) {
     tasks.value = []
-    if (manual) uni.showToast({ title: '请先绑定电脑', icon: 'none' })
+    if (manual) uni.showToast({ title: '请先登录统一账号', icon: 'none' })
     return
   }
   try {
-    const res = await fetchTasks(device.deviceId)
+    const res = await fetchTasks()
     tasks.value = res.items || []
     if (manual) uni.showToast({ title: '已刷新', icon: 'none' })
   } catch (err) {
@@ -297,9 +298,8 @@ function clearHistory() {
 
 async function search() {
   if (activeTab.value === 'memory') return
-  const device = getBoundDevice()
-  if (!device) {
-    uni.showToast({ title: '请先绑定电脑后检索', icon: 'none' })
+  if (!isWorkspaceConnected()) {
+    uni.showToast({ title: '请先登录统一账号后检索', icon: 'none' })
     goBind()
     return
   }
@@ -307,7 +307,7 @@ async function search() {
   if (!text) return
   searching.value = true
   try {
-    await createTask({ deviceId: device.deviceId, kind: 'kb_search', prompt: text })
+    await createTask({ deviceId: getBoundDevice()?.deviceId, kind: 'kb_search', prompt: text })
     searchHistory.value = pushSearchHistory(text)
     query.value = ''
     uni.showToast({ title: '已发起检索', icon: 'success' })
@@ -349,7 +349,7 @@ function openMemoryEditor(mem?: MemoryItem) {
 }
 
 async function syncMemoriesFromCloud() {
-  if (!getBoundDevice() || syncingMem.value) return
+  if (!isWorkspaceConnected() || syncingMem.value) return
   syncingMem.value = true
   try {
     const res = await listRemoteMemories()
@@ -385,7 +385,7 @@ function submitMemory() {
     category: formCategory.value,
     text,
   })
-  if (getBoundDevice()) {
+  if (isWorkspaceConnected()) {
     void upsertRemoteMemory({ topicKey: title, category: formCategory.value, content: text }).catch(() => {
       // 离线或弱网时保留本地记录，下次同步再推
     })
@@ -402,7 +402,7 @@ function removeMemory(id: string) {
     success: (res) => {
       if (res.confirm) {
         memories.value = deleteMemory(id)
-        if (target && getBoundDevice()) {
+        if (target && isWorkspaceConnected()) {
           void deleteRemoteMemory(target.title).catch(() => {
             // 离线时仅删除本地记录
           })

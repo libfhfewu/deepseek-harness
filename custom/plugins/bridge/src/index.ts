@@ -5,6 +5,9 @@ import { hostname } from 'node:os'
 import { dirname } from 'node:path'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type { RelayArtifact, RelayTask } from '../../../relay/src/protocol.ts'
+import { buildMultiTurnMessages, type BridgeChatHistoryItem } from './chat-context.ts'
+
+export { buildMultiTurnMessages, type BridgeChatHistoryItem }
 
 /** 本地 Bridge 插件配置。 */
 export interface BridgeConfig {
@@ -16,6 +19,8 @@ export interface BridgeConfig {
   statePath?: string
   /** 心跳与拉取任务间隔毫秒数，默认 5000ms。 */
   pollIntervalMs?: number
+  /** 启动时自动将本设备归属到该用户名（同账号登录即直连，免手输配对码）。 */
+  ownerUsername?: string
 }
 
 interface PersistedIdentity {
@@ -66,7 +71,7 @@ interface ChatRuntime {
       provider: string
       model: string
       system: string
-      messages: Array<{ role: 'user'; content: Array<{ type: 'text'; text: string }> }>
+      messages: Array<{ role: 'user' | 'assistant'; content: Array<{ type: 'text'; text: string }> }>
       maxTokens: number
       signal: AbortSignal
     }): AsyncIterable<{ type: string; text?: string }>
@@ -84,6 +89,8 @@ export class BridgeService extends Service<BridgeConfig> {
   private readonly deviceName: string
   private readonly statePath?: string
   private readonly pollIntervalMs: number
+  private readonly ownerUsername?: string
+  private readonly boundUserIds = new Set<string>()
   private identity?: PersistedIdentity
   private connected = false
   private lastError = ''
@@ -97,6 +104,7 @@ export class BridgeService extends Service<BridgeConfig> {
     this.deviceName = (config.deviceName ?? '').trim() || hostname() || '我的电脑'
     this.statePath = config.statePath?.trim() || undefined
     this.pollIntervalMs = Math.max(1000, Math.trunc(config.pollIntervalMs ?? 5000))
+    this.ownerUsername = config.ownerUsername?.trim().toLowerCase() || undefined
     this.identity = this.loadIdentity()
 
     ctx.inject(['modelController', 'llm'], (host) => {
@@ -280,6 +288,55 @@ export class BridgeService extends Service<BridgeConfig> {
     const data = (await res.json()) as { device: { deviceId: string }; token: string }
     this.identity = { deviceId: data.device.deviceId, token: data.token }
     this.saveIdentity(this.identity)
+    if (this.ownerUsername) {
+      await this.bindOwner({ username: this.ownerUsername }).catch(() => {
+        // 账号尚未初始化时静默忽略，后续浏览器登录或心跳会再触发自动绑定。
+      })
+    }
+  }
+
+  /** 将当前设备自动归属给指定账号（登录同一账号即直连，无需手输 6 位配对码）。 */
+  async bindOwner(owner: { userId?: string; username?: string }): Promise<{ ok: boolean; userId: string; username: string; deviceId: string }> {
+    if (!this.relayUrl) throw new Error('尚未配置 relayUrl')
+    await this.ensureRegistered()
+    if (!this.identity) throw new Error('设备尚未注册成功')
+    const data = (await this.post('/api/devices/bind-owner', {
+      deviceId: this.identity.deviceId,
+      userId: owner.userId,
+      username: owner.username,
+    })) as { ok: boolean; userId: string; username: string; deviceId: string }
+    if (data.userId) this.boundUserIds.add(data.userId)
+    return data
+  }
+
+  /** 读取同一账号下跨端统一聊天记录（网页版 / 桌面端 / 小程序互通）。 */
+  async listMessages(limit = 60, afterId = 0): Promise<Array<{ id: number; userId: string; deviceId: string; source: string; role: string; content: string; createdAt: number }>> {
+    if (!this.relayUrl) return []
+    await this.ensureRegistered()
+    if (!this.identity) return []
+    const deviceId = encodeURIComponent(this.identity.deviceId)
+    const res = await fetch(`${this.relayUrl}/api/chat/messages?deviceId=${deviceId}&limit=${limit}&afterId=${afterId}`, {
+      headers: { 'X-Device-Token': this.identity.token },
+      signal: AbortSignal.timeout(8_000),
+    })
+    if (!res.ok) throw new Error(`拉取跨端消息失败（${res.status}）`)
+    const data = (await res.json()) as { items?: Array<{ id: number; userId: string; deviceId: string; source: string; role: string; content: string; createdAt: number }> }
+    return data.items ?? []
+  }
+
+  /** 将网页版 / 桌面端的一条聊天消息同步到跨端统一聊天流。 */
+  async postMessage(input: { role?: 'user' | 'assistant' | 'system'; source?: 'web' | 'desktop'; content: string; sessionId?: string; externalId?: string }): Promise<unknown> {
+    if (!this.relayUrl) throw new Error('尚未配置 relayUrl')
+    await this.ensureRegistered()
+    if (!this.identity) throw new Error('设备尚未注册成功')
+    return this.post('/api/chat/messages', {
+      deviceId: this.identity.deviceId,
+      role: input.role ?? 'user',
+      source: input.source ?? 'web',
+      content: input.content,
+      sessionId: input.sessionId,
+      externalId: input.externalId,
+    })
   }
 
   private async executeTask(task: RelayTask): Promise<void> {
@@ -417,13 +474,20 @@ export class BridgeService extends Service<BridgeConfig> {
       const userPrompt = contextPrefix
         ? `参考以下知识库资料回答问题（资料无关时可忽略）：\n\n${contextPrefix}\n\n问题：${task.prompt}`
         : task.prompt
+      let history: BridgeChatHistoryItem[] = []
+      try {
+        history = await this.listMessages(12)
+      } catch {
+        // 拉取历史失败不阻断本轮回答
+      }
+      const messages = buildMultiTurnMessages(history, userPrompt, task.prompt, 10)
       let answer = ''
       let lastReportAt = Date.now()
       for await (const chunk of this.chat.llm.stream({
         provider: resolved.provider,
         model: resolved.model,
-        system: '你是 WuLi 个人 AI 工作台助理。请用简洁清晰的简体中文直接回答用户在移动端发来的指令。',
-        messages: [{ role: 'user', content: [{ type: 'text', text: userPrompt }] }],
+        system: '你是 WuLi 个人 AI 工作台助理。你在网页端、桌面端和小程序共享同一段连续对话，请结合上下文用简洁清晰的简体中文直接回答。',
+        messages,
         maxTokens: 1200,
         signal: AbortSignal.timeout(90_000),
       })) {
@@ -475,6 +539,30 @@ export class BridgeService extends Service<BridgeConfig> {
       }
       if (pathname === '/bridge-api/pair' && method === 'POST') {
         return sendJson(res, 200, await this.createPairCode())
+      }
+      if (pathname === '/bridge-api/bind-current-user' && method === 'POST') {
+        const userId = typeof req.headers['x-wuli-user-id'] === 'string' ? req.headers['x-wuli-user-id'].trim() : ''
+        const username = typeof req.headers['x-wuli-username'] === 'string' ? req.headers['x-wuli-username'].trim() : ''
+        if (!userId && !username) return sendJson(res, 200, { ok: false, reason: 'no_gateway_user' })
+        if (userId && this.boundUserIds.has(userId)) {
+          return sendJson(res, 200, { ok: true, alreadyBound: true, deviceId: this.identity?.deviceId ?? '' })
+        }
+        return sendJson(res, 200, await this.bindOwner({ userId, username }))
+      }
+      if (pathname === '/bridge-api/messages' && method === 'GET') {
+        const limit = Number(url.searchParams.get('limit') ?? '60')
+        const afterId = Number(url.searchParams.get('afterId') ?? '0')
+        return sendJson(res, 200, { items: await this.listMessages(Number.isFinite(limit) ? limit : 60, Number.isFinite(afterId) ? afterId : 0) })
+      }
+      if (pathname === '/bridge-api/messages' && method === 'POST') {
+        const chunks: Buffer[] = []
+        for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as Record<string, unknown>
+        const content = typeof body.content === 'string' ? body.content.trim() : ''
+        if (!content) return sendJson(res, 400, { error: '消息内容不能为空' })
+        const role = body.role === 'assistant' || body.role === 'system' ? body.role : 'user'
+        const source = body.source === 'desktop' ? 'desktop' : 'web'
+        return sendJson(res, 201, await this.postMessage({ role, source, content }))
       }
       sendJson(res, 404, { error: `未知接口: ${method} ${pathname}` })
     } catch (error) {

@@ -55,6 +55,19 @@ export function normalizeUpstreamUrl(raw?: string): string {
 /** 配对码有效期（10 分钟）。 */
 const PAIR_CODE_TTL_MS = 10 * 60_000
 
+/** 跨端统一聊天消息记录（网页版 / 桌面端 / 小程序共享）。 */
+export interface RelayChatMessage {
+  readonly id: number
+  readonly userId: string
+  readonly deviceId: string
+  readonly source: 'mobile' | 'web' | 'desktop' | 'task'
+  readonly role: 'user' | 'assistant' | 'system'
+  readonly content: string
+  readonly sessionId: string
+  readonly externalId: string
+  readonly createdAt: number
+}
+
 function safeJsonObject(value: unknown): Record<string, unknown> {
   try {
     const parsed = JSON.parse(String(value ?? '{}')) as unknown
@@ -198,6 +211,20 @@ export class RelayStore {
         created_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_relay_client_device ON relay_client_tokens(device_id);
+      CREATE TABLE IF NOT EXISTS relay_chat_messages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id TEXT NOT NULL DEFAULT '',
+        device_id TEXT NOT NULL DEFAULT '',
+        source TEXT NOT NULL DEFAULT 'mobile',
+        role TEXT NOT NULL DEFAULT 'user',
+        content TEXT NOT NULL,
+        session_id TEXT NOT NULL DEFAULT '',
+        external_id TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_relay_chat_user ON relay_chat_messages(user_id, id DESC);
+      CREATE INDEX IF NOT EXISTS idx_relay_chat_device ON relay_chat_messages(device_id, id DESC);
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_relay_chat_dedup ON relay_chat_messages(user_id, external_id) WHERE user_id != '' AND external_id != '';
     `)
     this.migrateUsers()
   }
@@ -562,6 +589,17 @@ export class RelayStore {
     return rows.map((row) => this.getTask(row.task_id)).filter((task): task is RelayTask => Boolean(task))
   }
 
+  /** 按多台设备 ID 聚合查询任务（用于同账号跨多台电脑/云端工作区统一视图）。 */
+  listTasksForDevices(deviceIds: readonly string[], limit = 30): RelayTask[] {
+    if (deviceIds.length === 0) return []
+    const safeLimit = Math.min(Math.max(Math.trunc(limit), 1), 100)
+    const placeholders = deviceIds.map(() => '?').join(',')
+    const rows = this.db
+      .prepare(`SELECT task_id FROM relay_tasks WHERE device_id IN (${placeholders}) ORDER BY updated_at DESC LIMIT ?`)
+      .all(...deviceIds, safeLimit) as Array<{ task_id: string }>
+    return rows.map((row) => this.getTask(row.task_id)).filter((task): task is RelayTask => Boolean(task))
+  }
+
   /** 查询任务的流式事件列表。 */
   listEvents(taskId: string, afterSeq = 0): RelayTaskEvent[] {
     const rows = this.db
@@ -848,6 +886,35 @@ export class RelayStore {
       .run(userId, deviceId, Date.now())
   }
 
+  /** 按用户名将设备自动归属给对应账号（不存在时返回 undefined）。 */
+  bindDeviceToUsername(username: string, deviceId: string): RelayUserView | undefined {
+    const normalized = username.trim().toLowerCase()
+    if (!normalized) return undefined
+    const row = this.db
+      .prepare('SELECT user_id, username, display_name, role, disabled, upstream_url, created_at, updated_at FROM relay_users WHERE username = ?')
+      .get(normalized) as Record<string, unknown> | undefined
+    if (!row || Number(row.disabled ?? 0) === 1) return undefined
+    const user = this.toUser(row)
+    this.bindDeviceToUser(user.userId, deviceId)
+    return user
+  }
+
+  /** 判定指定用户是否拥有目标设备。 */
+  userOwnsDevice(userId: string, deviceId: string): boolean {
+    const row = this.db
+      .prepare('SELECT 1 FROM relay_user_devices WHERE user_id = ? AND device_id = ?')
+      .get(userId, deviceId)
+    return Boolean(row)
+  }
+
+  /** 查询绑定了某台设备的所有用户 ID。 */
+  getDeviceOwnerUserIds(deviceId: string): string[] {
+    const rows = this.db
+      .prepare('SELECT user_id FROM relay_user_devices WHERE device_id = ? ORDER BY created_at ASC')
+      .all(deviceId) as Array<{ user_id: string }>
+    return rows.map((r) => String(r.user_id))
+  }
+
   listUserDevices(userId: string): RelayDevice[] {
     const rows = this.db
       .prepare(
@@ -858,6 +925,82 @@ export class RelayStore {
       )
       .all(userId) as Array<Record<string, unknown>>
     return rows.map((row) => this.toDevice(row))
+  }
+
+  private toChatMessage(row: Record<string, unknown>): RelayChatMessage {
+    return {
+      id: Number(row.id),
+      userId: String(row.user_id),
+      deviceId: String(row.device_id),
+      source: (String(row.source) || 'mobile') as RelayChatMessage['source'],
+      role: (String(row.role) || 'user') as RelayChatMessage['role'],
+      content: String(row.content),
+      sessionId: String(row.session_id),
+      externalId: String(row.external_id),
+      createdAt: Number(row.created_at),
+    }
+  }
+
+  /** 写入跨端统一聊天记录（按 userId + externalId 自动去重）。 */
+  appendChatMessage(input: {
+    userId?: string
+    deviceId?: string
+    source: RelayChatMessage['source']
+    role: RelayChatMessage['role']
+    content: string
+    sessionId?: string
+    externalId?: string
+    createdAt?: number
+  }): RelayChatMessage {
+    const userId = (input.userId ?? '').trim()
+    const deviceId = (input.deviceId ?? '').trim()
+    const externalId = (input.externalId ?? '').trim()
+    const content = input.content.trim()
+    if (!content) throw new Error('消息内容不能为空')
+    if (userId && externalId) {
+      const existing = this.db
+        .prepare('SELECT * FROM relay_chat_messages WHERE user_id = ? AND external_id = ?')
+        .get(userId, externalId) as Record<string, unknown> | undefined
+      if (existing) return this.toChatMessage(existing)
+    }
+    const createdAt = input.createdAt ?? Date.now()
+    const result = this.db
+      .prepare(
+        `INSERT INTO relay_chat_messages (user_id, device_id, source, role, content, session_id, external_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(userId, deviceId, input.source, input.role, content.slice(0, 8000), (input.sessionId ?? '').trim(), externalId, createdAt)
+    const row = this.db
+      .prepare('SELECT * FROM relay_chat_messages WHERE id = ?')
+      .get(Number(result.lastInsertRowid)) as Record<string, unknown>
+    return this.toChatMessage(row)
+  }
+
+  /** 按账号或设备查询跨端聊天记录（按时间正序返回最新 limit 条）。 */
+  listChatMessages(opts: { userId?: string; deviceId?: string; limit?: number; afterId?: number }): RelayChatMessage[] {
+    const safeLimit = Math.max(1, Math.min(200, Math.trunc(opts.limit ?? 60)))
+    const afterId = Math.max(0, Math.trunc(opts.afterId ?? 0))
+    if (opts.userId) {
+      const rows = afterId > 0
+        ? (this.db
+            .prepare('SELECT * FROM relay_chat_messages WHERE user_id = ? AND id > ? ORDER BY id ASC LIMIT ?')
+            .all(opts.userId, afterId, safeLimit) as Array<Record<string, unknown>>)
+        : (this.db
+            .prepare('SELECT * FROM (SELECT * FROM relay_chat_messages WHERE user_id = ? ORDER BY id DESC LIMIT ?) ORDER BY id ASC')
+            .all(opts.userId, safeLimit) as Array<Record<string, unknown>>)
+      return rows.map((r) => this.toChatMessage(r))
+    }
+    if (opts.deviceId) {
+      const rows = afterId > 0
+        ? (this.db
+            .prepare('SELECT * FROM relay_chat_messages WHERE device_id = ? AND id > ? ORDER BY id ASC LIMIT ?')
+            .all(opts.deviceId, afterId, safeLimit) as Array<Record<string, unknown>>)
+        : (this.db
+            .prepare('SELECT * FROM (SELECT * FROM relay_chat_messages WHERE device_id = ? ORDER BY id DESC LIMIT ?) ORDER BY id ASC')
+            .all(opts.deviceId, safeLimit) as Array<Record<string, unknown>>)
+      return rows.map((r) => this.toChatMessage(r))
+    }
+    return []
   }
 
   logAudit(entry: { actorType: string; actorId: string; action: string; target?: string; detail?: string }): void {

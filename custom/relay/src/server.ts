@@ -77,6 +77,50 @@ function authorizedClientDevice(store: RelayStore, req: IncomingMessage): string
   return store.resolveClientDeviceId(clientToken(req))
 }
 
+interface ClientScope {
+  readonly mode: 'user' | 'client'
+  readonly userId?: string
+  readonly deviceIds: string[]
+  readonly devices: RelayDevice[]
+}
+
+/**
+ * 统一解析客户端访问范围：
+ * 1. 优先支持账号 Bearer 令牌（登录同一账号即可直连名下全部设备，无需手输配对码）；
+ * 2. 向后兼容旧版 6 位配对码签发的 X-Client-Token。
+ */
+function resolveClientScope(store: RelayStore, req: IncomingMessage): ClientScope | undefined {
+  const bearer = userBearerToken(req)
+  if (bearer) {
+    const user = store.resolveUserByToken(bearer)
+    if (user) {
+      const devices = store.listUserDevices(user.userId)
+      return {
+        mode: 'user',
+        userId: user.userId,
+        deviceIds: devices.map((d) => d.deviceId),
+        devices,
+      }
+    }
+  }
+  const boundDeviceId = authorizedClientDevice(store, req)
+  if (boundDeviceId) {
+    const dev = store.getDevice(boundDeviceId)
+    return {
+      mode: 'client',
+      deviceIds: [boundDeviceId],
+      devices: dev ? [dev] : [],
+    }
+  }
+  return undefined
+}
+
+/** 从账号名下或配对设备列表中挑选目标设备（优先在线设备）。 */
+function pickDefaultDeviceId(scope: ClientScope): string | undefined {
+  const online = scope.devices.find((d) => d.online)
+  return online?.deviceId ?? scope.deviceIds[0]
+}
+
 /** 创建 Relay HTTP 请求处理器，便于独立部署与集成测试复用。 */
 export function createRelayHandler(store: RelayStore) {
   const generalLimiter = createRateLimiter(180)
@@ -139,11 +183,30 @@ export function createRelayHandler(store: RelayStore) {
         return sendJson(res, 200, { device })
       }
 
+      if (pathname === '/api/devices/bind-owner' && method === 'POST') {
+        const body = await readJson(req)
+        const deviceId = typeof body.deviceId === 'string' ? body.deviceId.trim() : ''
+        if (!store.verifyDeviceToken(deviceId, deviceToken(req))) {
+          return sendJson(res, 401, { error: '设备认证失败' })
+        }
+        const userId = typeof body.userId === 'string' ? body.userId.trim() : ''
+        const username = typeof body.username === 'string' ? body.username.trim() : ''
+        let owner = userId ? store.getUser(userId) : undefined
+        if (owner && owner.disabled) owner = undefined
+        if (owner) {
+          store.bindDeviceToUser(owner.userId, deviceId)
+        } else if (username) {
+          owner = store.bindDeviceToUsername(username, deviceId)
+        }
+        if (!owner) return sendJson(res, 404, { error: '目标账号不存在或已禁用' })
+        store.logAudit({ actorType: 'device', actorId: owner.userId, action: 'device.auto_bind', target: deviceId })
+        return sendJson(res, 200, { ok: true, userId: owner.userId, username: owner.username, deviceId })
+      }
+
       if (pathname === '/api/devices' && method === 'GET') {
-        const boundDeviceId = authorizedClientDevice(store, req)
-        if (!boundDeviceId) return sendJson(res, 401, { error: '未绑定设备或客户端凭证无效，请先配对' })
-        const device = store.getDevice(boundDeviceId)
-        return sendJson(res, 200, { items: device ? [device] : [] })
+        const scope = resolveClientScope(store, req)
+        if (!scope) return sendJson(res, 401, { error: '请先登录账号或绑定设备' })
+        return sendJson(res, 200, { items: scope.devices })
       }
 
       // 2. 6 位短码配对绑定（签发专属 clientToken，禁止匿名枚举设备）
@@ -171,17 +234,19 @@ export function createRelayHandler(store: RelayStore) {
         return sendJson(res, 200, { ok: true })
       }
 
-      // 3. 任务下发、领取、事件汇报与查询（客户端接口强制校验 X-Client-Token 且仅限绑定设备）
+      // 3. 任务下发、领取、事件汇报与查询（支持账号 Bearer 免配对直连，并向后兼容 X-Client-Token）
       if (pathname === '/api/tasks' && method === 'POST') {
-        const boundDeviceId = authorizedClientDevice(store, req)
-        if (!boundDeviceId) return sendJson(res, 401, { error: '未绑定设备或客户端凭证无效，请先配对' })
+        const scope = resolveClientScope(store, req)
+        if (!scope) return sendJson(res, 401, { error: '请先登录账号或绑定设备' })
         const body = await readJson(req)
-        const deviceId = typeof body.deviceId === 'string' && body.deviceId.trim() ? body.deviceId.trim() : boundDeviceId
-        if (deviceId !== boundDeviceId) return sendJson(res, 403, { error: '无权向其他用户的设备下发任务' })
+        const requestedDeviceId = typeof body.deviceId === 'string' && body.deviceId.trim() ? body.deviceId.trim() : ''
+        const deviceId = requestedDeviceId || pickDefaultDeviceId(scope) || ''
+        if (!deviceId) return sendJson(res, 404, { error: '当前账号下还没有在线电脑或工作区，请先打开网页端/桌面端登录同一账号' })
+        if (!scope.deviceIds.includes(deviceId)) return sendJson(res, 403, { error: '无权向其他用户的设备下发任务' })
         const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : ''
         const kind = isRelayTaskKind(body.kind) ? body.kind : 'agent'
         if (!store.getDevice(deviceId)) {
-          return sendJson(res, 404, { error: '目标设备不存在，请先绑定电脑' })
+          return sendJson(res, 404, { error: '目标设备不存在，请先打开对应工作区' })
         }
         if (!prompt) return sendJson(res, 400, { error: '请输入任务指令' })
         const payload = body.payload && typeof body.payload === 'object' && !Array.isArray(body.payload)
@@ -194,19 +259,38 @@ export function createRelayHandler(store: RelayStore) {
           prompt,
           payload,
         })
+        const ownerIds = scope.userId ? [scope.userId] : store.getDeviceOwnerUserIds(deviceId)
+        for (const uid of ownerIds.length > 0 ? ownerIds : ['']) {
+          try {
+            store.appendChatMessage({
+              userId: uid || undefined,
+              deviceId,
+              source: 'mobile',
+              role: 'user',
+              content: prompt,
+              externalId: `${task.taskId}:prompt`,
+            })
+          } catch {
+            // 同步聊天记录失败不影响任务下发
+          }
+        }
         taskEvents.emit(`task:${deviceId}`)
         return sendJson(res, 200, { task })
       }
 
       if (pathname === '/api/tasks' && method === 'GET') {
-        const boundDeviceId = authorizedClientDevice(store, req)
-        if (!boundDeviceId) return sendJson(res, 401, { error: '未绑定设备或客户端凭证无效，请先配对' })
+        const scope = resolveClientScope(store, req)
+        if (!scope) return sendJson(res, 401, { error: '请先登录账号或绑定设备' })
         const requestedDeviceId = url.searchParams.get('deviceId')?.trim()
-        if (requestedDeviceId && requestedDeviceId !== boundDeviceId) {
+        if (requestedDeviceId && !scope.deviceIds.includes(requestedDeviceId)) {
           return sendJson(res, 403, { error: '无权查看其他设备的任务' })
         }
         const limit = Number(url.searchParams.get('limit') ?? '30')
-        return sendJson(res, 200, { items: store.listTasks(boundDeviceId, Number.isFinite(limit) ? limit : 30) })
+        const safeLimit = Number.isFinite(limit) ? limit : 30
+        const items = requestedDeviceId
+          ? store.listTasks(requestedDeviceId, safeLimit)
+          : store.listTasksForDevices(scope.deviceIds, safeLimit)
+        return sendJson(res, 200, { items })
       }
 
       if (pathname === '/api/tasks/pull' && method === 'POST') {
@@ -240,13 +324,13 @@ export function createRelayHandler(store: RelayStore) {
       }
 
       if (pathname === '/api/tasks/detail' && method === 'GET') {
-        const boundDeviceId = authorizedClientDevice(store, req)
-        if (!boundDeviceId) return sendJson(res, 401, { error: '未绑定设备或客户端凭证无效，请先配对' })
+        const scope = resolveClientScope(store, req)
+        if (!scope) return sendJson(res, 401, { error: '请先登录账号或绑定设备' })
         const taskId = url.searchParams.get('taskId')?.trim() || ''
         const afterSeq = Number(url.searchParams.get('afterSeq') ?? '0')
         const task = store.getTask(taskId)
         if (!task) return sendJson(res, 404, { error: '任务不存在' })
-        if (task.deviceId !== boundDeviceId) return sendJson(res, 403, { error: '无权查看其他设备的任务详情' })
+        if (!scope.deviceIds.includes(task.deviceId)) return sendJson(res, 403, { error: '无权查看其他设备的任务详情' })
         return sendJson(res, 200, {
           task,
           events: store.listEvents(taskId, Number.isFinite(afterSeq) ? afterSeq : 0),
@@ -278,6 +362,24 @@ export function createRelayHandler(store: RelayStore) {
             artifact ? { ...artifact } : undefined,
           )
         }
+        if (task && (status === 'succeeded' || status === 'failed')) {
+          const reply = status === 'succeeded' ? (task.resultText || '已完成') : `执行失败：${task.error || '未知错误'}`
+          const ownerIds = store.getDeviceOwnerUserIds(deviceId)
+          for (const uid of ownerIds.length > 0 ? ownerIds : ['']) {
+            try {
+              store.appendChatMessage({
+                userId: uid || undefined,
+                deviceId,
+                source: 'task',
+                role: 'assistant',
+                content: reply,
+                externalId: `${task.taskId}:result`,
+              })
+            } catch {
+              // 同步聊天记录失败不影响任务汇报
+            }
+          }
+        }
         return sendJson(res, 200, { task })
       }
 
@@ -300,15 +402,15 @@ export function createRelayHandler(store: RelayStore) {
       }
 
       if (pathname === '/api/approvals/resolve' && method === 'POST') {
-        const boundDeviceId = authorizedClientDevice(store, req)
-        if (!boundDeviceId) return sendJson(res, 401, { error: '未绑定设备或客户端凭证无效，请先配对' })
+        const scope = resolveClientScope(store, req)
+        if (!scope) return sendJson(res, 401, { error: '请先登录账号或绑定设备' })
         const body = await readJson(req)
         const approvalId = typeof body.approvalId === 'string' ? body.approvalId.trim() : ''
         if (!approvalId) return sendJson(res, 400, { error: '缺少 approvalId' })
         const ownerTaskId = store.getApprovalTaskId(approvalId)
         if (!ownerTaskId) return sendJson(res, 404, { error: '审批请求不存在或已处理' })
         const ownerTask = store.getTask(ownerTaskId)
-        if (!ownerTask || ownerTask.deviceId !== boundDeviceId) {
+        if (!ownerTask || !scope.deviceIds.includes(ownerTask.deviceId)) {
           return sendJson(res, 403, { error: '无权处理其他设备的审批请求' })
         }
         const approval = store.resolveApproval(approvalId, body.approved === true)
@@ -316,27 +418,33 @@ export function createRelayHandler(store: RelayStore) {
         return sendJson(res, 200, { approval })
       }
 
-      // 5. Phase 8 跨端长期记忆同步（支持客户端 X-Client-Token 与设备端 X-Device-Token）
+      // 5. Phase 8 跨端长期记忆同步（支持账号 Bearer、X-Client-Token 与 X-Device-Token）
       if (pathname === '/api/memory/list' && method === 'GET') {
-        const boundDeviceId = authorizedClientDevice(store, req)
+        const scope = resolveClientScope(store, req)
         const devId = url.searchParams.get('deviceId')?.trim() || ''
         const isDeviceAuth = devId && store.verifyDeviceToken(devId, deviceToken(req))
-        const targetDeviceId = boundDeviceId || (isDeviceAuth ? devId : '')
-        if (!targetDeviceId) return sendJson(res, 401, { error: '未授权：请提供有效 X-Client-Token 或设备凭证' })
+        if (scope && devId && !scope.deviceIds.includes(devId)) {
+          return sendJson(res, 403, { error: '无权读取其他设备的记忆' })
+        }
+        const targetDeviceId = (devId && (isDeviceAuth || scope?.deviceIds.includes(devId)) ? devId : '') || (scope ? pickDefaultDeviceId(scope) : '') || ''
+        if (!targetDeviceId) {
+          if (scope) return sendJson(res, 200, { items: [] })
+          return sendJson(res, 401, { error: '未授权：请先登录账号或提供有效设备凭证' })
+        }
         const includeDeleted = url.searchParams.get('includeDeleted') === '1'
         return sendJson(res, 200, { items: store.listMemories(targetDeviceId, includeDeleted) })
       }
 
       if (pathname === '/api/memory/upsert' && method === 'POST') {
-        const boundDeviceId = authorizedClientDevice(store, req)
+        const scope = resolveClientScope(store, req)
         const body = await readJson(req)
         const devId = typeof body.deviceId === 'string' ? body.deviceId.trim() : ''
         const isDeviceAuth = devId && store.verifyDeviceToken(devId, deviceToken(req))
-        const targetDeviceId = boundDeviceId || (isDeviceAuth ? devId : '')
-        if (!targetDeviceId) return sendJson(res, 401, { error: '未授权：请提供有效 X-Client-Token 或设备凭证' })
-        if (boundDeviceId && devId && devId !== boundDeviceId) {
+        if (scope && devId && !scope.deviceIds.includes(devId)) {
           return sendJson(res, 403, { error: '无权操作其他设备的记忆' })
         }
+        const targetDeviceId = (devId && (isDeviceAuth || scope?.deviceIds.includes(devId)) ? devId : '') || (scope ? pickDefaultDeviceId(scope) : '') || ''
+        if (!targetDeviceId) return sendJson(res, 401, { error: '未授权：请先登录账号或绑定设备' })
         const topicKey = typeof body.topicKey === 'string' ? body.topicKey.trim() : ''
         const content = typeof body.content === 'string' ? body.content.trim() : ''
         if (!topicKey || !content) return sendJson(res, 400, { error: '缺少 topicKey 或 content' })
@@ -350,13 +458,92 @@ export function createRelayHandler(store: RelayStore) {
       }
 
       if (pathname === '/api/memory/delete' && method === 'POST') {
-        const boundDeviceId = authorizedClientDevice(store, req)
-        if (!boundDeviceId) return sendJson(res, 401, { error: '未绑定设备或客户端凭证无效' })
+        const scope = resolveClientScope(store, req)
+        if (!scope) return sendJson(res, 401, { error: '请先登录账号或绑定设备' })
         const body = await readJson(req)
+        const devId = typeof body.deviceId === 'string' ? body.deviceId.trim() : ''
+        if (devId && !scope.deviceIds.includes(devId)) return sendJson(res, 403, { error: '无权删除其他设备的记忆' })
+        const targetDeviceId = devId || pickDefaultDeviceId(scope) || ''
         const topicKey = typeof body.topicKey === 'string' ? body.topicKey.trim() : ''
-        if (!topicKey) return sendJson(res, 400, { error: '缺少 topicKey' })
-        const ok = store.deleteMemory(boundDeviceId, topicKey)
+        if (!topicKey || !targetDeviceId) return sendJson(res, 400, { error: '缺少 topicKey 或可用设备' })
+        const ok = store.deleteMemory(targetDeviceId, topicKey)
         return sendJson(res, ok ? 200 : 404, { ok })
+      }
+
+      // 5.5 跨端统一聊天记录（网页版 / 桌面端 / 小程序登录同一账号即互通可见）
+      if (pathname === '/api/chat/messages' && method === 'GET') {
+        const limit = Number(url.searchParams.get('limit') ?? '60')
+        const afterId = Number(url.searchParams.get('afterId') ?? '0')
+        const safeLimit = Number.isFinite(limit) ? limit : 60
+        const safeAfter = Number.isFinite(afterId) ? afterId : 0
+        const scope = resolveClientScope(store, req)
+        if (scope?.userId) {
+          return sendJson(res, 200, { items: store.listChatMessages({ userId: scope.userId, limit: safeLimit, afterId: safeAfter }) })
+        }
+        const devId = url.searchParams.get('deviceId')?.trim() || ''
+        if (devId && store.verifyDeviceToken(devId, deviceToken(req))) {
+          const owners = store.getDeviceOwnerUserIds(devId)
+          const items = owners.length > 0
+            ? store.listChatMessages({ userId: owners[0], limit: safeLimit, afterId: safeAfter })
+            : store.listChatMessages({ deviceId: devId, limit: safeLimit, afterId: safeAfter })
+          return sendJson(res, 200, { items })
+        }
+        if (scope?.deviceIds[0]) {
+          return sendJson(res, 200, { items: store.listChatMessages({ deviceId: scope.deviceIds[0], limit: safeLimit, afterId: safeAfter }) })
+        }
+        return sendJson(res, 401, { error: '请先登录账号或提供有效设备凭证' })
+      }
+
+      if (pathname === '/api/chat/messages' && method === 'POST') {
+        const body = await readJson(req)
+        const content = typeof body.content === 'string' ? body.content.trim() : ''
+        if (!content) return sendJson(res, 400, { error: '消息内容不能为空' })
+        const role = body.role === 'assistant' || body.role === 'system' ? body.role : 'user'
+        const source = body.source === 'web' || body.source === 'desktop' || body.source === 'task' ? body.source : 'mobile'
+        const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
+        const externalId = typeof body.externalId === 'string' ? body.externalId : ''
+
+        const scope = resolveClientScope(store, req)
+        if (scope?.userId) {
+          const requestedDev = typeof body.deviceId === 'string' ? body.deviceId.trim() : ''
+          const deviceId = requestedDev && scope.deviceIds.includes(requestedDev) ? requestedDev : (pickDefaultDeviceId(scope) ?? '')
+          const item = store.appendChatMessage({
+            userId: scope.userId,
+            deviceId,
+            source,
+            role,
+            content,
+            sessionId,
+            externalId,
+          })
+          return sendJson(res, 201, { item })
+        }
+        const devId = typeof body.deviceId === 'string' ? body.deviceId.trim() : ''
+        if (devId && store.verifyDeviceToken(devId, deviceToken(req))) {
+          const owners = store.getDeviceOwnerUserIds(devId)
+          const item = store.appendChatMessage({
+            userId: owners[0] ?? '',
+            deviceId: devId,
+            source,
+            role,
+            content,
+            sessionId,
+            externalId,
+          })
+          return sendJson(res, 201, { item })
+        }
+        if (scope?.deviceIds[0]) {
+          const item = store.appendChatMessage({
+            deviceId: scope.deviceIds[0],
+            source,
+            role,
+            content,
+            sessionId,
+            externalId,
+          })
+          return sendJson(res, 201, { item })
+        }
+        return sendJson(res, 401, { error: '请先登录账号或提供有效设备凭证' })
       }
 
       // 6. Phase 10 多用户账号体系与 BYOK 密钥管理（与网页版 / 桌面端网关共用 relay.sqlite）
@@ -452,12 +639,12 @@ export function createRelayHandler(store: RelayStore) {
       }
 
       if (pathname === '/api/tasks/stream' && method === 'GET') {
-        const boundDeviceId = authorizedClientDevice(store, req)
-        if (!boundDeviceId) return sendJson(res, 401, { error: '未绑定设备或客户端凭证无效' })
+        const scope = resolveClientScope(store, req)
+        if (!scope) return sendJson(res, 401, { error: '请先登录账号或绑定设备' })
         const taskId = url.searchParams.get('taskId')?.trim() || ''
         const task = store.getTask(taskId)
         if (!task) return sendJson(res, 404, { error: '任务不存在' })
-        if (task.deviceId !== boundDeviceId) return sendJson(res, 403, { error: '无权订阅其他设备的任务' })
+        if (!scope.deviceIds.includes(task.deviceId)) return sendJson(res, 403, { error: '无权订阅其他设备的任务' })
 
         res.writeHead(200, {
           'Content-Type': 'text/event-stream; charset=utf-8',

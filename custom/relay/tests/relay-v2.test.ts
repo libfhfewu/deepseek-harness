@@ -164,3 +164,113 @@ test('Relay v2：跨端记忆同步隔离 + 多用户账号认证 + BYOK 密钥�
     401,
   )
 })
+
+test('免配对同账号直连：登录同一账号即可发现设备、互发消息、指挥执行且跨账号强隔离', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'wuli-relay-account-link-'))
+  const { server, store } = await startRelayServer({ dbPath: join(root, 'relay.sqlite'), host: '127.0.0.1', port: 0 })
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+
+  t.after(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+    store.close()
+    rmSync(root, { recursive: true, force: true })
+  })
+
+  // 1. 注册两个独立账号 alice / bob
+  const alice = await fetch(`${baseUrl}/api/auth/register`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'alice_link', password: 'password123', displayName: 'Alice' }),
+  }).then((r) => r.json() as Promise<{ user: { userId: string }; accessToken: string }>)
+  const bob = await fetch(`${baseUrl}/api/auth/register`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'bob_link', password: 'password456', displayName: 'Bob' }),
+  }).then((r) => r.json() as Promise<{ user: { userId: string }; accessToken: string }>)
+
+  // 2. 网页端/桌面端设备注册后，静默归属给 alice（无配对码流程）
+  const dev = await fetch(`${baseUrl}/api/devices/register`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'Alice-Cloud-WS', platform: 'linux', capabilities: ['agent', 'kb'] }),
+  }).then((r) => r.json() as Promise<{ device: { deviceId: string }; token: string }>)
+
+  const bindRes = await fetch(`${baseUrl}/api/devices/bind-owner`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Device-Token': dev.token },
+    body: JSON.stringify({ deviceId: dev.device.deviceId, userId: alice.user.userId }),
+  })
+  assert.equal(bindRes.status, 200)
+
+  // 3. 小程序仅用 Bearer aliceToken（完全不传 X-Client-Token）即可发现设备并下发任务
+  const aliceDevs = await fetch(`${baseUrl}/api/devices`, {
+    headers: { Authorization: `Bearer ${alice.accessToken}` },
+  }).then((r) => r.json() as Promise<{ items: Array<{ deviceId: string }> }>)
+  assert.equal(aliceDevs.items.length, 1)
+  assert.equal(aliceDevs.items[0].deviceId, dev.device.deviceId)
+
+  const created = await fetch(`${baseUrl}/api/tasks`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${alice.accessToken}` },
+    body: JSON.stringify({ kind: 'agent', prompt: '帮我整理今天的待办' }),
+  })
+  assert.equal(created.status, 200)
+  const taskData = (await created.json()) as { task: { taskId: string; deviceId: string } }
+  assert.equal(taskData.task.deviceId, dev.device.deviceId)
+
+  // 4. 设备完成任务并汇报，消息自动进入 alice 的跨端聊天记录
+  await fetch(`${baseUrl}/api/tasks/report`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Device-Token': dev.token },
+    body: JSON.stringify({
+      deviceId: dev.device.deviceId,
+      taskId: taskData.task.taskId,
+      status: 'succeeded',
+      resultText: '已整理 3 条待办事项',
+      message: '完成',
+    }),
+  })
+
+  // 5. 网页端通过 X-Device-Token 发送一条聊天消息，小程序立即可见；双方看到同一份消息流
+  await fetch(`${baseUrl}/api/chat/messages`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Device-Token': dev.token },
+    body: JSON.stringify({ deviceId: dev.device.deviceId, source: 'web', role: 'user', content: '网页端发来的同步测试消息' }),
+  })
+
+  const mobileChat = await fetch(`${baseUrl}/api/chat/messages`, {
+    headers: { Authorization: `Bearer ${alice.accessToken}` },
+  }).then((r) => r.json() as Promise<{ items: Array<{ source: string; role: string; content: string }> }>)
+  assert.equal(mobileChat.items.length, 3)
+  assert.equal(mobileChat.items[0].source, 'mobile')
+  assert.equal(mobileChat.items[0].content, '帮我整理今天的待办')
+  assert.equal(mobileChat.items[1].source, 'task')
+  assert.equal(mobileChat.items[1].content, '已整理 3 条待办事项')
+  assert.equal(mobileChat.items[2].source, 'web')
+  assert.equal(mobileChat.items[2].content, '网页端发来的同步测试消息')
+
+  const webChat = await fetch(`${baseUrl}/api/chat/messages?deviceId=${dev.device.deviceId}`, {
+    headers: { 'X-Device-Token': dev.token },
+  }).then((r) => r.json() as Promise<{ items: Array<{ content: string }> }>)
+  assert.equal(webChat.items.length, 3)
+
+  // 6. 跨账号强隔离：bob 无法看到 alice 的设备、任务或聊天记录，也不能向 alice 的设备发任务
+  const bobDevs = await fetch(`${baseUrl}/api/devices`, {
+    headers: { Authorization: `Bearer ${bob.accessToken}` },
+  }).then((r) => r.json() as Promise<{ items: Array<unknown> }>)
+  assert.equal(bobDevs.items.length, 0)
+
+  const bobTasks = await fetch(`${baseUrl}/api/tasks`, {
+    headers: { Authorization: `Bearer ${bob.accessToken}` },
+  }).then((r) => r.json() as Promise<{ items: Array<unknown> }>)
+  assert.equal(bobTasks.items.length, 0)
+
+  const bobHijack = await fetch(`${baseUrl}/api/tasks`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${bob.accessToken}` },
+    body: JSON.stringify({ deviceId: dev.device.deviceId, kind: 'agent', prompt: '越权测试' }),
+  })
+  assert.equal(bobHijack.status, 403)
+
+  const bobChat = await fetch(`${baseUrl}/api/chat/messages`, {
+    headers: { Authorization: `Bearer ${bob.accessToken}` },
+  }).then((r) => r.json() as Promise<{ items: Array<unknown> }>)
+  assert.equal(bobChat.items.length, 0)
+})

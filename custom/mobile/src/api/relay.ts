@@ -81,8 +81,9 @@ export function setBoundDevice(device: MobileDevice | null): void {
 
 function request<T>(path: string, method: 'GET' | 'POST', data?: Record<string, unknown>): Promise<T> {
   const baseUrl = getRelayUrl()
-  if (!baseUrl) return Promise.reject(new Error('请先在「我的」页填写云端中继地址'))
-  const token = getClientToken()
+  if (!baseUrl) return Promise.reject(new Error('请先在「我的」页填写云端服务地址'))
+  const userToken = getUserToken()
+  const clientToken = getClientToken()
   return new Promise((resolve, reject) => {
     uni.request({
       url: `${baseUrl}${path}`,
@@ -90,7 +91,9 @@ function request<T>(path: string, method: 'GET' | 'POST', data?: Record<string, 
       data,
       header: {
         'Content-Type': 'application/json',
-        ...(token ? { 'X-Client-Token': token } : {}),
+        // 优先使用账号令牌（同账号自动直连名下全部设备，免手输配对码）；旧配对码凭证作兼容兜底。
+        ...(userToken ? { Authorization: `Bearer ${userToken}` } : {}),
+        ...(clientToken ? { 'X-Client-Token': clientToken } : {}),
       },
       success: (res) => {
         const body = (res.data || {}) as Record<string, unknown>
@@ -103,6 +106,29 @@ function request<T>(path: string, method: 'GET' | 'POST', data?: Record<string, 
       fail: (err) => reject(new Error(err.errMsg || '网络请求失败')),
     })
   })
+}
+
+/** 是否已连接到工作区（登录了统一账号，或兼容绑定了旧配对码设备）。 */
+export function isWorkspaceConnected(): boolean {
+  return Boolean(getUserToken() || getClientToken())
+}
+
+export interface CrossChatMessage {
+  id: number
+  userId: string
+  deviceId: string
+  source: 'mobile' | 'web' | 'desktop' | 'task'
+  role: 'user' | 'assistant' | 'system'
+  content: string
+  createdAt: number
+}
+
+export function fetchChatMessages(limit = 60, afterId = 0): Promise<{ items: CrossChatMessage[] }> {
+  return request(`/api/chat/messages?limit=${limit}&afterId=${afterId}`, 'GET')
+}
+
+export function postChatMessage(input: { content: string; role?: 'user' | 'assistant'; source?: 'mobile'; deviceId?: string }): Promise<{ item: CrossChatMessage }> {
+  return request('/api/chat/messages', 'POST', input)
 }
 
 export function claimPairCode(code: string): Promise<{ device: MobileDevice; clientToken: string }> {
@@ -218,7 +244,7 @@ export function fetchDevices(): Promise<{ items: MobileDevice[] }> {
 }
 
 export function createTask(input: {
-  deviceId: string
+  deviceId?: string
   kind: RelayTaskKind
   title?: string
   prompt: string

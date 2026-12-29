@@ -50,25 +50,55 @@
       </view>
     </template>
 
-    <!-- 配对设备 -->
+    <!-- 云端账号与跨端直连（登录同一账号即自动连接网页版/桌面端，无需配对码） -->
+    <text class="group-title">统一账号（登录即连，免配对码）</text>
+    <view class="paper-card">
+      <template v-if="!accountUser">
+        <text class="muted block mb14">使用与网页版 / 桌面端相同的账号登录，自动连通名下所有工作区并同步聊天记录。</text>
+        <input v-model="authUsername" class="input" placeholder="用户名（3–32 位字母/数字）" />
+        <input v-model="authPassword" class="input" password placeholder="密码（至少 6 位）" />
+        <view class="btn-row">
+          <button class="btn-accent flex1" :disabled="authBusy" @click="doAuth('login')">登录并自动连接</button>
+          <button class="btn-soft flex1" :disabled="authBusy" @click="doAuth('register')">注册</button>
+        </view>
+      </template>
+      <template v-else>
+        <view class="row-between mb14">
+          <view>
+            <text class="section-title">{{ accountUser.displayName }}</text>
+            <text class="muted block">@{{ accountUser.username }} · 已与同账号端自动互通</text>
+          </view>
+          <text class="text-link" @click="doLogout">退出登录</text>
+        </view>
+        <view v-for="item in byokList" :key="item.provider" class="row-between mb10">
+          <text class="row-name">{{ item.provider }} · {{ item.masked }}</text>
+          <text class="text-link" @click="removeByok(item.provider)">删除</text>
+        </view>
+        <input v-model="byokProvider" class="input" placeholder="提供商（如 deepseek / openai）" />
+        <input v-model="byokSecret" class="input" password placeholder="API 密钥（保存后仅脱敏显示）" />
+        <button class="btn-soft" :disabled="authBusy" @click="saveByok">加密保存密钥</button>
+      </template>
+    </view>
+
+    <!-- 配对设备（仅未登录或旧设备兼容时使用） -->
     <view v-if="bound && !showRebind" class="group-card">
       <view class="list-row" @click="showRebind = true">
         <view class="row-main">
-          <text class="row-name">更换绑定电脑</text>
-          <text class="row-desc">扫码或输入新的 6 位配对码</text>
+          <text class="row-name">手动配对其他设备（可选）</text>
+          <text class="row-desc">同账号登录会自动连接，无需输入配对码</text>
         </view>
         <text class="chevron">›</text>
       </view>
     </view>
     <view v-else class="paper-card">
       <view class="row-between mb14">
-        <text class="section-title">{{ bound ? '更换绑定电脑' : '绑定电脑端' }}</text>
+        <text class="section-title">{{ bound ? '更换绑定电脑' : '无账号配对旧设备（可选）' }}</text>
         <view class="row-actions">
           <text class="text-link" @click="scanPairCode">扫一扫</text>
           <text v-if="bound" class="muted cancel-link" @click="showRebind = false">收起</text>
         </view>
       </view>
-      <text class="muted block">在电脑端生成 6 位配对码后，直接扫码或填入下方即可连接：</text>
+      <text class="muted block">推荐直接登录上方统一账号自动连接；如需临时连接无账号设备，可输入 6 位配对码：</text>
       <input
         v-model="pairCode"
         class="input code-input"
@@ -76,8 +106,8 @@
         maxlength="6"
         placeholder="输入 6 位数字配对码"
       />
-      <button class="btn-accent" :disabled="binding" @click="bindDevice">
-        {{ binding ? '绑定中…' : (bound ? '更换并绑定' : '立即绑定') }}
+      <button class="btn-soft" :disabled="binding" @click="bindDevice">
+        {{ binding ? '绑定中…' : (bound ? '更换并绑定' : '使用配对码连接') }}
       </button>
     </view>
 
@@ -155,36 +185,6 @@
         </view>
         <text class="chevron">›</text>
       </view>
-    </view>
-
-    <!-- 云端账号与 BYOK 密钥 -->
-    <text class="group-title">云端账号与密钥（BYOK）</text>
-    <view class="paper-card">
-      <template v-if="!accountUser">
-        <text class="muted block mb14">登录云端账号后可跨设备管理自带模型 API 密钥（服务端加密存储）。</text>
-        <input v-model="authUsername" class="input" placeholder="用户名（3–32 位字母/数字）" />
-        <input v-model="authPassword" class="input" password placeholder="密码（至少 6 位）" />
-        <view class="btn-row">
-          <button class="btn-accent flex1" :disabled="authBusy" @click="doAuth('login')">登录</button>
-          <button class="btn-soft flex1" :disabled="authBusy" @click="doAuth('register')">注册</button>
-        </view>
-      </template>
-      <template v-else>
-        <view class="row-between mb14">
-          <view>
-            <text class="section-title">{{ accountUser.displayName }}</text>
-            <text class="muted block">@{{ accountUser.username }}</text>
-          </view>
-          <text class="text-link" @click="doLogout">退出登录</text>
-        </view>
-        <view v-for="item in byokList" :key="item.provider" class="row-between mb10">
-          <text class="row-name">{{ item.provider }} · {{ item.masked }}</text>
-          <text class="text-link" @click="removeByok(item.provider)">删除</text>
-        </view>
-        <input v-model="byokProvider" class="input" placeholder="提供商（如 deepseek / openai）" />
-        <input v-model="byokSecret" class="input" password placeholder="API 密钥（保存后仅脱敏显示）" />
-        <button class="btn-soft" :disabled="authBusy" @click="saveByok">加密保存密钥</button>
-      </template>
     </view>
 
     <!-- 服务连接配置 -->
@@ -472,8 +472,17 @@ async function loadAccount() {
   try {
     const me = await fetchCurrentUser()
     accountUser.value = me.user
-    const keys = await listUserKeys()
-    byokList.value = keys.items || []
+    const [keysRes, devsRes] = await Promise.allSettled([listUserKeys(), fetchDevices()])
+    if (keysRes.status === 'fulfilled') byokList.value = keysRes.value.items || []
+    if (devsRes.status === 'fulfilled') {
+      const devices = devsRes.value.items || []
+      const preferred = devices.find((d) => d.online) || devices[0] || null
+      if (preferred) {
+        setBoundDevice(preferred)
+        bound.value = preferred
+        await loadOutputs()
+      }
+    }
   } catch {
     setUserToken('')
     accountUser.value = null
@@ -500,7 +509,10 @@ async function doAuth(mode: 'login' | 'register') {
     accountUser.value = res.user
     authPassword.value = ''
     await loadAccount()
-    uni.showToast({ title: mode === 'login' ? '已登录' : '注册并登录成功', icon: 'success' })
+    const tip = bound.value
+      ? `已连通「${bound.value.name}」`
+      : (mode === 'login' ? '已登录，打开网页端/桌面端即可自动连接' : '注册并登录成功')
+    uni.showToast({ title: tip, icon: 'none' })
   } catch (err) {
     uni.showToast({ title: (err as Error).message, icon: 'none' })
   } finally {

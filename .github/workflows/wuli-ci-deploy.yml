@@ -107,6 +107,7 @@ jobs:
             custom/plugins/canvas/tests/plan.test.ts \
             custom/relay/tests/relay.test.ts \
             custom/relay/tests/relay-v2.test.ts \
+            custom/plugins/bridge/tests/bridge.test.ts \
             custom/benchmarks/text2sql/tests/text2sql.test.ts \
             custom/benchmarks/code-repair/tests/code-repair.test.ts \
             custom/plugins/eval-engine/tests/eval-engine.test.ts \

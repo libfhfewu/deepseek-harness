@@ -127,6 +127,7 @@
       config:
         relayUrl: !!js process.env.RELAY_URL || ''
         deviceName: !!js process.env.BRIDGE_DEVICE_NAME || 'WuLi 云端工作站'
+        ownerUsername: !!js process.env.RELAY_OWNER_USERNAME || ''
         statePath: '__REPO_ROOT__/custom/.dsh-dev/bridge/identity.json'
 
     # 11. 双时序与情景记忆插件（4 个 mem_* 工具 + 可选 agent/pre-step 自动注入，与 /rsi 共享数据库）

@@ -41,7 +41,10 @@ window.__ModuleLoader__.load({
       settings: '系统设置', models: '模型与 API 配置', close: '关闭',
       authGateway: '统一账号', localWorkspace: '本地工作台',
       roleAdmin: '管理员', roleUser: '成员',
-      shared: '网页版、桌面端与小程序共用此账号。退出登录将结束当前浏览器会话。',
+      shared: '网页版、桌面端与小程序登录同一账号即自动连通，无需配对码。退出登录将结束当前浏览器会话。',
+      crossChat: '跨端消息（同步小程序）', crossEmpty: '暂无跨端消息，在小程序或下方发送即可同步。',
+      crossPlaceholder: '发送消息到统一聊天流（小程序立即可见）…', sendMsg: '发送',
+      autoLinked: '已与同账号设备自动连通',
       localTip: '当前为本地直连模式，未启用账号网关。',
       sessionExpired: '登录会话已过期，请重新登录。',
       busy: '处理中…',
@@ -81,7 +84,10 @@ window.__ModuleLoader__.load({
       settings: 'Settings', models: 'Models and API keys', close: 'Close',
       authGateway: 'Unified account', localWorkspace: 'Local workspace',
       roleAdmin: 'Admin', roleUser: 'Member',
-      shared: 'Shared across Web, desktop and mobile. Signing out ends this browser session.',
+      shared: 'Signing in with the same account auto-links Web, desktop and mobile with no pairing code.',
+      crossChat: 'Cross-device messages', crossEmpty: 'No messages yet. Send from mobile or below to sync.',
+      crossPlaceholder: 'Send a message synced across devices…', sendMsg: 'Send',
+      autoLinked: 'Auto-linked with same-account devices',
       localTip: 'Running in local direct mode without the auth gateway.',
       sessionExpired: 'Your session has expired. Please sign in again.',
       busy: 'Working…',
@@ -384,6 +390,10 @@ window.__ModuleLoader__.load({
       const [user, setUser] = useState(null)
       const [gatewayState, setGatewayState] = useState('checking')
       const [busy, setBusy] = useState(false)
+      const [showCrossChat, setShowCrossChat] = useState(false)
+      const [crossMessages, setCrossMessages] = useState([])
+      const [crossDraft, setCrossDraft] = useState('')
+      const [crossBusy, setCrossBusy] = useState(false)
       const dialog = useRef(null)
 
       useEffect(() => {
@@ -396,6 +406,8 @@ window.__ModuleLoader__.load({
               if (data && data.user) {
                 setUser(data.user)
                 setGatewayState('signed-in')
+                // 静默把当前工作区自动归属到已登录账号，小程序登录同一账号即直连，免输配对码。
+                fetch('/bridge-api/bind-current-user', { method: 'POST', credentials: 'same-origin' }).catch(() => {})
                 return
               }
             }
@@ -411,6 +423,38 @@ window.__ModuleLoader__.load({
           })
         return () => controller.abort()
       }, [])
+
+      async function loadCrossMessages() {
+        try {
+          const res = await fetch('/bridge-api/messages?limit=40', { credentials: 'same-origin', cache: 'no-store' })
+          if (!res.ok) return
+          const data = await res.json().catch(() => ({}))
+          setCrossMessages(Array.isArray(data.items) ? data.items : [])
+        } catch {
+          // 离线或未配置 relay 时保持现状
+        }
+      }
+
+      async function sendCrossMessage(event) {
+        event.preventDefault()
+        const text = crossDraft.trim()
+        if (!text || crossBusy) return
+        setCrossBusy(true)
+        try {
+          const res = await fetch('/bridge-api/messages', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ role: 'user', source: 'web', content: text }),
+          })
+          if (res.ok) {
+            setCrossDraft('')
+            await loadCrossMessages()
+          }
+        } finally {
+          setCrossBusy(false)
+        }
+      }
 
       const displayName = user ? (user.displayName || user.username) : (gatewayState === 'signed-out' ? t.login : t.localWorkspace)
       const title = user ? t.profile : displayName
@@ -452,6 +496,34 @@ window.__ModuleLoader__.load({
           : h('h2', null, gatewayState === 'signed-out' ? t.login : t.localWorkspace),
         h('div', { style: { display: 'grid', gap: '10px' } },
           h('p', null, user ? t.shared : (gatewayState === 'signed-out' ? t.sessionExpired : t.localTip)),
+          user && h('button', {
+            type: 'button',
+            onClick() {
+              const next = !showCrossChat
+              setShowCrossChat(next)
+              if (next) void loadCrossMessages()
+            },
+          }, t.crossChat),
+          user && showCrossChat && h('div', {
+            style: { border: '1px solid var(--wl-line-strong)', borderRadius: '10px', padding: '10px', display: 'grid', gap: '8px', background: 'var(--wl-bg)' },
+          },
+          h('div', { style: { maxHeight: '180px', overflow: 'auto', display: 'grid', gap: '6px' } },
+            crossMessages.length === 0
+              ? h('p', null, t.crossEmpty)
+              : crossMessages.map(m => h('div', {
+                key: m.id,
+                style: {
+                  fontSize: '12.5px', lineHeight: 1.45, padding: '6px 8px', borderRadius: '8px',
+                  background: m.role === 'user' ? 'color-mix(in srgb,var(--wl) 12%,transparent)' : 'var(--wl-surface)',
+                },
+              }, h('small', null, `${m.source} · ${m.role}`), h('div', null, m.content)))),
+          h('form', { onSubmit: sendCrossMessage, style: { display: 'flex', gap: '6px' } },
+            h('input', {
+              value: crossDraft, placeholder: t.crossPlaceholder,
+              onChange: e => setCrossDraft(e.target.value),
+              style: { marginTop: 0, height: '34px', flex: 1, fontSize: '13px' },
+            }),
+            h('button', { type: 'submit', className: 'wl-submit', disabled: crossBusy || !crossDraft.trim(), style: { minHeight: '34px', padding: '0 12px' } }, t.sendMsg))),
           h('button', { type: 'button', onClick() { close(); openSettings('models') } }, t.models),
           user && user.role === 'admin' && h('button', {
             type: 'button', className: 'wl-submit',

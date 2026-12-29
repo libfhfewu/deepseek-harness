@@ -14,38 +14,38 @@
         <view class="top-right">
           <view class="dot-status" @click="goBind">
             <view :class="['status-dot', device && device.online ? 'on' : 'off']" />
-            <text class="status-text">{{ device ? (device.online ? '在线' : '离线') : '未绑定' }}</text>
+            <text class="status-text">{{ device ? (device.online ? '在线' : '离线') : '未登录' }}</text>
           </view>
           <text class="mode-toggle" @click="onToggleTheme">{{ theme === 'dark' ? '浅色' : '深色' }}</text>
         </view>
       </view>
       <text class="subtitle">
-        {{ device ? `${device.name}已连接，随时可以协同办公与创作` : '连接你的电脑后，随时随地对话、查资料与远程协作' }}
+        {{ device ? `${device.name}已自动连通，随时可以协同办公与创作` : '登录同一账号即可自动连接网页版与桌面端，无需配对码' }}
       </text>
 
-      <!-- 新用户 3 步快速上手引导卡（仅未绑定时展示） -->
+      <!-- 新用户引导卡（仅未连接时展示） -->
       <view v-if="!device" class="paper-card onboarding-card">
         <view class="row-between mb14">
-          <text class="onboarding-title">3 步开启你的 AI 协同工作台</text>
-          <text class="text-link" @click="goGuide">查看图文指引</text>
+          <text class="onboarding-title">登录同一账号，即刻互通</text>
+          <text class="text-link" @click="goGuide">查看指引</text>
         </view>
         <view class="steps-row">
           <view class="step-item" @click="goBind">
             <text class="step-num">1</text>
-            <text class="step-label">配置服务</text>
+            <text class="step-label">填写服务地址</text>
           </view>
           <text class="step-sep">›</text>
           <view class="step-item" @click="goBind">
             <text class="step-num">2</text>
-            <text class="step-label">扫码配对</text>
+            <text class="step-label">登录统一账号</text>
           </view>
           <text class="step-sep">›</text>
           <view class="step-item" @click="goTemplates">
             <text class="step-num">3</text>
-            <text class="step-label">选模板开聊</text>
+            <text class="step-label">自动连通开聊</text>
           </view>
         </view>
-        <button class="btn-accent onboarding-btn" @click="goBind">立即绑定电脑</button>
+        <button class="btn-accent onboarding-btn" @click="goBind">登录并自动连接</button>
       </view>
 
       <!-- 极简指令入口 -->
@@ -177,6 +177,7 @@ import {
   fetchDevices,
   fetchTasks,
   getBoundDevice,
+  isWorkspaceConnected,
   resolveApproval,
   setBoundDevice,
   type MobileDevice,
@@ -328,9 +329,10 @@ function syncLocalStats() {
 
 async function load(manual = false) {
   syncLocalStats()
-  if (!device.value) {
+  if (!isWorkspaceConnected()) {
+    device.value = null
     tasks.value = []
-    if (manual) uni.showToast({ title: '请先绑定电脑', icon: 'none' })
+    if (manual) uni.showToast({ title: '请先登录统一账号', icon: 'none' })
     uni.stopPullDownRefresh()
     return
   }
@@ -338,11 +340,13 @@ async function load(manual = false) {
   try {
     const [devRes, taskRes] = await Promise.allSettled([
       fetchDevices(),
-      fetchTasks(device.value.deviceId),
+      fetchTasks(),
     ])
-    if (devRes.status === 'fulfilled' && devRes.value.items?.[0]) {
-      device.value = devRes.value.items[0]
-      setBoundDevice(devRes.value.items[0])
+    if (devRes.status === 'fulfilled') {
+      const devices = devRes.value.items || []
+      const preferred = devices.find((d) => d.online) || devices[0] || null
+      device.value = preferred
+      setBoundDevice(preferred)
     }
     if (taskRes.status === 'fulfilled') {
       tasks.value = taskRes.value.items || []
