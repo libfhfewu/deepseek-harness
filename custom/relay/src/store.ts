@@ -17,6 +17,41 @@ import {
 /** 判定设备在线的默认心跳超时（毫秒）。 */
 export const DEVICE_ONLINE_TTL_MS = 35_000
 
+/** 统一账号角色（网页端 / 桌面端 / 小程序共用）。 */
+export type RelayUserRole = 'admin' | 'user'
+
+/** 对外安全用户视图（不含密码哈希）。 */
+export interface RelayUserView {
+  readonly userId: string
+  readonly username: string
+  readonly displayName: string
+  readonly role: RelayUserRole
+  readonly disabled: boolean
+  /** 该用户独占的后端工作区地址；为空时由网关回退到默认上游。 */
+  readonly upstreamUrl: string
+  readonly createdAt: number
+  readonly updatedAt: number
+}
+
+/** 校验用户绑定的上游地址（仅允许 http/https，禁止内嵌凭据）。 */
+export function normalizeUpstreamUrl(raw?: string): string {
+  const value = (raw ?? '').trim().replace(/\/+$/, '')
+  if (!value) return ''
+  let parsed: URL
+  try {
+    parsed = new URL(value)
+  } catch {
+    throw new Error('上游地址不是合法 URL')
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('上游地址仅支持 http:// 或 https://')
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('上游地址不允许包含用户名或密码')
+  }
+  return value
+}
+
 /** 配对码有效期（10 分钟）。 */
 const PAIR_CODE_TTL_MS = 10 * 60_000
 
@@ -45,11 +80,12 @@ export class RelayStore {
   private readonly db: DatabaseSync
 
   constructor(dbPath: string) {
-    mkdirSync(dirname(dbPath), { recursive: true })
+    if (dbPath !== ':memory:') mkdirSync(dirname(dbPath), { recursive: true })
     this.db = new DatabaseSync(dbPath)
     this.db.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA foreign_keys = ON;
+      PRAGMA busy_timeout = 3000;
       CREATE TABLE IF NOT EXISTS relay_devices (
         device_id TEXT PRIMARY KEY,
         token TEXT NOT NULL,
@@ -65,7 +101,11 @@ export class RelayStore {
         username TEXT NOT NULL UNIQUE,
         display_name TEXT NOT NULL,
         password_hash TEXT NOT NULL,
-        created_at INTEGER NOT NULL
+        role TEXT NOT NULL DEFAULT 'user',
+        disabled INTEGER NOT NULL DEFAULT 0,
+        upstream_url TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL DEFAULT 0
       );
 
       CREATE TABLE IF NOT EXISTS relay_user_sessions (
@@ -159,6 +199,48 @@ export class RelayStore {
       );
       CREATE INDEX IF NOT EXISTS idx_relay_client_device ON relay_client_tokens(device_id);
     `)
+    this.migrateUsers()
+  }
+
+  /** 为旧版 relay.sqlite 平滑补齐多端统一账号字段，并确保已有库至少有一名管理员。 */
+  private migrateUsers(): void {
+    const columns = this.db.prepare('PRAGMA table_info(relay_users)').all() as Array<{ name: string }>
+    const names = new Set(columns.map((c) => c.name))
+    if (!names.has('role')) {
+      this.db.exec("ALTER TABLE relay_users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'")
+    }
+    if (!names.has('disabled')) {
+      this.db.exec('ALTER TABLE relay_users ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0')
+    }
+    if (!names.has('upstream_url')) {
+      this.db.exec("ALTER TABLE relay_users ADD COLUMN upstream_url TEXT NOT NULL DEFAULT ''")
+    }
+    if (!names.has('updated_at')) {
+      this.db.exec('ALTER TABLE relay_users ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0')
+    }
+    this.db.exec('UPDATE relay_users SET updated_at = created_at WHERE updated_at = 0')
+    const adminRow = this.db.prepare("SELECT user_id FROM relay_users WHERE role = 'admin' LIMIT 1").get()
+    if (!adminRow && this.userCount() > 0) {
+      this.db.exec(`
+        UPDATE relay_users SET role = 'admin'
+        WHERE user_id = (SELECT user_id FROM relay_users ORDER BY created_at ASC, rowid ASC LIMIT 1)
+      `)
+    }
+  }
+
+  private toUser(row: Record<string, unknown>): RelayUserView {
+    const createdAt = Number(row.created_at)
+    const rawUpdated = Number(row.updated_at ?? 0)
+    return {
+      userId: String(row.user_id),
+      username: String(row.username),
+      displayName: String(row.display_name),
+      role: row.role === 'admin' ? 'admin' : 'user',
+      disabled: Number(row.disabled ?? 0) === 1,
+      upstreamUrl: String(row.upstream_url ?? ''),
+      createdAt,
+      updatedAt: rawUpdated > 0 ? rawUpdated : createdAt,
+    }
   }
 
   /** 注册或刷新桌面端设备，返回设备信息与专属令牌（仅在首次注册时签发）。 */
@@ -566,10 +648,42 @@ export class RelayStore {
     }))
   }
 
-  // ========== Phase 10: 多用户账号体系与 BYOK 加密密钥 ==========
+  // ========== Phase 10: 多用户账号体系与 BYOK 加密密钥（网页/桌面/小程序统一账号源） ==========
 
-  registerUser(username: string, password: string, displayName?: string): {
-    user: { userId: string; username: string; displayName: string; createdAt: number }
+  /** 当前已注册用户总数。 */
+  userCount(): number {
+    const row = this.db.prepare('SELECT COUNT(*) AS total FROM relay_users').get() as { total: number }
+    return Number(row.total) || 0
+  }
+
+  /** 列出全部用户（按注册时间升序）。 */
+  listUsers(): RelayUserView[] {
+    const rows = this.db
+      .prepare(
+        'SELECT user_id, username, display_name, role, disabled, upstream_url, created_at, updated_at FROM relay_users ORDER BY created_at ASC, rowid ASC',
+      )
+      .all() as Array<Record<string, unknown>>
+    return rows.map((row) => this.toUser(row))
+  }
+
+  /** 按用户 ID 读取安全用户视图。 */
+  getUser(userId: string): RelayUserView | undefined {
+    const row = this.db
+      .prepare(
+        'SELECT user_id, username, display_name, role, disabled, upstream_url, created_at, updated_at FROM relay_users WHERE user_id = ?',
+      )
+      .get(userId) as Record<string, unknown> | undefined
+    return row ? this.toUser(row) : undefined
+  }
+
+  /** 注册新用户；首位用户自动赋予 `admin` 角色。 */
+  registerUser(
+    username: string,
+    password: string,
+    displayName?: string,
+    opts?: { role?: RelayUserRole; upstreamUrl?: string; createSession?: boolean; ttlMs?: number },
+  ): {
+    user: RelayUserView
     accessToken: string
   } {
     const normalized = username.trim().toLowerCase()
@@ -579,74 +693,115 @@ export class RelayStore {
     const existing = this.db.prepare('SELECT user_id FROM relay_users WHERE username = ?').get(normalized)
     if (existing) throw new Error('用户名已被注册')
     const userId = `usr-${randomUUID().slice(0, 12)}`
-    const createdAt = Date.now()
-    const name = displayName?.trim() || normalized
+    const now = Date.now()
+    const name = displayName?.trim().slice(0, 40) || normalized
     const passwordHash = hashPassword(password)
+    const upstreamUrl = normalizeUpstreamUrl(opts?.upstreamUrl)
+    const isFirst = this.userCount() === 0
+    const role: RelayUserRole = isFirst ? 'admin' : opts?.role === 'admin' ? 'admin' : 'user'
     this.db
-      .prepare('INSERT INTO relay_users (user_id, username, display_name, password_hash, created_at) VALUES (?, ?, ?, ?, ?)')
-      .run(userId, normalized, name, passwordHash, createdAt)
-    const accessToken = this.createUserSession(userId)
-    return { user: { userId, username: normalized, displayName: name, createdAt }, accessToken }
+      .prepare(
+        `INSERT INTO relay_users (user_id, username, display_name, password_hash, role, disabled, upstream_url, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)`,
+      )
+      .run(userId, normalized, name, passwordHash, role, upstreamUrl, now, now)
+    const user = this.getUser(userId)!
+    const accessToken = opts?.createSession === false ? '' : this.createUserSession(userId, opts?.ttlMs)
+    return { user, accessToken }
   }
 
-  loginUser(username: string, password: string): {
-    user: { userId: string; username: string; displayName: string; createdAt: number }
+  /** 更新用户信息；禁用或修改密码时会立即吊销该用户在全端的全部会话。 */
+  updateUser(
+    userId: string,
+    patch: {
+      displayName?: string
+      disabled?: boolean
+      upstreamUrl?: string
+      password?: string
+      role?: RelayUserRole
+    },
+  ): RelayUserView | undefined {
+    const current = this.getUser(userId)
+    if (!current) return undefined
+    const nextDisplay = patch.displayName !== undefined ? (patch.displayName.trim().slice(0, 40) || current.username) : current.displayName
+    const nextDisabled = patch.disabled !== undefined ? patch.disabled : current.disabled
+    const nextUpstream = patch.upstreamUrl !== undefined ? normalizeUpstreamUrl(patch.upstreamUrl) : current.upstreamUrl
+    const nextRole: RelayUserRole = patch.role ?? current.role
+    const now = Date.now()
+    this.db
+      .prepare('UPDATE relay_users SET display_name = ?, role = ?, disabled = ?, upstream_url = ?, updated_at = ? WHERE user_id = ?')
+      .run(nextDisplay, nextRole, nextDisabled ? 1 : 0, nextUpstream, now, userId)
+    if (patch.password !== undefined && patch.password.length > 0) {
+      const hash = hashPassword(patch.password)
+      this.db.prepare('UPDATE relay_users SET password_hash = ?, updated_at = ? WHERE user_id = ?').run(hash, now, userId)
+      this.revokeAllUserSessions(userId)
+    }
+    if (nextDisabled) this.revokeAllUserSessions(userId)
+    return this.getUser(userId)
+  }
+
+  /** 校验账号密码并签发会话令牌（被禁用账号拒绝登录）。 */
+  loginUser(
+    username: string,
+    password: string,
+    ttlMs = 30 * 86_400_000,
+  ): {
+    user: RelayUserView
     accessToken: string
+    expiresAt: number
   } | undefined {
     const normalized = username.trim().toLowerCase()
+    if (!normalized || !password) return undefined
     const row = this.db
       .prepare('SELECT * FROM relay_users WHERE username = ?')
       .get(normalized) as Record<string, unknown> | undefined
-    if (!row || !verifyPassword(password, String(row.password_hash))) return undefined
-    const userId = String(row.user_id)
-    const accessToken = this.createUserSession(userId)
-    return {
-      user: {
-        userId,
-        username: String(row.username),
-        displayName: String(row.display_name),
-        createdAt: Number(row.created_at),
-      },
-      accessToken,
+    if (!row || Number(row.disabled ?? 0) === 1 || !verifyPassword(password, String(row.password_hash))) {
+      return undefined
     }
+    const user = this.toUser(row)
+    const expiresAt = Date.now() + ttlMs
+    const accessToken = this.createUserSession(user.userId, ttlMs)
+    return { user, accessToken, expiresAt }
   }
 
-  private createUserSession(userId: string): string {
+  private createUserSession(userId: string, ttlMs = 30 * 86_400_000): string {
     const raw = `wlt_${randomBytes(24).toString('base64url')}`
     const now = Date.now()
-    const expiresAt = now + 30 * 86_400_000
+    const expiresAt = now + ttlMs
     this.db
       .prepare('INSERT INTO relay_user_sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)')
       .run(hashToken(raw), userId, expiresAt, now)
     return raw
   }
 
-  resolveUserByToken(token: string): { userId: string; username: string; displayName: string; createdAt: number } | undefined {
+  /** 根据明文令牌解析未过期且未禁用的用户（过期或禁用会自动清理会话）。 */
+  resolveUserByToken(token: string): RelayUserView | undefined {
     if (!token) return undefined
     const row = this.db
       .prepare(
-        `SELECT u.user_id, u.username, u.display_name, u.created_at, s.expires_at
+        `SELECT u.user_id, u.username, u.display_name, u.role, u.disabled, u.upstream_url, u.created_at, u.updated_at, s.expires_at
          FROM relay_user_sessions s
          JOIN relay_users u ON u.user_id = s.user_id
          WHERE s.token_hash = ?`,
       )
       .get(hashToken(token)) as Record<string, unknown> | undefined
     if (!row) return undefined
-    if (Number(row.expires_at) < Date.now()) {
+    if (Number(row.expires_at) < Date.now() || Number(row.disabled ?? 0) === 1) {
       this.revokeUserSession(token)
       return undefined
     }
-    return {
-      userId: String(row.user_id),
-      username: String(row.username),
-      displayName: String(row.display_name),
-      createdAt: Number(row.created_at),
-    }
+    return this.toUser(row)
   }
 
+  /** 吊销单条会话令牌。 */
   revokeUserSession(token: string): void {
     if (!token) return
     this.db.prepare('DELETE FROM relay_user_sessions WHERE token_hash = ?').run(hashToken(token))
+  }
+
+  /** 吊销指定用户在网页端、桌面端与小程序的全部活跃会话。 */
+  revokeAllUserSessions(userId: string): void {
+    this.db.prepare('DELETE FROM relay_user_sessions WHERE user_id = ?').run(userId)
   }
 
   setUserSecret(userId: string, provider: string, secretValue: string, masterKey: string): { provider: string; masked: string; updatedAt: number } {

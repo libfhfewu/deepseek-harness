@@ -5,6 +5,28 @@
 - id: ui-brand-official
   disabled: true
 
+# 隐藏上游「使用 DeepSeek 账号登录」弹窗、账号设置、通知及聊天导入入口；
+# 保留 deepseek-auth 与 llm-deepseek 以便继续使用 API Key 模式调用模型。
+- id: deepseek-account
+  disabled: true
+
+- id: llm-deepseek-account
+  disabled: true
+
+- id: ui-settings-account
+  disabled: true
+
+- id: ui-account-notifications
+  disabled: true
+
+- id: deepseek-chat-import
+  disabled: true
+
+# 关闭首次进入工作台时自动弹出的官方 DeepSeek API Key 引导弹窗（仍可在「设置 → 模型」中手动配置）。
+- id: ui-settings-models
+  config:
+    credentialOnboarding: false
+
 - insert:
     - id: wuli-studio
       name: '__REPO_ROOT__/custom/plugins/wuli/index.js'

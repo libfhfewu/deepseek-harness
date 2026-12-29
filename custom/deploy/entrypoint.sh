@@ -57,5 +57,22 @@ if [ -n "${DSH_TRUSTED_HOST:-}" ]; then
   ARGS+=(--trusted-host "${DSH_TRUSTED_HOST}")
 fi
 
+# 若配置了 DSH_LAUNCH_TOKEN_FILE，则在保留 dsh 为 PID 1 的前提下原子提取启动令牌，
+# 供 auth-gateway 自动代持上游 Cookie，消除用户账号密码登录后的二次 401 弹窗。
+if [ -n "${DSH_LAUNCH_TOKEN_FILE:-}" ]; then
+  mkdir -p "$(dirname "${DSH_LAUNCH_TOKEN_FILE}")"
+  rm -f "${DSH_LAUNCH_TOKEN_FILE}"
+  exec > >(while IFS= read -r line; do
+    printf '%s\n' "${line}"
+    if [[ "${line}" =~ [\?\&]token=([A-Za-z0-9_-]+) ]]; then
+      (
+        umask 077
+        printf '%s' "${BASH_REMATCH[1]}" > "${DSH_LAUNCH_TOKEN_FILE}.tmp"
+        mv -f "${DSH_LAUNCH_TOKEN_FILE}.tmp" "${DSH_LAUNCH_TOKEN_FILE}"
+      )
+    fi
+  done) 2>&1
+fi
+
 echo "[dsh-deploy] 启动命令: dsh ${ARGS[*]}"
 exec dsh "${ARGS[@]}"

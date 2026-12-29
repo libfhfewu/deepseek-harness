@@ -359,8 +359,12 @@ export function createRelayHandler(store: RelayStore) {
         return sendJson(res, ok ? 200 : 404, { ok })
       }
 
-      // 6. Phase 10 多用户账号体系与 BYOK 密钥管理
+      // 6. Phase 10 多用户账号体系与 BYOK 密钥管理（与网页版 / 桌面端网关共用 relay.sqlite）
       if (pathname === '/api/auth/register' && method === 'POST') {
+        const allowRegister = process.env.RELAY_ALLOW_REGISTER !== 'false'
+        if (!allowRegister && store.userCount() > 0) {
+          return sendJson(res, 403, { error: '已关闭自助注册，请联系管理员创建账号' })
+        }
         const body = await readJson(req)
         const username = typeof body.username === 'string' ? body.username : ''
         const password = typeof body.password === 'string' ? body.password : ''
@@ -379,7 +383,7 @@ export function createRelayHandler(store: RelayStore) {
         const username = typeof body.username === 'string' ? body.username : ''
         const password = typeof body.password === 'string' ? body.password : ''
         const result = store.loginUser(username, password)
-        if (!result) return sendJson(res, 401, { error: '用户名或密码不正确' })
+        if (!result) return sendJson(res, 401, { error: '用户名或密码不正确，或账号已被禁用' })
         store.logAudit({ actorType: 'user', actorId: result.user.userId, action: 'auth.login', target: result.user.username })
         return sendJson(res, 200, result)
       }

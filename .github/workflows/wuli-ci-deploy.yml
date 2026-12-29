@@ -95,6 +95,7 @@ jobs:
             custom/plugins/wuli/observability.test.ts \
             custom/plugins/wuli/context-budget.test.ts \
             custom/mcp-servers/wuli-mcp.test.ts \
+            custom/auth-gateway/tests/auth-gateway.test.ts \
             custom/plugins/assets/tests/assets.test.ts \
             custom/plugins/kb/tests/kb.test.ts \
             custom/plugins/studio/tests/minimax.test.ts \
@@ -162,11 +163,13 @@ jobs:
             --exclude='*.test.js' \
             --exclude='*.test.ts' \
             --exclude='custom/plugins/*/tests' \
+            --exclude='custom/auth-gateway/tests' \
             --exclude='custom/relay/tests' \
             --exclude='custom/relay/data' \
             custom/cordis.patch.yml \
             custom/skills \
             custom/plugins \
+            custom/auth-gateway \
             custom/benchmarks \
             custom/relay \
             custom/mcp-servers \
@@ -240,7 +243,7 @@ jobs:
           else
             echo "[CD] 仅业务代码变化，执行容器更新与重启"
             docker compose up -d
-            docker compose restart dsh relay
+            docker compose restart dsh relay auth-gateway
           fi
 
           echo "[CD] 等待服务就绪..."
@@ -254,6 +257,21 @@ jobs:
               docker compose ps -a || true
               docker compose logs --no-color --tail=80 relay 2>&1 || true
               docker inspect -f 'status={{.State.Status}} exit={{.State.ExitCode}} restarts={{.RestartCount}} error={{.State.Error}}' dsh-relay 2>&1 || true
+              exit 1
+            fi
+            sleep 2
+          done
+
+          for i in $(seq 1 15); do
+            if curl -fsS http://127.0.0.1:3088/auth/health >/dev/null 2>&1; then
+              echo "[CD] auth-gateway 健康检查通过"
+              break
+            fi
+            if [ "$i" -eq 15 ]; then
+              echo "[CD] auth-gateway 健康检查超时，输出容器状态与完整日志："
+              docker compose ps -a || true
+              docker compose logs --no-color --tail=80 auth-gateway 2>&1 || true
+              docker inspect -f 'status={{.State.Status}} exit={{.State.ExitCode}} restarts={{.RestartCount}} error={{.State.Error}}' dsh-auth-gateway 2>&1 || true
               exit 1
             fi
             sleep 2
