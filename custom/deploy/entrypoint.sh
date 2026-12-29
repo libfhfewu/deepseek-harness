@@ -57,6 +57,17 @@ if [ -n "${DSH_TRUSTED_HOST:-}" ]; then
   ARGS+=(--trusted-host "${DSH_TRUSTED_HOST}")
 fi
 
+# 若配置了 DSH_UPSTREAM_HOST_FILE，原子写入 dsh 实际绑定的 host:port，
+# 供 auth-gateway 在反代时发送上游 Host 围栏信任的 authority（避免 Docker 服务名触发 403 forbidden）。
+if [ -n "${DSH_UPSTREAM_HOST_FILE:-}" ]; then
+  mkdir -p "$(dirname "${DSH_UPSTREAM_HOST_FILE}")"
+  (
+    umask 077
+    printf '%s:%s' "${DSH_HOST}" "${DSH_PORT}" > "${DSH_UPSTREAM_HOST_FILE}.tmp"
+    mv -f "${DSH_UPSTREAM_HOST_FILE}.tmp" "${DSH_UPSTREAM_HOST_FILE}"
+  )
+fi
+
 # 若配置了 DSH_LAUNCH_TOKEN_FILE，则在保留 dsh 为 PID 1 的前提下原子提取启动令牌，
 # 供 auth-gateway 自动代持上游 Cookie，消除用户账号密码登录后的二次 401 弹窗。
 if [ -n "${DSH_LAUNCH_TOKEN_FILE:-}" ]; then

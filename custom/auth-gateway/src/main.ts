@@ -12,6 +12,8 @@ const allowRegister = process.env.AUTH_ALLOW_REGISTER === 'true'
 const forceSecureCookie = process.env.AUTH_COOKIE_SECURE === 'true'
 const upstreamToken = process.env.AUTH_UPSTREAM_TOKEN?.trim() || undefined
 const upstreamTokenFile = process.env.AUTH_UPSTREAM_TOKEN_FILE?.trim() || undefined
+const upstreamHost = process.env.AUTH_UPSTREAM_HOST?.trim() || undefined
+const upstreamHostFile = process.env.AUTH_UPSTREAM_HOST_FILE?.trim() || undefined
 
 const { server, store } = createAuthGatewayServer({
   dbPath,
@@ -20,6 +22,8 @@ const { server, store } = createAuthGatewayServer({
   forceSecureCookie,
   upstreamToken,
   upstreamTokenFile,
+  upstreamHost,
+  upstreamHostFile,
 })
 
 server.listen(port, host, () => {

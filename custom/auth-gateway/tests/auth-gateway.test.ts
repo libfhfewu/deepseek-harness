@@ -305,12 +305,21 @@ test('旧版 relay.sqlite 自动迁移并保留已有账号、提升首位用户
 test('网关自动代持上游 launch-token Cookie（消除二次 401）并支持重启轮换重试', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'wuli-upstream-token-'))
   const tokenFile = join(root, 'dsh-launch-token')
+  const hostFile = join(root, 'dsh-upstream-host')
   let activeToken = 'tok-generation-1'
   let activeCookie = 'dsh_auth=cookie-gen-1'
+  let trustedBindHost = '172.18.0.5:3080'
   writeFileSync(tokenFile, activeToken, 'utf8')
+  writeFileSync(hostFile, trustedBindHost, 'utf8')
 
   const upstream = createServer((req, res) => {
     const reqUrl = new URL(req.url ?? '/', 'http://127.0.0.1')
+    // 模拟上游 dsh api-request-trust Host 围栏：只接受 bindHost，拒绝反代服务名
+    if (req.headers.host !== trustedBindHost) {
+      res.writeHead(403, { 'Content-Type': 'text/plain' })
+      res.end('forbidden')
+      return
+    }
     const queryToken = reqUrl.searchParams.get('token')
     if (reqUrl.pathname === '/' && queryToken) {
       if (queryToken === activeToken) {
@@ -353,6 +362,7 @@ test('网关自动代持上游 launch-token Cookie（消除二次 401）并支�
     defaultUpstreamUrl: upstreamUrl,
     allowRegister: false,
     upstreamTokenFile: tokenFile,
+    upstreamHostFile: hostFile,
   })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
   const gwUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
@@ -373,7 +383,7 @@ test('网关自动代持上游 launch-token Cookie（消除二次 401）并支�
   assert.equal(regRes.status, 201)
   const cookie = extractCookie(regRes)
 
-  // 2. 首次访问直达上游 200：不透传上游 Set-Cookie，不泄露 wuli_session，Origin 对齐上游
+  // 2. 首次访问直达上游 200：Host/Origin 对齐 bindHost（绕过服务名 403），不透传上游 Set-Cookie，不泄露 wuli_session
   const first = await fetch(`${gwUrl}/app`, {
     headers: { Cookie: cookie, Origin: gwUrl },
   })
@@ -383,18 +393,20 @@ test('网关自动代持上游 launch-token Cookie（消除二次 401）并支�
   assert.equal(firstJson.ok, true)
   assert.doesNotMatch(firstJson.cookieSeen, /wuli_session/)
   assert.match(firstJson.cookieSeen, /dsh_auth=cookie-gen-1/)
-  assert.equal(firstJson.originSeen, upstreamUrl)
-  assert.equal(firstJson.hostSeen, `127.0.0.1:${upstreamPort}`)
+  assert.equal(firstJson.originSeen, `http://${trustedBindHost}`)
+  assert.equal(firstJson.hostSeen, trustedBindHost)
 
-  // 3. 模拟上游容器重启：更换 launch-token 与 Cookie，验证网关自动重换并无感重试 GET
+  // 3. 模拟上游容器重启：更换 container bindHost + launch-token + Cookie，验证网关自动刷新并无感重试 GET
+  trustedBindHost = '172.18.0.9:3080'
   activeToken = 'tok-generation-2'
   activeCookie = 'dsh_auth=cookie-gen-2'
-  // 留出时间确保 mtimeMs 变化，兼容粗粒度文件系统时间戳
   await new Promise((r) => setTimeout(r, 20))
+  writeFileSync(hostFile, trustedBindHost, 'utf8')
   writeFileSync(tokenFile, activeToken, 'utf8')
 
   const second = await fetch(`${gwUrl}/app`, { headers: { Cookie: cookie } })
   assert.equal(second.status, 200)
-  const secondJson = (await second.json()) as { cookieSeen: string }
+  const secondJson = (await second.json()) as { cookieSeen: string; hostSeen: string }
   assert.match(secondJson.cookieSeen, /dsh_auth=cookie-gen-2/)
+  assert.equal(secondJson.hostSeen, trustedBindHost)
 })

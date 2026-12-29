@@ -23,6 +23,8 @@
 | `AUTH_DEFAULT_UPSTREAM` | `http://127.0.0.1:3080` | 用户未单独绑定时的默认上游 |
 | `AUTH_UPSTREAM_TOKEN_FILE` | 空 | 可选，读取 `entrypoint.sh` 自动写入的上游 `dsh` 启动令牌，免除二次 `401` 弹窗 |
 | `AUTH_UPSTREAM_TOKEN` | 空 | 可选，固定上游 `dsh` 启动令牌（优先使用 `AUTH_UPSTREAM_TOKEN_FILE`） |
+| `AUTH_UPSTREAM_HOST_FILE` | 空 | 可选，读取 `entrypoint.sh` 写入的上游 `bindHost:port`，避免 Docker 服务名触发 `403 forbidden` |
+| `AUTH_UPSTREAM_HOST` | 空 | 可选，显式指定发往默认上游的 `Host` 头（优先使用 `AUTH_UPSTREAM_HOST_FILE`） |
 | `AUTH_DB_PATH` | `RELAY_DB_PATH` 或 `custom/.dsh-dev/relay/relay.sqlite` | 与 Relay 共享的 SQLite 路径 |
 | `AUTH_ALLOW_REGISTER` | `false` | 除首位管理员外网页端是否允许自助注册 |
 | `RELAY_ALLOW_REGISTER` | 代码默认 `true`（Compose 默认随 `AUTH_ALLOW_REGISTER` 为 `false`） | 小程序 `/api/auth/register` 是否允许除首位管理员外自助注册 |

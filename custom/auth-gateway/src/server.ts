@@ -19,6 +19,10 @@ export interface AuthGatewayConfig {
   readonly upstreamToken?: string
   /** 自动读取上游 launch-token 的文件路径（如 `entrypoint.sh` 写入的共享文件）。 */
   readonly upstreamTokenFile?: string
+  /** 发往默认上游时使用的 `Host` 头（需匹配上游 `bindHost` 或 `trustedHosts`）。 */
+  readonly upstreamHost?: string
+  /** 自动读取默认上游 `Host` 头的文件路径（如 `entrypoint.sh` 写入的 `dsh-upstream-host`）。 */
+  readonly upstreamHostFile?: string
 }
 
 const COOKIE_NAME = 'wuli_session'
@@ -120,13 +124,24 @@ function buildUpstreamCookieHeader(clientCookieHeader: string | undefined, upstr
  * 服务端代持上游 `dsh` launch-token Cookie：消除用户登录后撞上第二层 `401 Connect to this Host` 页面，
  * 且不把上游 Cookie 暴露给浏览器（用户在网关退出登录后立刻切断访问）。
  */
-function createUpstreamSessionManager(options: { token?: string; tokenFile?: string }) {
+function createUpstreamSessionManager(options: {
+  token?: string
+  tokenFile?: string
+  host?: string
+  hostFile?: string
+  defaultOrigin: string
+}) {
   const staticToken = (options.token ?? '').trim()
   const tokenFile = (options.tokenFile ?? '').trim()
-  const caches = new Map<string, { token: string; cookies: Map<string, string> }>()
+  const staticHost = (options.host ?? '').trim()
+  const hostFile = (options.hostFile ?? '').trim()
+  const defaultOrigin = options.defaultOrigin
+  const caches = new Map<string, { token: string; host: string; cookies: Map<string, string> }>()
   const inflight = new Map<string, Promise<Map<string, string> | undefined>>()
   let lastMtime = -1
   let lastFileToken = ''
+  let lastHostMtime = -1
+  let lastFileHost = ''
 
   const readToken = (): string => {
     if (tokenFile) {
@@ -144,7 +159,25 @@ function createUpstreamSessionManager(options: { token?: string; tokenFile?: str
     return staticToken
   }
 
-  const exchange = (target: URL, token: string): Promise<Map<string, string> | undefined> =>
+  /** 解析发往上游时使用的 Host 头（仅对默认上游应用 hostFile，避免多用户串用）。 */
+  const resolveHost = (target: URL): string => {
+    if (target.origin !== defaultOrigin) return target.host
+    if (hostFile) {
+      try {
+        const stat = statSync(hostFile)
+        if (stat.mtimeMs !== lastHostMtime) {
+          lastHostMtime = stat.mtimeMs
+          lastFileHost = readFileSync(hostFile, 'utf8').trim()
+        }
+        if (lastFileHost) return lastFileHost
+      } catch (_err) {
+        // 文件暂不可读时回退到静态配置或目标 URL 的 host。
+      }
+    }
+    return staticHost || target.host
+  }
+
+  const exchange = (target: URL, token: string, hostHeader: string): Promise<Map<string, string> | undefined> =>
     new Promise((resolve) => {
       const sender = target.protocol === 'https:' ? httpsRequest : httpRequest
       const req = sender(
@@ -154,7 +187,7 @@ function createUpstreamSessionManager(options: { token?: string; tokenFile?: str
           port: target.port || (target.protocol === 'https:' ? 443 : 80),
           path: `/?token=${encodeURIComponent(token)}`,
           method: 'GET',
-          headers: { host: target.host },
+          headers: { host: hostHeader },
           timeout: 5000,
         },
         (res) => {
@@ -162,7 +195,7 @@ function createUpstreamSessionManager(options: { token?: string; tokenFile?: str
           mergeSetCookieMap(cookies, res.headers['set-cookie'])
           res.resume()
           if ((res.statusCode === 303 || res.statusCode === 200 || res.statusCode === 302) && cookies.size > 0) {
-            caches.set(target.origin, { token, cookies })
+            caches.set(target.origin, { token, host: hostHeader, cookies })
             resolve(cookies)
             return
           }
@@ -179,17 +212,19 @@ function createUpstreamSessionManager(options: { token?: string; tokenFile?: str
 
   return {
     hasConfiguredToken: (): boolean => Boolean(readToken()),
+    resolveHost,
     getCookies: async (target: URL, forceRefresh = false): Promise<Map<string, string> | undefined> => {
       const token = readToken()
       if (!token) return undefined
+      const hostHeader = resolveHost(target)
       const cached = caches.get(target.origin)
-      if (!forceRefresh && cached && cached.token === token && cached.cookies.size > 0) {
+      if (!forceRefresh && cached && cached.token === token && cached.host === hostHeader && cached.cookies.size > 0) {
         return cached.cookies
       }
-      const key = `${target.origin}|${token}`
+      const key = `${target.origin}|${token}|${hostHeader}`
       const existing = inflight.get(key)
       if (existing) return existing
-      const pending = exchange(target, token).finally(() => inflight.delete(key))
+      const pending = exchange(target, token, hostHeader).finally(() => inflight.delete(key))
       inflight.set(key, pending)
       return pending
     },
@@ -204,13 +239,15 @@ function createUpstreamSessionManager(options: { token?: string; tokenFile?: str
   }
 }
 
-/** 构造发往上游的清洗后请求头：剥离伪造身份头与网关 Cookie，注入验签值与上游代持 Cookie。 */
+/** 构造发往上游的清洗后请求头：剥离伪造身份头与网关 Cookie，注入验签值与上游信任的 Host / Cookie。 */
 function buildUpstreamHeaders(
   req: IncomingMessage,
   target: URL,
   user: GatewayUser,
   upstreamCookies?: Map<string, string>,
+  hostHeader?: string,
 ): Record<string, string | string[] | undefined> {
+  const effectiveHost = hostHeader || target.host
   const headers: Record<string, string | string[] | undefined> = {}
   for (const [k, v] of Object.entries(req.headers)) {
     const lower = k.toLowerCase()
@@ -218,8 +255,8 @@ function buildUpstreamHeaders(
     if (lower === 'host' || lower === 'cookie' || lower === 'origin') continue
     headers[k] = v
   }
-  headers.host = target.host
-  if (req.headers.origin) headers.origin = target.origin
+  headers.host = effectiveHost
+  if (req.headers.origin) headers.origin = `${target.protocol}//${effectiveHost}`
   const cookieHeader = buildUpstreamCookieHeader(req.headers.cookie, upstreamCookies)
   if (cookieHeader) headers.cookie = cookieHeader
   headers['x-wuli-user-id'] = user.userId
@@ -266,12 +303,16 @@ export function createAuthGatewayServer(config: AuthGatewayConfig): {
   const upstreamSessions = createUpstreamSessionManager({
     token: config.upstreamToken,
     tokenFile: config.upstreamTokenFile,
+    host: config.upstreamHost,
+    hostFile: config.upstreamHostFile,
+    defaultOrigin: new URL(defaultUpstream).origin,
   })
 
   const resolveUpstreamFor = (user: GatewayUser): URL => new URL(user.upstreamUrl || defaultUpstream)
 
   const proxyHttp = async (req: IncomingMessage, res: ServerResponse, user: GatewayUser, retried = false): Promise<void> => {
     const target = resolveUpstreamFor(user)
+    const hostHeader = upstreamSessions.resolveHost(target)
     const upstreamCookies = await upstreamSessions.getCookies(target, retried)
     const sender = target.protocol === 'https:' ? httpsRequest : httpRequest
     const method = (req.method ?? 'GET').toUpperCase()
@@ -283,7 +324,7 @@ export function createAuthGatewayServer(config: AuthGatewayConfig): {
         port: target.port || (target.protocol === 'https:' ? 443 : 80),
         path: req.url ?? '/',
         method: req.method,
-        headers: buildUpstreamHeaders(req, target, user, upstreamCookies),
+        headers: buildUpstreamHeaders(req, target, user, upstreamCookies, hostHeader),
       },
       (proxyRes) => {
         if (proxyRes.statusCode === 401 && canRetry401) {
@@ -458,6 +499,7 @@ export function createAuthGatewayServer(config: AuthGatewayConfig): {
     }
     const target = resolveUpstreamFor(user)
     void upstreamSessions.getCookies(target).then((upstreamCookies) => {
+      const hostHeader = upstreamSessions.resolveHost(target)
       const sender = target.protocol === 'https:' ? httpsRequest : httpRequest
       const proxyReq = sender({
         protocol: target.protocol,
@@ -465,7 +507,7 @@ export function createAuthGatewayServer(config: AuthGatewayConfig): {
         port: target.port || (target.protocol === 'https:' ? 443 : 80),
         path: req.url ?? '/',
         method: 'GET',
-        headers: buildUpstreamHeaders(req, target, user, upstreamCookies),
+        headers: buildUpstreamHeaders(req, target, user, upstreamCookies, hostHeader),
       })
       proxyReq.on('upgrade', (proxyRes, proxySocket, proxyHead) => {
         const status = proxyRes.statusCode ?? 101
