@@ -211,7 +211,7 @@ export class AssetsStore {
       (this.db.prepare(`SELECT COUNT(*) AS total FROM assets ${clause}`).get(...params) as { total: number }).total,
     )
     const rows = this.db
-      .prepare(`SELECT * FROM assets ${clause} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`)
+      .prepare(`SELECT * FROM assets ${clause} ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?`)
       .all(...params, limit, offset) as Array<Record<string, unknown>>
     return { items: rows.map(toMeta), total }
   }

@@ -45,6 +45,24 @@ test('写入素材按文件头识别类型、标题缺省回退与列表倒序',
   assert.equal(store.list({ kind: 'video' }).total, 0)
 })
 
+test('同毫秒连续写入素材时仍严格按写入倒序返回', (t) => {
+  const store = withStore(t)
+  const realNow = Date.now
+  Date.now = () => 1700000000000
+  t.after(() => {
+    Date.now = realNow
+  })
+  const ids: string[] = []
+  for (let i = 0; i < 20; i += 1) {
+    ids.push(store.put({ bytes: PNG_BYTES, title: `item-${i}` }).id)
+  }
+  const page = store.list({ kind: 'image', limit: 20 })
+  assert.deepEqual(
+    page.items.map((item) => item.id),
+    [...ids].reverse(),
+  )
+})
+
 test('相同内容只落一份文件，最后一条记录删除后才移除', (t) => {
   const store = withStore(t)
   const a = store.put({ bytes: PNG_BYTES })
