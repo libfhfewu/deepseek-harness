@@ -197,6 +197,7 @@ import {
   templateCategoryLabel,
   type PromptTemplate,
 } from '../../utils/storage'
+import { ensureLoggedIn } from '../../utils/auth-guard'
 import { getTheme, toggleTheme, type MobileTheme } from '../../utils/theme'
 
 interface ModuleItem {
@@ -373,6 +374,7 @@ async function decide(approvalId: string, approved: boolean) {
 onShow(() => {
   measureSafeTop()
   theme.value = getTheme()
+  if (!ensureLoggedIn()) return
   device.value = getBoundDevice()
   void load()
 })

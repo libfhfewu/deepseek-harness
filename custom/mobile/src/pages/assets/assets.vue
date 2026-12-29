@@ -58,7 +58,8 @@
 <script setup lang="ts">
 import { onShow } from '@dcloudio/uni-app'
 import { computed, ref } from 'vue'
-import { fetchTasks, getBoundDevice, type MobileArtifact } from '../../api/relay'
+import { fetchTasks, isWorkspaceConnected, type MobileArtifact } from '../../api/relay'
+import { ensureLoggedIn } from '../../utils/auth-guard'
 import { artifactKindLabel, copyTextWithToast, formatRelativeTime } from '../../utils/format'
 import { getTheme, type MobileTheme } from '../../utils/theme'
 
@@ -104,14 +105,13 @@ function previewImage(url: string) {
 }
 
 async function load(manual = false) {
-  const device = getBoundDevice()
-  if (!device) {
+  if (!isWorkspaceConnected()) {
     items.value = []
-    if (manual) uni.showToast({ title: '请先绑定电脑', icon: 'none' })
+    if (manual) uni.showToast({ title: '请先登录统一账号', icon: 'none' })
     return
   }
   try {
-    const res = await fetchTasks(device.deviceId)
+    const res = await fetchTasks()
     const collected: ArtifactEntry[] = []
     for (const task of res.items || []) {
       for (const art of task.artifacts || []) {
@@ -132,6 +132,7 @@ async function load(manual = false) {
 
 onShow(() => {
   theme.value = getTheme()
+  if (!ensureLoggedIn()) return
   void load()
 })
 </script>

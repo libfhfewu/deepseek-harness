@@ -1,5 +1,7 @@
 /** 移动端（uni-app）与云端 Relay 中继网关的统一请求层。 */
 
+import { clearAuthAndRedirect } from '../utils/auth-guard'
+
 export type RelayTaskKind = 'agent' | 'kb_search' | 'canvas_create' | 'canvas_render' | 'speech'
 
 export interface MobileDevice {
@@ -51,13 +53,18 @@ export interface MobileTask {
 const KEY_RELAY_URL = 'wuli_relay_url'
 const KEY_DEVICE = 'wuli_bound_device'
 const KEY_CLIENT_TOKEN = 'wuli_client_token'
+/** 默认云端 Relay 地址，用户打开小程序即可直接登录，无需先手工配置地址。 */
+export const DEFAULT_RELAY_URL = 'http://106.53.82.58:3090'
 
 export function getRelayUrl(): string {
-  return String(uni.getStorageSync(KEY_RELAY_URL) || '').replace(/\/+$/, '')
+  const saved = String(uni.getStorageSync(KEY_RELAY_URL) || '').trim().replace(/\/+$/, '')
+  return saved || DEFAULT_RELAY_URL
 }
 
 export function setRelayUrl(url: string): void {
-  uni.setStorageSync(KEY_RELAY_URL, url.trim().replace(/\/+$/, ''))
+  const cleaned = url.trim().replace(/\/+$/, '')
+  if (!cleaned) uni.removeStorageSync(KEY_RELAY_URL)
+  else uni.setStorageSync(KEY_RELAY_URL, cleaned)
 }
 
 export function getClientToken(): string {
@@ -88,7 +95,8 @@ function request<T>(path: string, method: 'GET' | 'POST', data?: Record<string, 
     uni.request({
       url: `${baseUrl}${path}`,
       method,
-      data,
+      timeout: 15_000,
+      ...(method === 'POST' && data ? { data } : {}),
       header: {
         'Content-Type': 'application/json',
         // 优先使用账号令牌（同账号自动直连名下全部设备，免手输配对码）；旧配对码凭证作兼容兜底。
@@ -100,10 +108,13 @@ function request<T>(path: string, method: 'GET' | 'POST', data?: Record<string, 
         if (res.statusCode >= 200 && res.statusCode < 300) {
           resolve(body as T)
         } else {
+          if (res.statusCode === 401 && path !== '/api/pair/claim') {
+            clearAuthAndRedirect()
+          }
           reject(new Error(String(body.error || `请求失败（${res.statusCode}）`)))
         }
       },
-      fail: (err) => reject(new Error(err.errMsg || '网络请求失败')),
+      fail: (err) => reject(new Error(err.errMsg || '网络请求失败，请检查服务地址和网络')),
     })
   })
 }
@@ -120,6 +131,7 @@ export interface CrossChatMessage {
   source: 'mobile' | 'web' | 'desktop' | 'task'
   role: 'user' | 'assistant' | 'system'
   content: string
+  externalId?: string
   createdAt: number
 }
 
@@ -171,21 +183,29 @@ function authRequest<T>(path: string, method: 'GET' | 'POST' | 'DELETE', data?: 
   const baseUrl = getRelayUrl()
   if (!baseUrl) return Promise.reject(new Error('请先填写云端中继地址'))
   const token = getUserToken()
+  const isLoginOrReg = path === '/api/auth/login' || path === '/api/auth/register'
   return new Promise((resolve, reject) => {
     uni.request({
       url: `${baseUrl}${path}`,
       method,
-      data,
+      timeout: 15_000,
+      ...(method === 'POST' && data ? { data } : {}),
       header: {
         'Content-Type': 'application/json',
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
       success: (res) => {
         const body = (res.data || {}) as Record<string, unknown>
-        if (res.statusCode >= 200 && res.statusCode < 300) resolve(body as T)
-        else reject(new Error(String(body.error || `请求失败（${res.statusCode}）`)))
+        if (res.statusCode >= 200 && res.statusCode < 300) {
+          resolve(body as T)
+        } else {
+          if (res.statusCode === 401 && !isLoginOrReg && path !== '/api/auth/logout') {
+            clearAuthAndRedirect()
+          }
+          reject(new Error(String(body.error || `请求失败（${res.statusCode}）`)))
+        }
       },
-      fail: (err) => reject(new Error(err.errMsg || '网络请求失败')),
+      fail: (err) => reject(new Error(err.errMsg || '网络请求失败，请检查服务地址和网络')),
     })
   })
 }

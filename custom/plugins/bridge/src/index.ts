@@ -1,5 +1,5 @@
 import { Service, type Context } from '@deepseek-ai/cordis'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { hostname } from 'node:os'
 import { dirname } from 'node:path'
@@ -94,6 +94,7 @@ export class BridgeService extends Service<BridgeConfig> {
   private identity?: PersistedIdentity
   private connected = false
   private lastError = ''
+  private lastLoggedError = ''
   private timer?: ReturnType<typeof setInterval>
   private polling = false
   private chat?: ChatRuntime
@@ -181,16 +182,29 @@ export class BridgeService extends Service<BridgeConfig> {
     return data
   }
 
-  /** 执行一次心跳与任务拉取。 */
+  /** 执行一次心跳与任务拉取（遇 401 时自动清理失效 identity 并重新注册）。 */
   async tick(): Promise<void> {
     if (!this.relayUrl || this.polling) return
     this.polling = true
     try {
       await this.ensureRegistered()
       if (!this.identity) return
-      await this.post('/api/devices/heartbeat', { deviceId: this.identity.deviceId })
+      try {
+        await this.post('/api/devices/heartbeat', { deviceId: this.identity.deviceId })
+      } catch (hbError) {
+        if (hbError instanceof Error && (hbError as Error & { status?: number }).status === 401) {
+          console.warn('[bridge] 设备凭证失效（401），将自动重新注册:', this.identity.deviceId)
+          this.clearIdentity()
+          await this.ensureRegistered()
+          if (!this.identity) return
+          await this.post('/api/devices/heartbeat', { deviceId: this.identity.deviceId })
+        } else {
+          throw hbError
+        }
+      }
       this.connected = true
       this.lastError = ''
+      this.lastLoggedError = ''
       const pulled = (await this.post('/api/tasks/pull', {
         deviceId: this.identity.deviceId,
         limit: 3,
@@ -205,6 +219,10 @@ export class BridgeService extends Service<BridgeConfig> {
     } catch (error) {
       this.connected = false
       this.lastError = error instanceof Error ? error.message : String(error)
+      if (this.lastError !== this.lastLoggedError) {
+        this.lastLoggedError = this.lastError
+        console.warn('[bridge] 跨端联动异常:', this.lastError)
+      }
     } finally {
       this.polling = false
     }
@@ -288,6 +306,7 @@ export class BridgeService extends Service<BridgeConfig> {
     const data = (await res.json()) as { device: { deviceId: string }; token: string }
     this.identity = { deviceId: data.device.deviceId, token: data.token }
     this.saveIdentity(this.identity)
+    console.log(`[bridge] 已注册设备: ${this.identity.deviceId} (${this.deviceName})`)
     if (this.ownerUsername) {
       await this.bindOwner({ username: this.ownerUsername }).catch(() => {
         // 账号尚未初始化时静默忽略，后续浏览器登录或心跳会再触发自动绑定。
@@ -525,7 +544,11 @@ export class BridgeService extends Service<BridgeConfig> {
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(15_000),
     })
-    if (!res.ok) throw new Error(`Relay 接口 ${path} 返回 ${res.status}`)
+    if (!res.ok) {
+      const err = new Error(`Relay 接口 ${path} 返回 ${res.status}`) as Error & { status?: number }
+      err.status = res.status
+      throw err
+    }
     return res.json()
   }
 
@@ -584,6 +607,17 @@ export class BridgeService extends Service<BridgeConfig> {
     if (!this.statePath) return
     mkdirSync(dirname(this.statePath), { recursive: true })
     writeFileSync(this.statePath, JSON.stringify(identity, null, 2), 'utf8')
+  }
+
+  private clearIdentity(): void {
+    this.identity = undefined
+    this.boundUserIds.clear()
+    if (!this.statePath || !existsSync(this.statePath)) return
+    try {
+      unlinkSync(this.statePath)
+    } catch {
+      // 忽略文件删除失败，内存身份已清空
+    }
   }
 }
 

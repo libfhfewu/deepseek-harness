@@ -1,6 +1,13 @@
 {
   "pages": [
     {
+      "path": "pages/login/login",
+      "style": {
+        "navigationBarTitleText": "登录 WuLi 工作台",
+        "navigationStyle": "custom"
+      }
+    },
+    {
       "path": "pages/home/home",
       "style": {
         "navigationBarTitleText": "WuLi",
@@ -63,7 +70,6 @@
     "backgroundColor": "#FAF9F6",
     "borderStyle": "white",
     "list": [
-      { "pagePath": "pages/home/home", "text": "工作台" },
       { "pagePath": "pages/index/index", "text": "对话" },
       { "pagePath": "pages/kb/kb", "text": "资料" },
       { "pagePath": "pages/bind/bind", "text": "我的" }

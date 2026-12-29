@@ -209,6 +209,7 @@ import {
   type MemoryCategory,
   type MemoryItem,
 } from '../../utils/storage'
+import { ensureLoggedIn } from '../../utils/auth-guard'
 import { getTheme, type MobileTheme } from '../../utils/theme'
 
 const hotKeywords = ['会议纪要', '项目架构', '周报模板', '部署文档']
@@ -415,6 +416,7 @@ function removeMemory(id: string) {
 
 onShow(() => {
   theme.value = getTheme()
+  if (!ensureLoggedIn()) return
   const wanted = uni.getStorageSync('wuli_docs_tab')
   if (wanted === 'kb' || wanted === 'memory') {
     activeTab.value = wanted

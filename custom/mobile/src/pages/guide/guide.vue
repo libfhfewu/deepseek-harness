@@ -6,7 +6,7 @@
       <text class="intro-desc">
         通过安全的中继服务，将手机与你的电脑端 AI 助手连接。出门在外也能查资料、发任务、确认关键操作与接收生成产物。
       </text>
-      <button class="btn-accent intro-btn" @click="goBind">前往绑定电脑</button>
+      <button class="btn-accent intro-btn" @click="goBind">前往账号与设置</button>
     </view>
 
     <!-- 3 步快速开始 -->
@@ -56,9 +56,9 @@ import { ref } from 'vue'
 import { getTheme, type MobileTheme } from '../../utils/theme'
 
 const steps = [
-  { title: '填写服务地址', desc: '打开「我的」页，填入你或团队部署的 Relay 中继地址，并点击「测试连通」确认网络正常。' },
-  { title: '扫码或输入配对码', desc: '在电脑端生成 6 位数字配对码，回到小程序扫一扫或手动输入，即可安全绑定该电脑。' },
-  { title: '开始远程协同', desc: '在「工作台」或「场景与指令」选择常用模板，或在「对话」页直接输入任务，进度与结果实时回传。' },
+  { title: '登录统一账号', desc: '打开小程序直接输入与网页版 / 桌面端相同的账号密码，自动连通名下所有工作区，无需配对码。' },
+  { title: '开始多轮对话与远程协同', desc: '在「对话」页直接发送指令，与网页版/桌面端共享连续上下文并实时接收执行进度与结果。' },
+  { title: '管理知识库与个人偏好', desc: '随时检索资料、同步长期记忆与审批关键操作；如需连接无账号旧设备，也可在「我的」页使用配对码。' },
 ]
 
 const features = [
