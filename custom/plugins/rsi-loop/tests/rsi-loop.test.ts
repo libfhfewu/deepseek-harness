@@ -79,4 +79,6 @@ test('classifyToolErrors 对工具报错按类型归类，页面含记忆 SVG �
   const html = renderRsiHtml()
   assert.match(html, /memorySvgBox/)
   assert.match(html, /importTextBtn/)
+  assert.match(html, /id="diffModal" class="modal-backdrop hidden"/)
+  assert.doesNotMatch(html, /id="diffModal"[^>]*style=/)
 })

@@ -112,7 +112,7 @@ export function renderRsiHtml(): string {
       </div>
     </section>
 
-    <div id="diffModal" class="hidden" style="position:fixed;inset:0;background:rgba(16,18,17,.45);display:flex;align-items:center;justify-content:center;padding:16px;z-index:99;">
+    <div id="diffModal" class="modal-backdrop hidden">
       <div class="card" style="width:min(680px,100%);max-height:85vh;overflow:auto;margin:0;">
         <div class="card-head">
           <h2 id="diffTitle">版本 Prompt / 规则 Diff</h2>
@@ -377,8 +377,17 @@ export function renderRsiHtml(): string {
           btn.disabled = false; btn.textContent = '演示闭环';
         }
       });
+      const diffModal = document.getElementById('diffModal');
       document.getElementById('closeDiffBtn').addEventListener('click', () => {
-        document.getElementById('diffModal').classList.add('hidden');
+        diffModal.classList.add('hidden');
+      });
+      diffModal.addEventListener('click', (e) => {
+        if (e.target === diffModal) diffModal.classList.add('hidden');
+      });
+      window.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && !diffModal.classList.contains('hidden')) {
+          diffModal.classList.add('hidden');
+        }
       });
       document.getElementById('importSessionBtn').addEventListener('click', async () => {
         const filePath = document.getElementById('sessionPath').value.trim();
