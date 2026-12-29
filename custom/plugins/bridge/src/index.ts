@@ -98,6 +98,20 @@ export class BridgeService extends Service<BridgeConfig> {
   private timer?: ReturnType<typeof setInterval>
   private polling = false
   private chat?: ChatRuntime
+  private kb?: KbRuntime
+  private studio?: { synthesizeSpeechToAsset(input: { text: string; voice?: string; speed?: number }): Promise<{ id: string; title: string }> }
+  private storyboard?: {
+    planStoryboard(idea: string, count?: number): Promise<{ title: string; shots: Array<{ type: 'image' | 'video'; prompt: string; duration: number; ref: number; narration?: string }> }>
+    renderFilm(projectId: string, opts?: Record<string, unknown>): Promise<{ asset: { id: string; title: string }; segments: number; srtAssetId?: string }>
+  }
+  private hasAssets = false
+  private temporalMemory?: {
+    store: {
+      listActiveFacts(opts?: { domain?: string }): Array<{ topicKey: string; content: string; validAt: number }>
+      addFact(input: { domain: string; topicKey: string; content: string; validAt?: number; source?: string }): unknown
+      invalidateFact(id: string): boolean
+    }
+  }
 
   constructor(ctx: Context, config: BridgeConfig = {}) {
     super(ctx, 'wuliBridge')
@@ -115,6 +129,38 @@ export class BridgeService extends Service<BridgeConfig> {
       }
       host.effect(() => () => {
         this.chat = undefined
+      })
+    })
+
+    // 所有可选自研服务均通过 Cordis ctx.inject 绑定，避免直接访问未注入属性抛错。
+    ctx.inject(['knowledgeBase'], (host) => {
+      this.kb = (host as unknown as Record<string, unknown>).knowledgeBase as KbRuntime
+      host.effect(() => () => {
+        this.kb = undefined
+      })
+    })
+    ctx.inject(['studio'], (host) => {
+      this.studio = (host as unknown as Record<string, unknown>).studio as BridgeService['studio']
+      host.effect(() => () => {
+        this.studio = undefined
+      })
+    })
+    ctx.inject(['storyboard'], (host) => {
+      this.storyboard = (host as unknown as Record<string, unknown>).storyboard as BridgeService['storyboard']
+      host.effect(() => () => {
+        this.storyboard = undefined
+      })
+    })
+    ctx.inject(['assets'], (host) => {
+      this.hasAssets = true
+      host.effect(() => () => {
+        this.hasAssets = false
+      })
+    })
+    ctx.inject(['temporalMemory'], (host) => {
+      this.temporalMemory = (host as unknown as Record<string, unknown>).temporalMemory as BridgeService['temporalMemory']
+      host.effect(() => () => {
+        this.temporalMemory = undefined
       })
     })
 
@@ -158,14 +204,13 @@ export class BridgeService extends Service<BridgeConfig> {
     }
   }
 
-  /** 探测当前宿主已挂载的自研能力。 */
+  /** 探测当前宿主已挂载的自研能力（仅读取已注入引用，避免 Cordis 未注入访问报错）。 */
   detectCapabilities(): string[] {
     const caps: string[] = []
-    const ctx = this.ctx as Record<string, unknown>
-    if (ctx.knowledgeBase) caps.push('kb')
-    if (ctx.studio) caps.push('studio', 'speech')
-    if (ctx.storyboard) caps.push('canvas')
-    if (ctx.assets) caps.push('assets')
+    if (this.kb) caps.push('kb')
+    if (this.studio) caps.push('studio', 'speech')
+    if (this.storyboard) caps.push('canvas')
+    if (this.hasAssets) caps.push('assets')
     if (this.chat) caps.push('agent')
     return caps
   }
@@ -231,15 +276,7 @@ export class BridgeService extends Service<BridgeConfig> {
   /** 与云端 Relay 双向同步个人长期记忆（仅当宿主挂载了 temporalMemory 服务时执行）。 */
   private async syncMemories(): Promise<void> {
     if (!this.identity) return
-    const memService = (this.ctx as Record<string, unknown>).temporalMemory as
-      | {
-          store: {
-            listActiveFacts(opts?: { domain?: string }): Array<{ topicKey: string; content: string; validAt: number }>
-            addFact(input: { domain: string; topicKey: string; content: string; validAt?: number; source?: string }): unknown
-            invalidateFact(id: string): boolean
-          }
-        }
-      | undefined
+    const memService = this.temporalMemory
     if (!memService) return
 
     try {
@@ -374,11 +411,8 @@ export class BridgeService extends Service<BridgeConfig> {
         })
         return
       }
-      const ctx = this.ctx as Record<string, unknown>
       if (task.kind === 'canvas_create') {
-        const board = ctx.storyboard as
-          | { planStoryboard(idea: string, count?: number): Promise<{ title: string; shots: Array<{ type: 'image' | 'video'; prompt: string; duration: number; ref: number; narration?: string }> }> }
-          | undefined
+        const board = this.storyboard
         if (!board) throw new Error('本机未启用视频创作画布（custom-canvas）')
         const plan = await board.planStoryboard(task.prompt, Number(task.payload.count ?? 5))
         await this.report(task.taskId, {
@@ -390,9 +424,7 @@ export class BridgeService extends Service<BridgeConfig> {
       }
 
       if (task.kind === 'canvas_render') {
-        const board = ctx.storyboard as
-          | { renderFilm(projectId: string, opts?: Record<string, unknown>): Promise<{ asset: { id: string; title: string }; segments: number; srtAssetId?: string }> }
-          | undefined
+        const board = this.storyboard
         if (!board) throw new Error('本机未启用视频创作画布（custom-canvas）')
         const projectId = String(task.payload.projectId ?? '').trim()
         if (!projectId) throw new Error('缺少 projectId 参数')
@@ -413,9 +445,7 @@ export class BridgeService extends Service<BridgeConfig> {
       }
 
       if (task.kind === 'speech') {
-        const studio = ctx.studio as
-          | { synthesizeSpeechToAsset(input: { text: string; voice?: string; speed?: number }): Promise<{ id: string; title: string }> }
-          | undefined
+        const studio = this.studio
         if (!studio) throw new Error('本机未启用创作中心（custom-studio）')
         const asset = await studio.synthesizeSpeechToAsset({
           text: task.prompt,
@@ -437,7 +467,7 @@ export class BridgeService extends Service<BridgeConfig> {
       }
 
       if (task.kind === 'kb_search') {
-        const kb = ctx.knowledgeBase as KbRuntime | undefined
+        const kb = this.kb
         if (!kb) throw new Error('本机未启用知识库插件（custom-kb）')
         const result = await kb.engine.search({ query: task.prompt, topK: 5, expandParent: true })
         const hits = result.hits ?? []
@@ -475,7 +505,7 @@ export class BridgeService extends Service<BridgeConfig> {
         throw new Error('尚未选择默认对话模型，请先在网页端「系统设置 → 模型」中配置')
       }
       let contextPrefix = ''
-      const kb = ctx.knowledgeBase as KbRuntime | undefined
+      const kb = this.kb
       if (kb && task.payload.useKb === true) {
         try {
           const found = await kb.engine.search({ query: task.prompt, topK: 3, expandParent: true })
