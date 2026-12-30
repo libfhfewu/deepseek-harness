@@ -1,27 +1,45 @@
 <template>
-  <view :class="['shell page', theme === 'dark' ? 'theme-dark' : '']">
-    <view class="segment">
-      <view :class="['seg-btn', activeTab === 'kb' ? 'seg-on' : '']" @click="activeTab = 'kb'">知识库</view>
-      <view :class="['seg-btn', activeTab === 'memory' ? 'seg-on' : '']" @click="activeTab = 'memory'">长期记忆</view>
+  <view :class="['shell page', themeCls]">
+    <!-- 顶部渐变资料头卡 -->
+    <view class="kb-hero" :style="{ paddingTop: topPadPx + 'px' }">
+      <text class="kb-hero-title">资料中心</text>
+      <text class="kb-hero-sub">知识库文档 · 长期记忆 · 场景指令模板</text>
+      <view class="segment">
+        <view :class="['seg-btn', activeTab === 'kb' ? 'seg-on' : '']" @click="switchTab('kb')">知识库</view>
+        <view :class="['seg-btn', activeTab === 'memory' ? 'seg-on' : '']" @click="switchTab('memory')">长期记忆</view>
+        <view :class="['seg-btn', activeTab === 'templates' ? 'seg-on' : '']" @click="switchTab('templates')">模板库</view>
+      </view>
     </view>
 
-    <view class="search-bar">
-      <input
-        v-model="query"
-        class="search-input"
-        :placeholder="activeTab === 'kb' ? '输入关键词检索电脑端资料…' : '搜索记忆标题或内容…'"
-        confirm-type="search"
-        @confirm="search"
-      />
-      <text v-if="query" class="clear-x" @click="query = ''">×</text>
-      <button v-if="activeTab === 'kb'" class="search-btn" :disabled="searching" @click="search">
-        {{ searching ? '检索中' : '搜索' }}
-      </button>
-      <button v-else class="search-btn" @click="openMemoryEditor()">新增</button>
-    </view>
+    <view class="kb-body">
+      <view class="search-bar">
+        <input
+          v-model="query"
+          class="search-input"
+          :placeholder="activeTab === 'kb' ? '检索电脑端知识库…' : (activeTab === 'memory' ? '搜索记忆标题或内容…' : '搜索模板关键词…')"
+          confirm-type="search"
+          @confirm="search"
+        />
+        <text v-if="query" class="clear-x" @click="query = ''">×</text>
+        <button v-if="activeTab === 'kb'" class="search-btn" hover-class="tap-fade" :disabled="searching" @click="search">
+          {{ searching ? '检索中' : '搜索' }}
+        </button>
+        <button v-else-if="activeTab === 'memory'" class="search-btn" hover-class="tap-fade" @click="openMemoryEditor()">新增</button>
+        <button v-else class="search-btn" hover-class="tap-fade" @click="goTemplates">管理</button>
+      </view>
 
     <!-- 知识库 -->
     <template v-if="activeTab === 'kb'">
+      <!-- 微信选文件上传入库卡片 -->
+      <view class="upload-banner" hover-class="tap-fade" @click="uploadDocToKb">
+        <view class="upload-icon">＋</view>
+        <view class="upload-info">
+          <text class="upload-title">上传微信文件到知识库</text>
+          <text class="upload-desc">PDF / MD / TXT / DOCX / CSV · ≤10MB</text>
+        </view>
+        <text class="upload-arrow">›</text>
+      </view>
+
       <!-- 热门检索词与历史 -->
       <view v-if="searchHistory.length > 0" class="history-box">
         <view class="row-between mb10">
@@ -54,26 +72,33 @@
       </view>
 
       <view class="row-between section-bar">
-        <text class="muted">检索记录（{{ kbResults.length }}）</text>
+        <text class="muted">记录（{{ kbResults.length }}）</text>
         <text class="text-link" @click="load(true)">刷新</text>
       </view>
+
       <view v-if="kbResults.length === 0" class="paper-card empty">
-        <text class="empty-title">{{ deviceBound ? '还没有相关检索记录' : '尚未绑定电脑' }}</text>
+        <text class="empty-title">{{ deviceBound ? '还没有相关检索或入库记录' : '尚未连接工作区' }}</text>
         <text class="muted block">
-          {{ deviceBound ? '输入关键词点击搜索，电脑端会自动查找并返回匹配片段' : '绑定电脑后即可随时在手机上查笔记和文档' }}
+          {{ deviceBound ? '输入关键词检索，或点击上方上传微信文件入库' : '登录同一账号后自动连通电脑端知识库' }}
         </text>
-        <button v-if="!deviceBound" class="btn-accent empty-btn" @click="goBind">去绑定电脑</button>
+        <button v-if="!deviceBound" class="btn-accent empty-btn" @click="goBind">前往「我的」</button>
       </view>
 
       <view v-for="item in kbResults" :key="item.taskId" class="paper-card" @click="openTask(item.taskId)">
         <view class="row-between mb10">
-          <text :class="['state-pill', statusTone(item.status)]">{{ statusLabel(item.status) }}</text>
+          <view class="badge-row">
+            <text class="kind-pill">{{ item.kind === 'kb_upload' ? '入库' : '检索' }}</text>
+            <text :class="['state-pill', statusTone(item.status)]">{{ statusLabel(item.status) }}</text>
+          </view>
           <text class="muted">{{ formatRelativeTime(item.updatedAt || item.createdAt) }}</text>
         </view>
         <text class="item-title">{{ item.prompt }}</text>
-        <text :class="['item-snippet', isExpanded(item.taskId) ? '' : 'clamp-3']">
-          {{ item.resultText || '等待电脑端返回命中片段…' }}
-        </text>
+        <view v-if="item.resultText" class="snippet-wrap">
+          <MdView v-if="isExpanded(item.taskId)" :content="item.resultText" />
+          <text v-else class="item-snippet clamp-3">{{ stripMarkdown(item.resultText) }}</text>
+        </view>
+        <text v-else class="item-snippet">等待电脑端返回结果…</text>
+
         <view class="card-foot" @click.stop>
           <text
             v-if="item.resultText && item.resultText.length > 90"
@@ -83,16 +108,16 @@
             {{ isExpanded(item.taskId) ? '收起' : '展开' }}
           </text>
           <view class="foot-right">
-            <text v-if="item.resultText" class="text-link" @click="copyTextWithToast(item.resultText, '已复制片段')">复制</text>
-            <text class="text-link" @click="quoteToChat(item.prompt)">引用到对话</text>
+            <text v-if="item.resultText" class="text-link" @click="copyTextWithToast(stripMarkdown(item.resultText), '已复制片段')">复制</text>
+            <text class="text-link" @click="quoteToChat(item.prompt)">带到对话</text>
           </view>
         </view>
       </view>
     </template>
 
     <!-- 长期记忆 -->
-    <template v-else>
-      <scroll-view scroll-x class="cat-scroll">
+    <template v-else-if="activeTab === 'memory'">
+      <scroll-view scroll-x class="cat-scroll" :show-scrollbar="false">
         <view class="cat-inner">
           <text
             v-for="cat in memoryCategories"
@@ -106,9 +131,9 @@
       </scroll-view>
 
       <view class="row-between section-bar">
-        <text class="muted">共 {{ filteredMemories.length }} 条 · {{ deviceBound ? '支持云端同步' : '本地保存' }}</text>
+        <text class="muted">共 {{ filteredMemories.length }} 条 · {{ syncingMem ? '正在双向同步…' : (deviceBound ? '已自动同步云端' : '本地保存') }}</text>
         <view class="foot-right">
-          <text v-if="deviceBound" class="text-link" @click="syncMemoriesFromCloud">{{ syncingMem ? '同步中…' : '云端同步' }}</text>
+          <text v-if="deviceBound" class="text-link" @click="syncMemoriesBothWays(true)">同步</text>
           <text class="text-link" @click="openMemoryEditor()">+ 新增</text>
         </view>
       </view>
@@ -128,7 +153,7 @@
           </view>
           <text class="item-snippet">{{ mem.text }}</text>
           <view class="mem-actions">
-            <text class="text-link" @click="quoteMemory(mem)">引用到对话</text>
+            <text class="text-link" @click="quoteMemory(mem)">带到对话</text>
             <view class="foot-right">
               <text class="text-link" @click="openMemoryEditor(mem)">编辑</text>
               <text class="danger-link" @click="removeMemory(mem.id)">删除</text>
@@ -138,9 +163,30 @@
       </view>
     </template>
 
+    <!-- 模板库（3 合 1 直达） -->
+    <template v-else>
+      <view class="row-between section-bar">
+        <text class="muted">共 {{ filteredTemplates.length }} 个即用模板</text>
+        <text class="text-link" @click="goTemplates">新建与管理 ›</text>
+      </view>
+      <view v-for="tpl in filteredTemplates" :key="tpl.id" class="paper-card" hover-class="tap-fade" @click="useKbTemplate(tpl)">
+        <view class="row-between mb8">
+          <view class="badge-row">
+            <text class="kind-pill">{{ templateCategoryLabel(tpl.category) }}</text>
+            <text class="cat-badge">{{ kindLabel(tpl.kind) }}</text>
+          </view>
+          <text class="text-link">使用 ›</text>
+        </view>
+        <text class="item-title">{{ tpl.title }}</text>
+        <text class="item-snippet">{{ tpl.desc }}</text>
+      </view>
+    </template>
+    </view>
+
     <!-- 记忆新增/编辑底部弹层 -->
     <view v-if="showEditor" class="modal-mask" @click="showEditor = false">
       <view class="modal-sheet" @click.stop>
+        <view class="sheet-handle" />
         <view class="row-between mb10">
           <text class="modal-title">{{ editingId ? '编辑记忆' : '新增记忆' }}</text>
           <text class="muted" @click="showEditor = false">关闭</text>
@@ -188,17 +234,23 @@ import {
   getBoundDevice,
   isWorkspaceConnected,
   listRemoteMemories,
+  uploadFileBase64,
   upsertRemoteMemory,
   type MobileTask,
 } from '../../api/relay'
+import MdView from '../../components/MdView.vue'
+import { ensureLoggedIn } from '../../utils/auth-guard'
 import {
   copyTextWithToast,
   formatRelativeTime,
+  kindLabel,
   statusLabel,
   statusTone,
 } from '../../utils/format'
+import { stripMarkdown } from '../../utils/markdown'
 import {
   deleteMemory,
+  getAllTemplates,
   getMemories,
   getSearchHistory,
   MEMORY_CATEGORIES,
@@ -206,18 +258,42 @@ import {
   pushSearchHistory,
   removeSearchHistory,
   saveMemory,
+  templateCategoryLabel,
   type MemoryCategory,
   type MemoryItem,
+  type PromptTemplate,
 } from '../../utils/storage'
-import { ensureLoggedIn } from '../../utils/auth-guard'
-import { getTheme, type MobileTheme } from '../../utils/theme'
+import { getTheme, themeClass, type MobileTheme } from '../../utils/theme'
 
 const hotKeywords = ['会议纪要', '项目架构', '周报模板', '部署文档']
 
 const theme = ref<MobileTheme>('light')
-const activeTab = ref<'kb' | 'memory'>('kb')
+const themeCls = computed(() => themeClass(theme.value))
+const topPadPx = ref(18)
+
+function measureSafeTop() {
+  // #ifdef MP-WEIXIN
+  try {
+    const getMenu = (uni as { getMenuButtonBoundingClientRect?: () => { bottom?: number } }).getMenuButtonBoundingClientRect
+    const rect = typeof getMenu === 'function' ? getMenu() : undefined
+    if (rect && typeof rect.bottom === 'number' && rect.bottom > 0) {
+      topPadPx.value = Math.round(rect.bottom + 8)
+      return
+    }
+    const sys = uni.getSystemInfoSync()
+    topPadPx.value = Math.round((sys.statusBarHeight || 24) + 12)
+  } catch {
+    topPadPx.value = 44
+  }
+  // #endif
+  // #ifndef MP-WEIXIN
+  topPadPx.value = 18
+  // #endif
+}
+const activeTab = ref<'kb' | 'memory' | 'templates'>('kb')
 const query = ref('')
 const tasks = ref<MobileTask[]>([])
+const allTemplates = ref<PromptTemplate[]>([])
 const searching = ref(false)
 const deviceBound = ref(false)
 const expandedIds = ref<string[]>([])
@@ -240,7 +316,7 @@ const formText = ref('')
 const kbResults = computed(() =>
   tasks.value.filter(
     (item) =>
-      item.kind === 'kb_search' &&
+      (item.kind === 'kb_search' || item.kind === 'kb_upload') &&
       (!query.value.trim() || (item.prompt + item.resultText).toLowerCase().includes(query.value.trim().toLowerCase())),
   ),
 )
@@ -254,6 +330,31 @@ const filteredMemories = computed(() => {
   })
 })
 
+const filteredTemplates = computed(() => {
+  const kw = query.value.trim().toLowerCase()
+  if (!kw) return allTemplates.value
+  return allTemplates.value.filter((t) => (t.title + t.desc + t.prompt).toLowerCase().includes(kw))
+})
+
+function switchTab(tab: 'kb' | 'memory' | 'templates') {
+  activeTab.value = tab
+  if (tab === 'memory') void syncMemoriesBothWays(false)
+  if (tab === 'templates') allTemplates.value = getAllTemplates()
+}
+
+function goTemplates() {
+  uni.navigateTo({ url: '/pages/templates/templates' })
+}
+
+function useKbTemplate(tpl: PromptTemplate) {
+  if (/\{[^{}\n]{1,24}\}/.test(tpl.prompt)) {
+    uni.navigateTo({ url: '/pages/templates/templates' })
+    return
+  }
+  uni.setStorageSync('wuli_chat_preset', { kind: tpl.kind, prompt: tpl.prompt })
+  uni.switchTab({ url: '/pages/index/index' })
+}
+
 function isExpanded(taskId: string): boolean {
   return expandedIds.value.includes(taskId)
 }
@@ -266,6 +367,78 @@ function toggleExpand(taskId: string) {
 
 function goBind() {
   uni.switchTab({ url: '/pages/bind/bind' })
+}
+
+function readLocalFileAsBase64(filePath: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    // #ifdef MP-WEIXIN
+    const fs = uni.getFileSystemManager()
+    fs.readFile({
+      filePath,
+      encoding: 'base64',
+      success: (res) => resolve(String(res.data || '')),
+      fail: (err) => reject(new Error(err.errMsg || '读取文件失败')),
+    })
+    // #endif
+    // #ifndef MP-WEIXIN
+    reject(new Error('请在微信小程序内上传聊天文件'))
+    // #endif
+  })
+}
+
+function uploadDocToKb() {
+  if (!isWorkspaceConnected()) {
+    uni.showToast({ title: '请先登录统一账号', icon: 'none' })
+    return
+  }
+  // #ifdef MP-WEIXIN
+  const wxApi = (globalThis as { wx?: { chooseMessageFile?: Function } }).wx
+  if (!wxApi?.chooseMessageFile) {
+    uni.showToast({ title: '当前微信版本不支持选文件', icon: 'none' })
+    return
+  }
+  wxApi.chooseMessageFile({
+    count: 1,
+    type: 'file',
+    extension: ['pdf', 'txt', 'md', 'docx', 'csv', 'json'],
+    success: async (res: { tempFiles?: Array<{ path: string; name: string; size: number }> }) => {
+      const file = res.tempFiles?.[0]
+      if (!file) return
+      if (file.size > 10 * 1024 * 1024) {
+        uni.showToast({ title: '文件不能超过 10MB', icon: 'none' })
+        return
+      }
+      uni.showLoading({ title: '上传入库中…' })
+      try {
+        const base64 = await readLocalFileAsBase64(file.path)
+        const uploaded = await uploadFileBase64({
+          filename: file.name,
+          mime: 'application/octet-stream',
+          base64,
+        })
+        await createTask({
+          deviceId: getBoundDevice()?.deviceId,
+          kind: 'kb_upload',
+          prompt: `将文件「${uploaded.filename}」同步入库到知识库`,
+          payload: {
+            fileId: uploaded.fileId,
+            filename: uploaded.filename,
+            signedPath: uploaded.signedPath,
+          },
+        })
+        uni.showToast({ title: '已提交入库', icon: 'success' })
+        await load(false)
+      } catch (err) {
+        uni.showToast({ title: (err as Error).message, icon: 'none' })
+      } finally {
+        uni.hideLoading()
+      }
+    },
+  })
+  // #endif
+  // #ifndef MP-WEIXIN
+  uni.showToast({ title: '请在微信小程序内选择微信聊天文件上传', icon: 'none' })
+  // #endif
 }
 
 async function load(manual = false) {
@@ -283,7 +456,7 @@ async function load(manual = false) {
     tasks.value = res.items || []
     if (manual) uni.showToast({ title: '已刷新', icon: 'none' })
   } catch (err) {
-    uni.showToast({ title: (err as Error).message, icon: 'none' })
+    if (manual) uni.showToast({ title: (err as Error).message, icon: 'none' })
   }
 }
 
@@ -349,25 +522,51 @@ function openMemoryEditor(mem?: MemoryItem) {
   showEditor.value = true
 }
 
-async function syncMemoriesFromCloud() {
+/** 双向合并本地与云端记忆：按标题(topicKey)比对时间戳，较新的一侧胜出。 */
+async function syncMemoriesBothWays(manual = false) {
   if (!isWorkspaceConnected() || syncingMem.value) return
   syncingMem.value = true
   try {
     const res = await listRemoteMemories()
     const remoteItems = (res.items || []).filter((r) => !r.deleted)
+    const remoteMap = new Map(remoteItems.map((r) => [r.topicKey, r]))
     const localList = getMemories()
-    const existingKeys = new Set(localList.map((m) => m.title))
+    const localMap = new Map(localList.map((m) => [m.title, m]))
     let pulled = 0
-    for (const item of remoteItems) {
-      if (!existingKeys.has(item.topicKey)) {
-        saveMemory({ title: item.topicKey, category: 'context', text: item.content })
+    let pushed = 0
+
+    for (const remote of remoteItems) {
+      const local = localMap.get(remote.topicKey)
+      if (!local || remote.updatedAt > local.updatedAt) {
+        saveMemory({
+          id: local?.id,
+          title: remote.topicKey,
+          category: (['style', 'office', 'project', 'rule'].includes(remote.category) ? remote.category : 'project') as MemoryCategory,
+          text: remote.content,
+        })
         pulled += 1
       }
     }
+
+    for (const local of localList) {
+      const remote = remoteMap.get(local.title)
+      if (!remote || local.updatedAt > remote.updatedAt) {
+        await upsertRemoteMemory({
+          topicKey: local.title,
+          category: local.category,
+          content: local.text,
+        })
+        pushed += 1
+      }
+    }
+
     memories.value = getMemories()
-    uni.showToast({ title: pulled > 0 ? `已拉取 ${pulled} 条云端记忆` : '已是最新', icon: 'none' })
+    if (manual) {
+      const msg = pulled || pushed ? `已拉取 ${pulled} 条 · 推送 ${pushed} 条` : '已是最新'
+      uni.showToast({ title: msg, icon: 'none' })
+    }
   } catch (err) {
-    uni.showToast({ title: (err as Error).message, icon: 'none' })
+    if (manual) uni.showToast({ title: (err as Error).message, icon: 'none' })
   } finally {
     syncingMem.value = false
   }
@@ -388,7 +587,7 @@ function submitMemory() {
   })
   if (isWorkspaceConnected()) {
     void upsertRemoteMemory({ topicKey: title, category: formCategory.value, content: text }).catch(() => {
-      // 离线或弱网时保留本地记录，下次同步再推
+      // 离线保留本地记录
     })
   }
   showEditor.value = false
@@ -405,7 +604,7 @@ function removeMemory(id: string) {
         memories.value = deleteMemory(id)
         if (target && isWorkspaceConnected()) {
           void deleteRemoteMemory(target.title).catch(() => {
-            // 离线时仅删除本地记录
+            // 离线仅删除本地记录
           })
         }
         uni.showToast({ title: '已删除', icon: 'none' })
@@ -415,39 +614,75 @@ function removeMemory(id: string) {
 }
 
 onShow(() => {
+  measureSafeTop()
   theme.value = getTheme()
   if (!ensureLoggedIn()) return
   const wanted = uni.getStorageSync('wuli_docs_tab')
-  if (wanted === 'kb' || wanted === 'memory') {
+  if (wanted === 'kb' || wanted === 'memory' || wanted === 'templates') {
     activeTab.value = wanted
     uni.removeStorageSync('wuli_docs_tab')
   }
+  allTemplates.value = getAllTemplates()
   void load()
+  if (activeTab.value === 'memory') void syncMemoriesBothWays(false)
 })
 </script>
 
 <style scoped>
-.page { padding: 24rpx 32rpx 48rpx; }
-.segment { display: grid; grid-template-columns: 1fr 1fr; gap: 6rpx; padding: 6rpx; border-radius: 22rpx; background: var(--surface-muted); margin-bottom: 20rpx; }
-.seg-btn { text-align: center; padding: 14rpx 0; border-radius: 18rpx; font-size: 26rpx; color: var(--text-2); }
-.seg-on { background: var(--surface); color: var(--text); font-weight: 600; box-shadow: var(--shadow); }
+.page { padding: 0 0 calc(56rpx + var(--window-bottom, 0px)); }
+.kb-hero { background: var(--hero-grad); padding: 26rpx 28rpx 22rpx; border-radius: 0 0 36rpx 36rpx; color: #FFFFFF; }
+.kb-hero-title { display: block; font-size: 38rpx; font-weight: 800; }
+.kb-hero-sub { display: block; font-size: 22rpx; opacity: 0.84; margin: 6rpx 0 20rpx; }
+.segment { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6rpx; padding: 6rpx; border-radius: 22rpx; background: rgba(0, 0, 0, 0.18); }
+.seg-btn { text-align: center; padding: 13rpx 0; border-radius: 17rpx; font-size: 25rpx; color: rgba(255, 255, 255, 0.88); font-weight: 500; }
+.seg-on { background: #FFFFFF; color: var(--accent); font-weight: 700; box-shadow: 0 4rpx 14rpx rgba(0, 0, 0, 0.12); }
+.kb-body { padding: 22rpx 28rpx 0; }
 .search-bar { display: flex; align-items: center; gap: 12rpx; margin-bottom: 18rpx; }
 .clear-x { color: var(--muted); font-size: 36rpx; padding: 0 6rpx; line-height: 1; }
-.search-input { flex: 1; height: 78rpx; line-height: 78rpx; background: var(--surface); border-radius: 22rpx; padding: 0 26rpx; color: var(--text); font-size: 26rpx; box-shadow: var(--shadow); box-sizing: border-box; }
-.search-btn { background: var(--accent); color: var(--accent-ink); font-weight: 500; border-radius: 22rpx; padding: 0 30rpx; font-size: 26rpx; margin: 0; border: none; line-height: 78rpx; height: 78rpx; flex-shrink: 0; }
+.search-input { flex: 1; height: 80rpx; line-height: 80rpx; background: var(--surface); border-radius: 22rpx; padding: 0 26rpx; color: var(--text); font-size: 26rpx; box-shadow: var(--shadow-xs); border: 1rpx solid var(--line); box-sizing: border-box; }
+.search-btn { background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: var(--accent-ink); font-weight: 600; border-radius: 22rpx; padding: 0 30rpx; font-size: 26rpx; margin: 0; border: none; line-height: 80rpx; height: 80rpx; flex-shrink: 0; }
+.search-btn::after { border: none; }
+
+.upload-banner {
+  display: flex;
+  align-items: center;
+  gap: 18rpx;
+  padding: 22rpx 24rpx;
+  border-radius: 26rpx;
+  background: var(--accent-soft);
+  border: 1rpx solid rgba(27, 77, 67, 0.14);
+  margin-bottom: 20rpx;
+}
+.upload-icon {
+  width: 60rpx; height: 60rpx;
+  border-radius: 18rpx;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 34rpx;
+  font-weight: 600;
+  display: flex; align-items: center; justify-content: center;
+  flex-shrink: 0;
+}
+.upload-info { flex: 1; min-width: 0; }
+.upload-title { display: block; font-size: 27rpx; font-weight: 600; color: var(--accent); }
+.upload-desc { display: block; font-size: 21rpx; color: var(--text-2); margin-top: 4rpx; }
+.upload-arrow { font-size: 34rpx; color: var(--accent); }
+
 .history-box { margin: 4rpx 4rpx 22rpx; }
 .tag-wrap { display: flex; flex-wrap: wrap; gap: 12rpx; }
-.hist-tag { padding: 8rpx 20rpx; border-radius: 999rpx; background: var(--surface); color: var(--text-2); font-size: 22rpx; box-shadow: var(--shadow); }
-.tag-on { background: var(--accent); color: var(--accent-ink); font-weight: 500; }
+.hist-tag { padding: 8rpx 20rpx; border-radius: 999rpx; background: var(--surface); color: var(--text-2); font-size: 22rpx; border: 1rpx solid var(--line); }
+.tag-on { background: var(--accent); color: var(--accent-ink); font-weight: 500; border-color: transparent; }
 .cat-scroll { white-space: nowrap; margin-bottom: 16rpx; }
 .cat-inner { display: inline-flex; gap: 12rpx; }
 .cat-pill { padding: 8rpx 22rpx; border-radius: 999rpx; background: var(--surface-muted); color: var(--text-2); font-size: 23rpx; }
-.cat-on { background: var(--accent); color: var(--accent-ink); font-weight: 500; }
+.cat-on { background: var(--accent); color: var(--accent-ink); font-weight: 600; }
 .section-bar { margin: 0 6rpx 16rpx; }
 .mb8 { margin-bottom: 8rpx; }
 .mb10 { margin-bottom: 10rpx; }
 .block { display: block; }
-.state-pill { font-size: 21rpx; padding: 4rpx 14rpx; border-radius: 999rpx; font-weight: 500; }
+.badge-row { display: flex; align-items: center; gap: 10rpx; }
+.kind-pill { font-size: 20rpx; padding: 4rpx 14rpx; border-radius: 999rpx; background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.state-pill { font-size: 20rpx; padding: 4rpx 14rpx; border-radius: 999rpx; font-weight: 500; }
 .state-pill.ok { background: var(--ok-soft); color: var(--ok); }
 .state-pill.bad { background: var(--danger-soft); color: var(--danger); }
 .state-pill.warn { background: var(--warn-soft); color: var(--warn); }
@@ -455,6 +690,7 @@ onShow(() => {
 .cat-badge { font-size: 20rpx; color: var(--accent); background: var(--accent-soft); padding: 4rpx 14rpx; border-radius: 999rpx; }
 .item-title { display: block; font-size: 29rpx; font-weight: 600; margin-bottom: 8rpx; color: var(--text); }
 .no-margin { margin: 0; }
+.snippet-wrap { margin-top: 6rpx; }
 .item-snippet { display: block; font-size: 25rpx; color: var(--text-2); line-height: 1.6; }
 .clamp-3 { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .card-foot { display: flex; justify-content: space-between; align-items: center; margin-top: 16rpx; padding-top: 14rpx; border-top: 1rpx solid var(--line); }

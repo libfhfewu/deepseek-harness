@@ -7,9 +7,12 @@ export function kindLabel(kind: string): string {
   const map: Record<string, string> = {
     agent: '智能助理',
     kb_search: '知识检索',
+    kb_upload: '资料入库',
     canvas_create: '视频分镜',
     canvas_render: '成片导出',
+    image_gen: '图像创作',
     speech: '语音合成',
+    briefing: '每日简报',
   }
   return map[kind] || '其他任务'
 }
@@ -19,9 +22,12 @@ export function kindDesc(kind: RelayTaskKind): string {
   const map: Record<RelayTaskKind, string> = {
     agent: '综合问答、分析总结与远程协同执行',
     kb_search: '在电脑端知识库中检索文档与原文片段',
+    kb_upload: '将手机上传的文件同步入库到电脑知识库',
     canvas_create: '生成视频分镜、脚本与创意结构',
     canvas_render: '渲染导出最终媒体成片',
+    image_gen: '根据文字描述生成配图或创意封面',
     speech: '将文本合成为自然流畅的语音',
+    briefing: '汇总近期的任务进展、对话与待确认事项',
   }
   return map[kind] || ''
 }

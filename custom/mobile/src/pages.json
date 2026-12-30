@@ -10,7 +10,7 @@
     {
       "path": "pages/home/home",
       "style": {
-        "navigationBarTitleText": "WuLi",
+        "navigationBarTitleText": "WuLi 工作台",
         "navigationStyle": "custom",
         "enablePullDownRefresh": true
       }
@@ -18,13 +18,22 @@
     {
       "path": "pages/index/index",
       "style": {
-        "navigationBarTitleText": "对话"
+        "navigationBarTitleText": "对话",
+        "navigationStyle": "custom"
+      }
+    },
+    {
+      "path": "pages/studio/studio",
+      "style": {
+        "navigationBarTitleText": "创作工坊",
+        "navigationStyle": "custom"
       }
     },
     {
       "path": "pages/kb/kb",
       "style": {
-        "navigationBarTitleText": "资料"
+        "navigationBarTitleText": "资料中心",
+        "navigationStyle": "custom"
       }
     },
     {
@@ -61,16 +70,18 @@
   "globalStyle": {
     "navigationBarTextStyle": "black",
     "navigationBarTitleText": "WuLi",
-    "navigationBarBackgroundColor": "#F5F4F0",
-    "backgroundColor": "#F5F4F0"
+    "navigationBarBackgroundColor": "#F5F3EE",
+    "backgroundColor": "#F5F3EE"
   },
   "tabBar": {
-    "color": "#9C968E",
-    "selectedColor": "#1F4E46",
-    "backgroundColor": "#FAF9F6",
+    "color": "#938C82",
+    "selectedColor": "#1B4D43",
+    "backgroundColor": "#FFFFFF",
     "borderStyle": "white",
     "list": [
+      { "pagePath": "pages/home/home", "text": "工作台" },
       { "pagePath": "pages/index/index", "text": "对话" },
+      { "pagePath": "pages/studio/studio", "text": "创作" },
       { "pagePath": "pages/kb/kb", "text": "资料" },
       { "pagePath": "pages/bind/bind", "text": "我的" }
     ]

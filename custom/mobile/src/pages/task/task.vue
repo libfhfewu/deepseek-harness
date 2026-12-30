@@ -1,5 +1,5 @@
 <template>
-  <view :class="['shell page', theme === 'dark' ? 'theme-dark' : '']">
+  <view :class="['shell page', themeCls]">
     <view v-if="task" class="paper-card">
       <view class="row-between mb8">
         <text :class="['state-pill', statusTone(task.status)]">{{ statusLabel(task.status) }}</text>
@@ -10,11 +10,11 @@
         {{ kindLabel(task.kind) }}
         <text v-if="task.updatedAt || task.createdAt"> · {{ formatRelativeTime(task.updatedAt || task.createdAt) }}</text>
       </text>
-      <text class="prompt-text">{{ task.prompt }}</text>
+      <text class="prompt-text" selectable>{{ task.prompt }}</text>
 
       <view v-if="task.resultText" class="result-box">
         <text class="box-label">执行结果</text>
-        <text class="box-body">{{ task.resultText }}</text>
+        <MdView :content="task.resultText" :streaming="isActiveStatus(task.status)" />
       </view>
       <view v-if="task.error" class="error-box">
         <text class="box-label">失败原因</text>
@@ -22,6 +22,11 @@
       </view>
 
       <view class="btn-row">
+        <button
+          v-if="isActiveStatus(task.status)"
+          class="btn-danger-soft flex1"
+          @click="stopCurrent"
+        >停止生成</button>
         <button class="btn-soft flex1" @click="copyFullRecord">复制全文</button>
         <button class="btn-soft flex1" @click="followUp">继续追问</button>
         <button
@@ -47,8 +52,11 @@
             <text class="muted block">{{ artifactKindLabel(art.kind) }}</text>
           </view>
           <view class="art-actions">
+            <text v-if="art.kind === 'audio' && art.url" class="text-link" @click="toggleAudio(art.url)">
+              {{ playingUrl === resolveFileUrl(art.url) ? '停止' : '试听' }}
+            </text>
             <text v-if="art.kind === 'image' && art.url" class="text-link" @click="previewImage(art.url)">预览</text>
-            <text class="text-link" @click="copyTextWithToast(art.url, '已复制链接')">复制链接</text>
+            <text class="text-link" @click="copyTextWithToast(resolveFileUrl(art.url), '已复制签名链接')">复制链接</text>
           </view>
         </view>
       </view>
@@ -84,15 +92,18 @@
 </template>
 
 <script setup lang="ts">
-import { onLoad, onShow, onUnload } from '@dcloudio/uni-app'
+import { onHide, onLoad, onShow, onUnload } from '@dcloudio/uni-app'
 import { computed, ref } from 'vue'
 import {
+  cancelTask,
   createTask,
   fetchTaskDetail,
   resolveApproval,
+  resolveFileUrl,
   type MobileTask,
   type MobileTaskEvent,
 } from '../../api/relay'
+import MdView from '../../components/MdView.vue'
 import {
   artifactKindLabel,
   copyTextWithToast,
@@ -104,15 +115,19 @@ import {
   statusLabel,
   statusTone,
 } from '../../utils/format'
+import { stripMarkdown } from '../../utils/markdown'
 import { getBookmarkedTaskIds, toggleBookmarkTask } from '../../utils/storage'
-import { getTheme, type MobileTheme } from '../../utils/theme'
+import { getTheme, themeClass, type MobileTheme } from '../../utils/theme'
 
 const theme = ref<MobileTheme>('light')
+const themeCls = computed(() => themeClass(theme.value))
 const taskId = ref('')
 const task = ref<MobileTask | null>(null)
 const events = ref<MobileTaskEvent[]>([])
 const bookmarks = ref<string[]>([])
+const playingUrl = ref('')
 let timer: ReturnType<typeof setInterval> | null = null
+let audioCtx: ReturnType<typeof uni.createInnerAudioContext> | null = null
 
 const bookmarked = computed(() => Boolean(taskId.value && bookmarks.value.includes(taskId.value)))
 
@@ -121,6 +136,39 @@ function stopTimer() {
     clearInterval(timer)
     timer = null
   }
+}
+
+function stopAudio() {
+  if (audioCtx) {
+    try {
+      audioCtx.stop()
+      audioCtx.destroy()
+    } catch {
+      // 忽略已销毁
+    }
+    audioCtx = null
+  }
+  playingUrl.value = ''
+}
+
+function toggleAudio(rawUrl: string) {
+  const url = resolveFileUrl(rawUrl)
+  if (!url) return
+  if (playingUrl.value === url) {
+    stopAudio()
+    return
+  }
+  stopAudio()
+  const ctx = uni.createInnerAudioContext()
+  ctx.src = url
+  ctx.onEnded(() => stopAudio())
+  ctx.onError(() => {
+    stopAudio()
+    uni.showToast({ title: '音频加载失败', icon: 'none' })
+  })
+  audioCtx = ctx
+  playingUrl.value = url
+  ctx.play()
 }
 
 async function load(manual = false) {
@@ -149,7 +197,7 @@ function copyFullRecord() {
     `【类型】${kindLabel(task.value.kind)} · ${statusLabel(task.value.status)}`,
     `【指令】${task.value.prompt}`,
   ]
-  if (task.value.resultText) parts.push(`【结果】\n${task.value.resultText}`)
+  if (task.value.resultText) parts.push(`【结果】\n${stripMarkdown(task.value.resultText)}`)
   if (task.value.error) parts.push(`【错误】\n${task.value.error}`)
   if (events.value.length > 0) {
     parts.push(`【执行记录】\n${events.value.map((e) => `#${e.seq} ${e.message}`).join('\n')}`)
@@ -159,7 +207,7 @@ function copyFullRecord() {
 
 function followUp() {
   if (!task.value) return
-  const snippet = (task.value.resultText || task.value.prompt).slice(0, 120)
+  const snippet = stripMarkdown(task.value.resultText || task.value.prompt).slice(0, 120)
   uni.setStorageSync('wuli_chat_preset', {
     kind: 'agent',
     prompt: `基于任务「${snippet}」，请继续帮我：`,
@@ -167,8 +215,20 @@ function followUp() {
   uni.switchTab({ url: '/pages/index/index' })
 }
 
-function previewImage(url: string) {
-  uni.previewImage({ urls: [url], current: url })
+function previewImage(rawUrl: string) {
+  const url = resolveFileUrl(rawUrl)
+  if (url) uni.previewImage({ urls: [url], current: url })
+}
+
+async function stopCurrent() {
+  if (!task.value) return
+  try {
+    await cancelTask(task.value.taskId)
+    uni.showToast({ title: '已发送停止指令', icon: 'none' })
+    await load()
+  } catch (err) {
+    uni.showToast({ title: (err as Error).message, icon: 'none' })
+  }
 }
 
 async function retryCurrent() {
@@ -176,6 +236,7 @@ async function retryCurrent() {
   try {
     const res = await createTask({
       deviceId: task.value.deviceId,
+      conversationId: task.value.conversationId,
       kind: task.value.kind,
       prompt: task.value.prompt,
     })
@@ -183,7 +244,7 @@ async function retryCurrent() {
     taskId.value = res.task.taskId
     await load()
     stopTimer()
-    timer = setInterval(() => void load(), 2500)
+    timer = setInterval(() => void load(), 1500)
   } catch (err) {
     uni.showToast({ title: (err as Error).message, icon: 'none' })
   }
@@ -209,32 +270,36 @@ onShow(() => {
 onLoad((query) => {
   taskId.value = String(query?.taskId || '')
   void load()
-  timer = setInterval(() => void load(), 2500)
+  timer = setInterval(() => void load(), 1500)
 })
 
-onUnload(stopTimer)
+onHide(stopAudio)
+onUnload(() => {
+  stopTimer()
+  stopAudio()
+})
 </script>
 
 <style scoped>
-.page { padding: 24rpx 32rpx 48rpx; }
+.page { padding: 24rpx 30rpx 52rpx; }
 .mb8 { margin-bottom: 12rpx; }
 .state-pill { font-size: 21rpx; padding: 6rpx 16rpx; border-radius: 999rpx; font-weight: 500; }
 .state-pill.ok { background: var(--ok-soft); color: var(--ok); }
 .state-pill.bad { background: var(--danger-soft); color: var(--danger); }
 .state-pill.warn { background: var(--warn-soft); color: var(--warn); }
 .state-pill.neutral { background: var(--surface-muted); color: var(--text-2); }
-.title { font-size: 33rpx; font-weight: 600; display: block; color: var(--text); line-height: 1.35; }
+.title { font-size: 33rpx; font-weight: 700; display: block; color: var(--text); line-height: 1.35; }
 .block { display: block; margin-top: 8rpx; }
 .prompt-text { display: block; margin-top: 18rpx; color: var(--text-2); line-height: 1.6; font-size: 27rpx; }
-.result-box { margin-top: 20rpx; padding: 20rpx 22rpx; border-radius: 18rpx; background: var(--ok-soft); color: var(--ok); }
-.error-box { margin-top: 20rpx; padding: 20rpx 22rpx; border-radius: 18rpx; background: var(--danger-soft); color: var(--danger); }
-.box-label { display: block; font-size: 21rpx; font-weight: 600; margin-bottom: 6rpx; opacity: 0.9; }
+.result-box { margin-top: 20rpx; padding: 20rpx 22rpx; border-radius: 20rpx; background: var(--surface-muted); }
+.error-box { margin-top: 20rpx; padding: 20rpx 22rpx; border-radius: 20rpx; background: var(--danger-soft); color: var(--danger); }
+.box-label { display: block; font-size: 21rpx; font-weight: 600; margin-bottom: 10rpx; color: var(--muted); }
 .box-body { display: block; font-size: 26rpx; line-height: 1.6; }
 .approval-card { background: var(--warn-soft); box-shadow: none; }
 .approval-tag { font-size: 22rpx; font-weight: 600; color: var(--warn); }
 .approval-title { font-size: 30rpx; font-weight: 600; color: var(--text); display: block; margin-top: 10rpx; }
-.btn-row { display: flex; gap: 12rpx; margin-top: 22rpx; }
-.flex1 { flex: 1; margin: 0; font-size: 25rpx; }
+.btn-row { display: flex; flex-wrap: wrap; gap: 12rpx; margin-top: 22rpx; }
+.flex1 { flex: 1; min-width: 140rpx; margin: 0; font-size: 24rpx; }
 .section-bar { margin: 8rpx 8rpx 14rpx; }
 .group-title { display: block; font-size: 24rpx; font-weight: 600; color: var(--muted); margin: 8rpx 8rpx 14rpx; }
 .no-margin { margin: 0; }

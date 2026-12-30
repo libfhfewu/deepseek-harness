@@ -274,3 +274,152 @@ test('免配对同账号直连：登录同一账号即可发现设备、互发�
   }).then((r) => r.json() as Promise<{ items: Array<unknown> }>)
   assert.equal(bobChat.items.length, 0)
 })
+
+test('Relay v3：模型元数据脱敏、多话题隔离、取消生成、HMAC 签名文件 Range 分段、改密吊销与每日简报', async (t) => {
+  process.env.RELAY_MASTER_KEY = 'unit-test-v3-master-key'
+  const root = mkdtempSync(join(tmpdir(), 'wuli-relay-v3-'))
+  const { server, store } = await startRelayServer({ dbPath: join(root, 'relay.sqlite'), host: '127.0.0.1', port: 0 })
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+
+  t.after(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+    store.close()
+    rmSync(root, { recursive: true, force: true })
+  })
+
+  // 1. 注册用户与设备，并验证上报模型时过滤 apiKey / baseUrl 等敏感字段
+  const user = await fetch(`${baseUrl}/api/auth/register`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'v3_user', password: 'oldPassword1' }),
+  }).then((r) => r.json() as Promise<{ user: { userId: string }; accessToken: string }>)
+
+  const reg = await fetch(`${baseUrl}/api/devices/register`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: 'PC-V3',
+      platform: 'windows',
+      capabilities: ['agent'],
+      models: [{ provider: 'deepseek', model: 'deepseek-chat', label: 'DeepSeek Chat', apiKey: 'sk-should-drop' }],
+      defaultModel: { provider: 'deepseek', model: 'deepseek-chat', label: 'DeepSeek Chat', secret: 'nope' },
+    }),
+  }).then((r) => r.json() as Promise<{ device: { deviceId: string; models?: Array<Record<string, unknown>> }; token: string }>)
+
+  assert.equal(reg.device.models?.length, 1)
+  assert.equal('apiKey' in (reg.device.models?.[0] || {}), false)
+  assert.deepEqual(Object.keys(reg.device.models?.[0] || {}).sort(), ['label', 'model', 'provider'])
+
+  await fetch(`${baseUrl}/api/devices/bind-owner`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Device-Token': reg.token },
+    body: JSON.stringify({ deviceId: reg.device.deviceId, userId: user.user.userId }),
+  })
+
+  // 2. 多话题隔离与管理
+  const convA = await fetch(`${baseUrl}/api/conversations`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${user.accessToken}` },
+    body: JSON.stringify({ title: '周报话题' }),
+  }).then((r) => r.json() as Promise<{ item: { conversationId: string; title: string } }>)
+  assert.equal(convA.item.title, '周报话题')
+
+  await fetch(`${baseUrl}/api/conversations/update`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${user.accessToken}` },
+    body: JSON.stringify({ conversationId: convA.item.conversationId, pinned: true }),
+  })
+
+  await fetch(`${baseUrl}/api/chat/messages`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${user.accessToken}` },
+    body: JSON.stringify({ conversationId: convA.item.conversationId, content: '只属于周报话题', role: 'user', source: 'mobile' }),
+  })
+  const defaultMsgs = await fetch(`${baseUrl}/api/chat/messages?conversationId=default`, {
+    headers: { Authorization: `Bearer ${user.accessToken}` },
+  }).then((r) => r.json() as Promise<{ items: Array<{ content: string }> }>)
+  assert.equal(defaultMsgs.items.length, 0)
+  const convAMsgs = await fetch(`${baseUrl}/api/chat/messages?conversationId=${convA.item.conversationId}`, {
+    headers: { Authorization: `Bearer ${user.accessToken}` },
+  }).then((r) => r.json() as Promise<{ items: Array<{ content: string }> }>)
+  assert.equal(convAMsgs.items.length, 1)
+
+  // 3. 任务取消信号回传给 Bridge
+  const tsk = await fetch(`${baseUrl}/api/tasks`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${user.accessToken}` },
+    body: JSON.stringify({ kind: 'agent', conversationId: convA.item.conversationId, prompt: '生成长文' }),
+  }).then((r) => r.json() as Promise<{ task: { taskId: string } }>)
+
+  const canceled = await fetch(`${baseUrl}/api/tasks/cancel`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${user.accessToken}` },
+    body: JSON.stringify({ taskId: tsk.task.taskId }),
+  }).then((r) => r.json() as Promise<{ task: { status: string } }>)
+  assert.equal(canceled.task.status, 'canceled')
+
+  const ack = await fetch(`${baseUrl}/api/tasks/report`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Device-Token': reg.token },
+    body: JSON.stringify({ deviceId: reg.device.deviceId, taskId: tsk.task.taskId, status: 'running', resultText: '半截内容' }),
+  }).then((r) => r.json() as Promise<{ canceled: boolean }>)
+  assert.equal(ack.canceled, true)
+
+  // 4. 文件上传、HMAC 短时签名校验、篡改拒绝 403 与 Range 206 分段
+  const content = 'HelloWuLiRelayFile0123456789'
+  const uploaded = await fetch(`${baseUrl}/api/files/upload`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${user.accessToken}` },
+    body: JSON.stringify({
+      filename: 'note.txt',
+      mime: 'text/plain; charset=utf-8',
+      base64: Buffer.from(content, 'utf8').toString('base64'),
+    }),
+  }).then((r) => r.json() as Promise<{ fileId: string; signedPath: string }>)
+  assert.ok(uploaded.signedPath.startsWith('/api/files/raw?'))
+
+  const badSigRes = await fetch(`${baseUrl}${uploaded.signedPath}tampered`)
+  assert.equal(badSigRes.status, 403)
+
+  const rangeRes = await fetch(`${baseUrl}${uploaded.signedPath}`, { headers: { Range: 'bytes=0-4' } })
+  assert.equal(rangeRes.status, 206)
+  assert.equal(await rangeRes.text(), 'Hello')
+
+  // 5. 每日简报聚合
+  const briefRes = await fetch(`${baseUrl}/api/user/briefing`, {
+    headers: { Authorization: `Bearer ${user.accessToken}` },
+  }).then((r) => r.json() as Promise<{ briefing: { tasksToday: number; tasksWeek: number; devicesOnline: number; conversationsCount: number } }>)
+  assert.ok(briefRes.briefing.tasksToday >= 1)
+  assert.ok(briefRes.briefing.tasksWeek >= 1)
+  assert.equal(briefRes.briefing.devicesOnline, 1)
+  assert.ok(briefRes.briefing.conversationsCount >= 2)
+
+  // 6. 删除话题成功且默认话题不可删
+  assert.equal((await fetch(`${baseUrl}/api/conversations/delete`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${user.accessToken}` },
+    body: JSON.stringify({ conversationId: 'default' }),
+  })).status, 400)
+  assert.equal((await fetch(`${baseUrl}/api/conversations/delete`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${user.accessToken}` },
+    body: JSON.stringify({ conversationId: convA.item.conversationId }),
+  })).status, 200)
+
+  // 7. 修改密码自动吊销旧会话
+  const badPwd = await fetch(`${baseUrl}/api/auth/password`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${user.accessToken}` },
+    body: JSON.stringify({ oldPassword: 'wrong', newPassword: 'newPassword9' }),
+  })
+  assert.equal(badPwd.status, 400)
+
+  const goodPwd = await fetch(`${baseUrl}/api/auth/password`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${user.accessToken}` },
+    body: JSON.stringify({ oldPassword: 'oldPassword1', newPassword: 'newPassword9' }),
+  })
+  assert.equal(goodPwd.status, 200)
+
+  assert.equal((await fetch(`${baseUrl}/api/auth/me`, {
+    headers: { Authorization: `Bearer ${user.accessToken}` },
+  })).status, 401)
+})

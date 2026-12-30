@@ -1,8 +1,8 @@
 import { Service, type Context } from '@deepseek-ai/cordis'
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { hostname } from 'node:os'
-import { dirname } from 'node:path'
+import { hostname, tmpdir } from 'node:os'
+import { dirname, extname, join } from 'node:path'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type { RelayArtifact, RelayTask } from '../../../relay/src/protocol.ts'
 import { buildMultiTurnMessages, type BridgeChatHistoryItem } from './chat-context.ts'
@@ -41,7 +41,7 @@ function currentPlatform(): 'windows' | 'macos' | 'linux' {
   return 'linux'
 }
 
-/** 最小知识库检索接口，与 KnowledgeBaseService.engine.search 对齐。 */
+/** 最小知识库检索与入库接口，与 KnowledgeBaseService.engine 对齐。 */
 interface KbRuntime {
   engine: {
     search(input: {
@@ -59,12 +59,27 @@ interface KbRuntime {
         score?: number
       }>
     }>
+    ingest?(collectionName: string, targetPath: string, options?: { description?: string; force?: boolean }): Promise<{
+      added?: number
+      updated?: number
+      skipped?: number
+      errors?: Array<{ path: string; error: string }>
+    }>
   }
 }
 
 /** 最小对话模型接口，与 canvas/studio 复用一致。 */
 interface ChatRuntime {
-  controller: { catalog(): Promise<{ default?: { provider?: string; model?: string } | null }> }
+  controller: {
+    catalog(): Promise<{
+      default?: { provider?: string; model?: string } | null
+      groups?: Array<{
+        id: string
+        name?: string
+        models?: Array<{ id: string; name?: string }>
+      }>
+    }>
+  }
   llm: {
     resolveCallConfig(input: { provider: string; model: string }): Promise<{ provider: string; model: string }>
     stream(input: {
@@ -99,7 +114,16 @@ export class BridgeService extends Service<BridgeConfig> {
   private polling = false
   private chat?: ChatRuntime
   private kb?: KbRuntime
-  private studio?: { synthesizeSpeechToAsset(input: { text: string; voice?: string; speed?: number }): Promise<{ id: string; title: string }> }
+  private studio?: {
+    synthesizeSpeechToAsset(input: { text: string; voice?: string; speed?: number }): Promise<{ id: string; title: string }>
+    generate?(input: {
+      kind: 'image' | 'video'
+      prompt: string
+      negativePrompt?: string
+      size?: string
+      count?: number
+    }): Promise<{ id: string; status: string; model: string; size: string }>
+  }
   private storyboard?: {
     planStoryboard(idea: string, count?: number): Promise<{ title: string; shots: Array<{ type: 'image' | 'video'; prompt: string; duration: number; ref: number; narration?: string }> }>
     renderFilm(projectId: string, opts?: Record<string, unknown>): Promise<{ asset: { id: string; title: string }; segments: number; srtAssetId?: string }>
@@ -227,6 +251,33 @@ export class BridgeService extends Service<BridgeConfig> {
     return data
   }
 
+  /** 收集当前宿主已配置的可用模型元数据（严格不含任何 API Key）。 */
+  private async collectModels(): Promise<{
+    models: Array<{ provider: string; model: string; label: string }>
+    defaultModel?: { provider: string; model: string; label: string }
+  }> {
+    if (!this.chat) return { models: [] }
+    try {
+      const cat = await this.chat.controller.catalog()
+      const models: Array<{ provider: string; model: string; label: string }> = []
+      for (const g of cat.groups ?? []) {
+        for (const m of g.models ?? []) {
+          if (!g.id || !m.id) continue
+          const gLabel = g.name ? `${g.name} · ` : ''
+          models.push({ provider: g.id, model: m.id, label: `${gLabel}${m.name || m.id}` })
+          if (models.length >= 40) break
+        }
+        if (models.length >= 40) break
+      }
+      const def = cat.default?.provider && cat.default?.model
+        ? { provider: cat.default.provider, model: cat.default.model, label: cat.default.model }
+        : undefined
+      return { models, defaultModel: def }
+    } catch {
+      return { models: [] }
+    }
+  }
+
   /** 执行一次心跳与任务拉取（遇 401 时自动清理失效 identity 并重新注册）。 */
   async tick(): Promise<void> {
     if (!this.relayUrl || this.polling) return
@@ -234,15 +285,22 @@ export class BridgeService extends Service<BridgeConfig> {
     try {
       await this.ensureRegistered()
       if (!this.identity) return
+      const modelMeta = await this.collectModels()
+      const hbBody = {
+        deviceId: this.identity.deviceId,
+        capabilities: this.detectCapabilities(),
+        models: modelMeta.models,
+        defaultModel: modelMeta.defaultModel,
+      }
       try {
-        await this.post('/api/devices/heartbeat', { deviceId: this.identity.deviceId })
+        await this.post('/api/devices/heartbeat', hbBody)
       } catch (hbError) {
         if (hbError instanceof Error && (hbError as Error & { status?: number }).status === 401) {
           console.warn('[bridge] 设备凭证失效（401），将自动重新注册:', this.identity.deviceId)
           this.clearIdentity()
           await this.ensureRegistered()
           if (!this.identity) return
-          await this.post('/api/devices/heartbeat', { deviceId: this.identity.deviceId })
+          await this.post('/api/devices/heartbeat', { ...hbBody, deviceId: this.identity.deviceId })
         } else {
           throw hbError
         }
@@ -365,23 +423,30 @@ export class BridgeService extends Service<BridgeConfig> {
     return data
   }
 
-  /** 读取同一账号下跨端统一聊天记录（网页版 / 桌面端 / 小程序互通）。 */
-  async listMessages(limit = 60, afterId = 0): Promise<Array<{ id: number; userId: string; deviceId: string; source: string; role: string; content: string; createdAt: number }>> {
+  /** 读取同一账号下跨端统一聊天记录（支持 conversationId 多话题隔离）。 */
+  async listMessages(
+    limit = 60,
+    afterId = 0,
+    conversationId?: string,
+  ): Promise<Array<{ id: number; userId: string; deviceId: string; conversationId?: string; source: string; role: string; content: string; createdAt: number }>> {
     if (!this.relayUrl) return []
     await this.ensureRegistered()
     if (!this.identity) return []
     const deviceId = encodeURIComponent(this.identity.deviceId)
-    const res = await fetch(`${this.relayUrl}/api/chat/messages?deviceId=${deviceId}&limit=${limit}&afterId=${afterId}`, {
+    const convQuery = conversationId ? `&conversationId=${encodeURIComponent(conversationId)}` : ''
+    const res = await fetch(`${this.relayUrl}/api/chat/messages?deviceId=${deviceId}&limit=${limit}&afterId=${afterId}${convQuery}`, {
       headers: { 'X-Device-Token': this.identity.token },
       signal: AbortSignal.timeout(8_000),
     })
     if (!res.ok) throw new Error(`拉取跨端消息失败（${res.status}）`)
-    const data = (await res.json()) as { items?: Array<{ id: number; userId: string; deviceId: string; source: string; role: string; content: string; createdAt: number }> }
+    const data = (await res.json()) as {
+      items?: Array<{ id: number; userId: string; deviceId: string; conversationId?: string; source: string; role: string; content: string; createdAt: number }>
+    }
     return data.items ?? []
   }
 
   /** 将网页版 / 桌面端的一条聊天消息同步到跨端统一聊天流。 */
-  async postMessage(input: { role?: 'user' | 'assistant' | 'system'; source?: 'web' | 'desktop'; content: string; sessionId?: string; externalId?: string }): Promise<unknown> {
+  async postMessage(input: { role?: 'user' | 'assistant' | 'system'; source?: 'web' | 'desktop'; content: string; conversationId?: string; sessionId?: string; externalId?: string }): Promise<unknown> {
     if (!this.relayUrl) throw new Error('尚未配置 relayUrl')
     await this.ensureRegistered()
     if (!this.identity) throw new Error('设备尚未注册成功')
@@ -390,6 +455,7 @@ export class BridgeService extends Service<BridgeConfig> {
       role: input.role ?? 'user',
       source: input.source ?? 'web',
       content: input.content,
+      conversationId: input.conversationId,
       sessionId: input.sessionId,
       externalId: input.externalId,
     })
@@ -440,6 +506,26 @@ export class BridgeService extends Service<BridgeConfig> {
           resultText: `成片导出完成（${rendered.segments} 个镜头）`,
           artifact,
           message: '成片已存入本机素材库',
+        })
+        return
+      }
+
+      if (task.kind === 'image_gen') {
+        const studio = this.studio
+        if (!studio || typeof studio.generate !== 'function') {
+          throw new Error('本机未启用创作中心生图服务（custom-studio）')
+        }
+        const job = await studio.generate({
+          kind: 'image',
+          prompt: task.prompt,
+          negativePrompt: typeof task.payload.negativePrompt === 'string' ? task.payload.negativePrompt : '',
+          size: typeof task.payload.size === 'string' ? task.payload.size : undefined,
+          count: 1,
+        })
+        await this.report(task.taskId, {
+          status: 'succeeded',
+          resultText: `已提交 AI 绘图任务（模型：${job.model || '默认'}，规格：${job.size || '默认'}，任务号：${job.id}）。生成完成后将自动存入工作区素材库与「创作 → 作品库」。`,
+          message: `绘图任务已入队（${job.id}）`,
         })
         return
       }
@@ -495,63 +581,183 @@ export class BridgeService extends Service<BridgeConfig> {
         return
       }
 
-      // 默认 agent 类型：调用当前默认对话模型真实回答（若开启知识库或存在命中则自动附带参考上下文）。
+      if (task.kind === 'briefing') {
+        const memFacts = this.temporalMemory ? this.temporalMemory.store.listActiveFacts({ domain: 'personal' }) : []
+        const lines = [
+          `## 今日工作台简报`,
+          `- 设备：${this.deviceName}（在线）`,
+          `- 可用能力：${this.detectCapabilities().join(' / ') || '基础对话'}`,
+          `- 活跃长期记忆：${memFacts.length} 条`,
+        ]
+        if (memFacts.length > 0) {
+          lines.push('', '### 近期关注规则')
+          for (const f of memFacts.slice(0, 5)) lines.push(`- **${f.topicKey}**：${f.content.slice(0, 80)}`)
+        }
+        await this.report(task.taskId, {
+          status: 'succeeded',
+          resultText: lines.join('\n'),
+          message: '简报已生成',
+        })
+        return
+      }
+
+      if (task.kind === 'kb_upload') {
+        const kb = this.kb
+        if (!kb) throw new Error('本机未启用知识库插件（custom-kb）')
+        const rawName = typeof task.payload.filename === 'string' && task.payload.filename.trim()
+          ? task.payload.filename.trim()
+          : `upload-${Date.now()}.txt`
+        const safeName = rawName.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').slice(0, 80)
+        const signedPath = typeof task.payload.signedPath === 'string' ? task.payload.signedPath.trim() : ''
+        const uploadDir = join(tmpdir(), 'wuli-kb-uploads', task.taskId)
+        mkdirSync(uploadDir, { recursive: true })
+        const filePath = join(uploadDir, extname(safeName) ? safeName : `${safeName}.txt`)
+        let fileBytes = 0
+        try {
+          if (signedPath) {
+            const downloadUrl = /^https?:\/\//i.test(signedPath) ? signedPath : `${this.relayUrl}${signedPath.startsWith('/') ? '' : '/'}${signedPath}`
+            const dl = await fetch(downloadUrl, { signal: AbortSignal.timeout(25_000) })
+            if (!dl.ok) throw new Error(`下载中转文件失败（${dl.status}）`)
+            const buf = Buffer.from(await dl.arrayBuffer())
+            fileBytes = buf.length
+            writeFileSync(filePath, buf)
+          } else {
+            const textContent = typeof task.payload.textContent === 'string' ? task.payload.textContent : task.prompt
+            const buf = Buffer.from(textContent, 'utf8')
+            fileBytes = buf.length
+            writeFileSync(filePath, buf)
+          }
+          if (typeof kb.engine.ingest !== 'function') {
+            throw new Error('当前知识库引擎未暴露 ingest 接口')
+          }
+          const summary = await kb.engine.ingest('mobile-uploads', filePath, {
+            description: '来自微信小程序上传的资料',
+          })
+          const errCount = summary.errors?.length ?? 0
+          const kbText = errCount > 0
+            ? `资料《${safeName}》处理完成，但有 ${errCount} 个问题：${summary.errors?.[0]?.error || '未知错误'}`
+            : `已将《${safeName}》（${Math.max(1, Math.round(fileBytes / 1024))} KB）解析入库到「mobile-uploads」知识库。可在「资料」页搜索或对话时开启知识库引用。`
+          await this.report(task.taskId, {
+            status: 'succeeded',
+            resultText: kbText,
+            message: `资料已入库：${safeName}`,
+          })
+        } finally {
+          try {
+            if (existsSync(filePath)) unlinkSync(filePath)
+          } catch {
+            // 忽略临时文件清理异常
+          }
+        }
+        return
+      }
+
+      // 默认 agent 类型：支持模型覆盖、回复风格、知识库引用出处、伪流式吐字与随时取消。
       if (!this.chat) {
         throw new Error('当前对话模型服务未就绪，请先在「系统设置 → 模型」中配置对话模型')
       }
       const catalog = await this.chat.controller.catalog()
-      const route = catalog.default
-      if (!route?.provider || !route.model) {
+      const requestedModel = task.payload.model && typeof task.payload.model === 'object'
+        ? (task.payload.model as { provider?: string; model?: string })
+        : undefined
+      let provider = requestedModel?.provider?.trim() || catalog.default?.provider || ''
+      let model = requestedModel?.model?.trim() || catalog.default?.model || ''
+      if (!provider || !model) {
         throw new Error('尚未选择默认对话模型，请先在网页端「系统设置 → 模型」中配置')
       }
+      let resolved: { provider: string; model: string }
+      let fallbackNote = ''
+      try {
+        resolved = await this.chat.llm.resolveCallConfig({ provider, model })
+      } catch {
+        if (catalog.default?.provider && catalog.default?.model) {
+          resolved = await this.chat.llm.resolveCallConfig({ provider: catalog.default.provider, model: catalog.default.model })
+          fallbackNote = `> 注：所选模型不可用，已自动回退到 \`${resolved.model}\`\n\n`
+        } else {
+          throw new Error(`模型 ${model} 不可用，请重新选择`)
+        }
+      }
       let contextPrefix = ''
+      let sourceRefs: string[] = []
       const kb = this.kb
       if (kb && task.payload.useKb === true) {
         try {
           const found = await kb.engine.search({ query: task.prompt, topK: 3, expandParent: true })
           if (found.hits?.length) {
+            sourceRefs = found.hits.map((h, i) => `[^${i + 1}] ${h.title ?? h.filePath ?? `资料 ${i + 1}`}${h.sectionPath ? ` · ${h.sectionPath}` : ''}`)
             contextPrefix = found.hits
-              .map((h, i) => `[参考 ${i + 1}] ${h.title ?? h.filePath ?? ''}\n${(h.parentContent || h.content || '').slice(0, 300)}`)
+              .map((h, i) => `[参考 ${i + 1}] ${h.title ?? h.filePath ?? ''}\n${(h.parentContent || h.content || '').slice(0, 320)}`)
               .join('\n\n')
           }
         } catch {
           // 知识库检索异常时不阻断主对话。
         }
       }
-      const resolved = await this.chat.llm.resolveCallConfig({ provider: route.provider, model: route.model })
-      await this.report(task.taskId, { status: 'running', message: `已接入模型 ${resolved.model}，正在生成回答…` })
-      const userPrompt = contextPrefix
-        ? `参考以下知识库资料回答问题（资料无关时可忽略）：\n\n${contextPrefix}\n\n问题：${task.prompt}`
-        : task.prompt
+      const style = typeof task.payload.style === 'string' ? task.payload.style : 'balanced'
+      const styleHint =
+        style === 'concise'
+          ? '请极其简练地回答，结论先行，控制在 3–5 条要点内。'
+          : style === 'detailed'
+            ? '请结构化、详尽地展开分析，并给出具体步骤与示例。'
+            : style === 'reasoning'
+              ? '请先梳理关键假设与推理步骤，再给出清晰结论与风险提示。'
+              : '请用简洁清晰的简体中文直接回答。'
+      const convId = typeof task.payload.conversationId === 'string' && task.payload.conversationId.trim()
+        ? task.payload.conversationId.trim()
+        : (task.conversationId || 'default')
+      const freshContext = task.payload.freshContext === true
       let history: BridgeChatHistoryItem[] = []
-      try {
-        history = await this.listMessages(12)
-      } catch {
-        // 拉取历史失败不阻断本轮回答
-      }
-      const messages = buildMultiTurnMessages(history, userPrompt, task.prompt, 10)
-      let answer = ''
-      let lastReportAt = Date.now()
-      for await (const chunk of this.chat.llm.stream({
-        provider: resolved.provider,
-        model: resolved.model,
-        system: '你是 WuLi 个人 AI 工作台助理。你在网页端、桌面端和小程序共享同一段连续对话，请结合上下文用简洁清晰的简体中文直接回答。',
-        messages,
-        maxTokens: 1200,
-        signal: AbortSignal.timeout(90_000),
-      })) {
-        if (chunk.type === 'text-delta' && typeof chunk.text === 'string') {
-          answer += chunk.text
-          if (Date.now() - lastReportAt >= 2500) {
-            lastReportAt = Date.now()
-            await this.report(task.taskId, { status: 'running', message: `正在流式生成（已输出 ${answer.length} 字）…` })
-          }
+      if (!freshContext) {
+        try {
+          history = await this.listMessages(12, 0, convId)
+        } catch {
+          // 拉取历史失败不阻断本轮回答
         }
       }
+      await this.report(task.taskId, { status: 'running', message: `已接入 ${resolved.model}，正在生成…` })
+      const userPrompt = contextPrefix
+        ? `参考以下知识库资料回答问题（资料无关时可忽略，若引用请标注 [参考 N]）：\n\n${contextPrefix}\n\n问题：${task.prompt}`
+        : task.prompt
+      const messages = buildMultiTurnMessages(history, userPrompt, task.prompt, 10)
+      const abort = new AbortController()
+      const timeout = setTimeout(() => abort.abort(), 90_000)
+      let answer = ''
+      let lastReportAt = Date.now()
+      let canceled = false
+      try {
+        for await (const chunk of this.chat.llm.stream({
+          provider: resolved.provider,
+          model: resolved.model,
+          system: `你是 WuLi 个人 AI 工作台助理。你在网页端、桌面端和小程序共享连续对话，可使用清晰的 Markdown 排版。${styleHint}`,
+          messages,
+          maxTokens: 1600,
+          signal: abort.signal,
+        })) {
+          if (chunk.type === 'text-delta' && typeof chunk.text === 'string') {
+            answer += chunk.text
+            if (Date.now() - lastReportAt >= 750) {
+              lastReportAt = Date.now()
+              const ack = (await this.report(task.taskId, {
+                status: 'running',
+                resultText: fallbackNote + answer,
+              })) as { canceled?: boolean } | undefined
+              if (ack?.canceled) {
+                canceled = true
+                abort.abort()
+                break
+              }
+            }
+          }
+        }
+      } finally {
+        clearTimeout(timeout)
+      }
+      if (canceled) return
+      const refsFooter = sourceRefs.length > 0 ? `\n\n---\n**参考来源**\n${sourceRefs.map((s) => `- ${s}`).join('\n')}` : ''
       await this.report(task.taskId, {
         status: 'succeeded',
-        resultText: answer.trim() || '模型未返回文本内容',
-        message: '对话回答已完成',
+        resultText: (fallbackNote + (answer.trim() || '模型未返回文本内容') + refsFooter),
+        message: `回复完成（${resolved.model}）`,
       })
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error)
@@ -559,9 +765,9 @@ export class BridgeService extends Service<BridgeConfig> {
     }
   }
 
-  private async report(taskId: string, body: Record<string, unknown>): Promise<void> {
-    if (!this.identity) return
-    await this.post('/api/tasks/report', { deviceId: this.identity.deviceId, taskId, ...body })
+  private async report(taskId: string, body: Record<string, unknown>): Promise<unknown> {
+    if (!this.identity) return undefined
+    return this.post('/api/tasks/report', { deviceId: this.identity.deviceId, taskId, ...body })
   }
 
   private async post(path: string, body: Record<string, unknown>): Promise<unknown> {

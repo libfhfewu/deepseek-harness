@@ -1,11 +1,18 @@
 <template>
-  <view :class="['shell login-page', theme === 'dark' ? 'theme-dark' : '']">
+  <view :class="['shell login-page', themeCls]">
+    <!-- 顶部柔和光晕装饰 -->
+    <view class="bg-orb orb-a" />
+    <view class="bg-orb orb-b" />
+
     <view class="login-wrap">
       <!-- 品牌头 -->
       <view class="brand">
-        <view class="mark">W</view>
+        <view class="mark">
+          <text class="mark-letter">W</text>
+          <view class="mark-dot" />
+        </view>
         <text class="brand-name">WuLi 工作台</text>
-        <text class="brand-sub">与网页版、桌面端共用同一账号，登录后自动连通</text>
+        <text class="brand-sub">手机、网页与桌面共用同一账号 · 登录后自动同步</text>
       </view>
 
       <!-- 主登录卡片 -->
@@ -18,41 +25,54 @@
         <text class="field-label">用户名</text>
         <input
           v-model="username"
-          class="login-input"
+          :class="['login-input', focused === 'user' ? 'input-focus' : '']"
           placeholder="3–32 位字母、数字、_ . -"
           confirm-type="next"
+          @focus="focused = 'user'"
+          @blur="focused = ''"
         />
 
         <template v-if="mode === 'register'">
           <text class="field-label">昵称（可选）</text>
           <input
             v-model="displayName"
-            class="login-input"
-            placeholder="例如：张三"
+            :class="['login-input', focused === 'nick' ? 'input-focus' : '']"
+            placeholder="例如：林深"
             confirm-type="next"
+            @focus="focused = 'nick'"
+            @blur="focused = ''"
           />
         </template>
 
         <text class="field-label">密码</text>
         <input
           v-model="password"
-          class="login-input"
+          :class="['login-input', focused === 'pwd' ? 'input-focus' : '']"
           password
           placeholder="至少 6 位"
           confirm-type="done"
+          @focus="focused = 'pwd'"
+          @blur="focused = ''"
           @confirm="submit"
         />
 
-        <button class="btn-accent submit-btn" :disabled="busy" @click="submit">
+        <button class="btn-accent submit-btn" hover-class="tap-fade" :disabled="busy" @click="submit">
           {{ busy ? '正在连接…' : (mode === 'login' ? '登录并进入工作台' : '注册并进入工作台') }}
         </button>
 
         <view v-if="errorMsg" class="err-box">{{ errorMsg }}</view>
       </view>
 
-      <!-- 极简底部服务设置（默认折叠，仅需要换域名时点开） -->
+      <!-- 特性微标 -->
+      <view class="trust-row">
+        <text class="trust-pill">免配对直连</text>
+        <text class="trust-pill">密钥零下发</text>
+        <text class="trust-pill">多端同步</text>
+      </view>
+
+      <!-- 极简底部服务设置（默认折叠） -->
       <view class="server-toggle" @click="showServer = !showServer">
-        <text class="muted">服务设置</text>
+        <text class="muted">{{ showServer ? '收起服务设置' : '服务设置' }}</text>
       </view>
       <view v-if="showServer" class="paper-card server-card">
         <input
@@ -72,7 +92,7 @@
 
 <script setup lang="ts">
 import { onShow } from '@dcloudio/uni-app'
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import {
   fetchCurrentUser,
   fetchDevices,
@@ -86,14 +106,16 @@ import {
   setRelayUrl,
   setUserToken,
 } from '../../api/relay'
-import { getTheme, type MobileTheme } from '../../utils/theme'
+import { getTheme, themeClass, type MobileTheme } from '../../utils/theme'
 
 const theme = ref<MobileTheme>('light')
+const themeCls = computed(() => themeClass(theme.value))
 const mode = ref<'login' | 'register'>('login')
 const username = ref('')
 const displayName = ref('')
 const password = ref('')
 const relayUrl = ref('')
+const focused = ref('')
 const showServer = ref(false)
 const busy = ref(false)
 const errorMsg = ref('')
@@ -158,7 +180,7 @@ async function submit() {
       // 暂无在线设备也可先进入工作台
     }
     uni.showToast({ title: mode.value === 'login' ? '登录成功' : '注册并登录成功', icon: 'success' })
-    uni.switchTab({ url: '/pages/index/index' })
+    uni.switchTab({ url: '/pages/home/home' })
   } catch (err) {
     errorMsg.value = (err as Error).message || '登录失败，请重试'
   } finally {
@@ -172,51 +194,86 @@ onShow(() => {
   if (getUserToken()) {
     fetchCurrentUser()
       .then(() => {
-        uni.switchTab({ url: '/pages/index/index' })
+        uni.switchTab({ url: '/pages/home/home' })
       })
       .catch(() => {
-        // 失效旧 token 已在 api 层清理，留在登录页让用户重新登录。
         setUserToken('')
         setClientToken('')
         setBoundDevice(null)
       })
   } else if (isWorkspaceConnected()) {
-    uni.switchTab({ url: '/pages/index/index' })
+    uni.switchTab({ url: '/pages/home/home' })
   }
 })
 </script>
 
 <style scoped>
 .login-page {
+  position: relative;
   display: flex;
   flex-direction: column;
   justify-content: center;
-  padding: 48rpx 40rpx 64rpx;
+  padding: 56rpx 40rpx 64rpx;
+  overflow: hidden;
 }
-.login-wrap { width: 100%; }
+.bg-orb {
+  position: absolute;
+  border-radius: 50%;
+  pointer-events: none;
+  filter: blur(48px);
+}
+.orb-a {
+  width: 460rpx;
+  height: 460rpx;
+  top: -120rpx;
+  right: -120rpx;
+  background: var(--bg-glow);
+}
+.orb-b {
+  width: 380rpx;
+  height: 380rpx;
+  bottom: -100rpx;
+  left: -120rpx;
+  background: var(--accent-soft);
+  opacity: 0.7;
+}
+.login-wrap { position: relative; z-index: 1; width: 100%; }
 .brand {
   display: flex;
   flex-direction: column;
   align-items: center;
-  margin-bottom: 42rpx;
+  margin-bottom: 44rpx;
   text-align: center;
 }
 .mark {
-  width: 96rpx;
-  height: 96rpx;
-  border-radius: 28rpx;
-  background: var(--accent);
-  color: var(--accent-ink);
-  font-size: 46rpx;
-  font-weight: 700;
+  position: relative;
+  width: 104rpx;
+  height: 104rpx;
+  border-radius: 32rpx;
+  background: linear-gradient(135deg, var(--accent), var(--accent-2));
   display: flex;
   align-items: center;
   justify-content: center;
-  margin-bottom: 20rpx;
-  box-shadow: var(--shadow);
+  margin-bottom: 22rpx;
+  box-shadow: 0 14rpx 34rpx rgba(27, 77, 67, 0.24);
+}
+.mark-letter {
+  color: var(--accent-ink);
+  font-size: 50rpx;
+  font-weight: 800;
+  letter-spacing: -2rpx;
+}
+.mark-dot {
+  position: absolute;
+  right: 18rpx;
+  bottom: 18rpx;
+  width: 12rpx;
+  height: 12rpx;
+  border-radius: 50%;
+  background: #E2B366;
 }
 .brand-name {
-  font-size: 44rpx;
+  font-size: 46rpx;
   font-weight: 700;
   color: var(--text);
   letter-spacing: -0.5rpx;
@@ -224,53 +281,63 @@ onShow(() => {
 .brand-sub {
   font-size: 24rpx;
   color: var(--muted);
-  margin-top: 10rpx;
+  margin-top: 12rpx;
   line-height: 1.5;
 }
-.login-card { padding: 34rpx 32rpx; }
+.login-card {
+  padding: 36rpx 34rpx;
+  border-radius: 36rpx;
+}
 .mode-tabs {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 8rpx;
   padding: 6rpx;
-  border-radius: 20rpx;
+  border-radius: 22rpx;
   background: var(--surface-muted);
-  margin-bottom: 24rpx;
+  margin-bottom: 26rpx;
 }
 .mode-tab {
   text-align: center;
-  padding: 14rpx 0;
-  border-radius: 16rpx;
+  padding: 15rpx 0;
+  border-radius: 18rpx;
   font-size: 27rpx;
   color: var(--text-2);
+  transition: all 0.15s ease;
 }
 .mode-on {
   background: var(--surface);
   color: var(--text);
   font-weight: 600;
-  box-shadow: var(--shadow);
+  box-shadow: var(--shadow-xs);
 }
 .field-label {
   display: block;
   font-size: 24rpx;
   color: var(--text-2);
-  margin: 16rpx 0 8rpx;
+  margin: 18rpx 0 8rpx;
   font-weight: 500;
 }
 .login-input {
   width: 100%;
-  height: 84rpx;
-  line-height: 84rpx;
+  height: 86rpx;
+  line-height: 86rpx;
   background: var(--surface-muted);
   border-radius: 20rpx;
   padding: 0 24rpx;
   font-size: 28rpx;
   color: var(--text);
   box-sizing: border-box;
+  border: 2rpx solid transparent;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+.input-focus {
+  border-color: var(--accent);
+  background: var(--surface);
 }
 .submit-btn {
   width: 100%;
-  margin-top: 30rpx;
+  margin-top: 32rpx;
 }
 .err-box {
   margin-top: 18rpx;
@@ -281,19 +348,27 @@ onShow(() => {
   font-size: 24rpx;
   line-height: 1.45;
 }
+.trust-row {
+  display: flex;
+  justify-content: center;
+  gap: 14rpx;
+  margin: 6rpx 0 18rpx;
+}
+.trust-pill {
+  font-size: 21rpx;
+  color: var(--text-2);
+  background: var(--surface);
+  padding: 6rpx 18rpx;
+  border-radius: 999rpx;
+  border: 1rpx solid var(--line);
+}
 .server-toggle {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 10rpx 0 12rpx;
+  padding: 12rpx 0;
 }
-.toggle-link {
-  color: var(--accent);
-  font-size: 24rpx;
-  font-weight: 500;
-  flex-shrink: 0;
-}
-.server-card { padding: 24rpx; }
+.server-card { padding: 26rpx; }
 .server-actions { display: flex; gap: 14rpx; margin-top: 16rpx; }
 .flex1 { flex: 1; margin: 0; }
 .block { display: block; }

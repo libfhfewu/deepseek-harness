@@ -1,5 +1,5 @@
 <template>
-  <view :class="['shell page', theme === 'dark' ? 'theme-dark' : '']">
+  <view :class="['shell page', themeCls]">
     <view class="search-wrap">
       <input
         v-model="keyword"
@@ -10,7 +10,7 @@
       <text v-if="keyword" class="clear-x" @click="keyword = ''">×</text>
     </view>
 
-    <scroll-view scroll-x class="filter-bar">
+    <scroll-view scroll-x class="filter-bar" :show-scrollbar="false">
       <view class="filter-inner">
         <text
           v-for="tab in filters"
@@ -38,7 +38,17 @@
         :class="['list-row', idx > 0 ? 'row-line' : '']"
         @click="openTask(item.taskId)"
       >
-        <view class="kind-badge">{{ artifactKindLabel(item.kind) }}</view>
+        <image
+          v-if="item.kind === 'image' && item.url"
+          :src="resolveFileUrl(item.url)"
+          mode="aspectFill"
+          class="thumb"
+          @click.stop="previewImage(item.url)"
+        />
+        <view v-else :class="['kind-badge', `k-${item.kind}`]">
+          {{ artifactKindLabel(item.kind) }}
+        </view>
+
         <view class="row-main">
           <text class="row-name ellipsis">{{ item.title }}</text>
           <text class="row-desc ellipsis">
@@ -46,9 +56,21 @@
             <text v-if="item.createdAt"> · {{ formatRelativeTime(item.createdAt) }}</text>
           </text>
         </view>
+
         <view class="row-ops" @click.stop>
-          <text v-if="item.kind === 'image' && item.url" class="text-link" @click="previewImage(item.url)">预览</text>
-          <text class="text-link" @click="copyTextWithToast(item.url, '已复制链接')">复制</text>
+          <text
+            v-if="item.kind === 'audio' && item.url"
+            class="text-link"
+            @click="toggleAudio(item.url)"
+          >
+            {{ playingUrl === resolveFileUrl(item.url) ? '停止' : '试听' }}
+          </text>
+          <text
+            v-if="item.kind === 'image' && item.url"
+            class="text-link"
+            @click="previewImage(item.url)"
+          >预览</text>
+          <text class="text-link" @click="copyTextWithToast(resolveFileUrl(item.url), '已复制签名链接')">复制</text>
         </view>
       </view>
     </view>
@@ -56,12 +78,12 @@
 </template>
 
 <script setup lang="ts">
-import { onShow } from '@dcloudio/uni-app'
+import { onHide, onShow, onUnload } from '@dcloudio/uni-app'
 import { computed, ref } from 'vue'
-import { fetchTasks, isWorkspaceConnected, type MobileArtifact } from '../../api/relay'
+import { fetchTasks, isWorkspaceConnected, resolveFileUrl, type MobileArtifact } from '../../api/relay'
 import { ensureLoggedIn } from '../../utils/auth-guard'
 import { artifactKindLabel, copyTextWithToast, formatRelativeTime } from '../../utils/format'
-import { getTheme, type MobileTheme } from '../../utils/theme'
+import { getTheme, themeClass, type MobileTheme } from '../../utils/theme'
 
 interface ArtifactEntry extends MobileArtifact {
   taskId: string
@@ -78,9 +100,45 @@ const filters = [
 ]
 
 const theme = ref<MobileTheme>('light')
+const themeCls = computed(() => themeClass(theme.value))
 const keyword = ref('')
 const activeFilter = ref('all')
 const items = ref<ArtifactEntry[]>([])
+const playingUrl = ref('')
+let audioCtx: ReturnType<typeof uni.createInnerAudioContext> | null = null
+
+function stopAudio() {
+  if (audioCtx) {
+    try {
+      audioCtx.stop()
+      audioCtx.destroy()
+    } catch {
+      // 忽略已销毁
+    }
+    audioCtx = null
+  }
+  playingUrl.value = ''
+}
+
+function toggleAudio(rawUrl: string) {
+  const url = resolveFileUrl(rawUrl)
+  if (!url) return
+  if (playingUrl.value === url) {
+    stopAudio()
+    return
+  }
+  stopAudio()
+  const ctx = uni.createInnerAudioContext()
+  ctx.src = url
+  ctx.onEnded(() => stopAudio())
+  ctx.onError(() => {
+    stopAudio()
+    uni.showToast({ title: '音频无法直接播放，可复制链接查看', icon: 'none' })
+  })
+  audioCtx = ctx
+  playingUrl.value = url
+  ctx.play()
+}
 
 function countByKind(kind: string): number {
   if (kind === 'all') return items.value.length
@@ -100,8 +158,9 @@ function openTask(taskId: string) {
   uni.navigateTo({ url: `/pages/task/task?taskId=${encodeURIComponent(taskId)}` })
 }
 
-function previewImage(url: string) {
-  uni.previewImage({ urls: [url], current: url })
+function previewImage(rawUrl: string) {
+  const url = resolveFileUrl(rawUrl)
+  if (url) uni.previewImage({ urls: [url], current: url })
 }
 
 async function load(manual = false) {
@@ -135,26 +194,32 @@ onShow(() => {
   if (!ensureLoggedIn()) return
   void load()
 })
+
+onHide(stopAudio)
+onUnload(stopAudio)
 </script>
 
 <style scoped>
-.page { padding: 24rpx 32rpx 48rpx; }
+.page { padding: 24rpx 30rpx 52rpx; }
 .search-wrap { display: flex; align-items: center; gap: 10rpx; margin-bottom: 18rpx; }
-.search-input { flex: 1; height: 76rpx; line-height: 76rpx; background: var(--surface); border-radius: 22rpx; padding: 0 26rpx; font-size: 26rpx; color: var(--text); box-shadow: var(--shadow); box-sizing: border-box; }
+.search-input { flex: 1; height: 78rpx; line-height: 78rpx; background: var(--surface); border-radius: 22rpx; padding: 0 26rpx; font-size: 26rpx; color: var(--text); box-shadow: var(--shadow-xs); border: 1rpx solid var(--line); box-sizing: border-box; }
 .clear-x { color: var(--muted); font-size: 36rpx; padding: 0 8rpx; line-height: 1; }
 .filter-bar { white-space: nowrap; margin-bottom: 18rpx; }
 .section-bar { margin: 0 6rpx 14rpx; }
 .filter-inner { display: inline-flex; gap: 12rpx; }
 .pill { padding: 10rpx 22rpx; border-radius: 999rpx; background: var(--surface-muted); color: var(--text-2); font-size: 23rpx; }
-.pill-on { background: var(--accent); color: var(--accent-ink); font-weight: 500; }
-.list-row { display: flex; align-items: center; gap: 16rpx; padding: 24rpx 0; }
+.pill-on { background: var(--accent); color: var(--accent-ink); font-weight: 600; }
+.list-row { display: flex; align-items: center; gap: 16rpx; padding: 22rpx 0; }
 .row-line { border-top: 1rpx solid var(--line); }
-.kind-badge { background: var(--accent-soft); color: var(--accent); font-size: 21rpx; font-weight: 600; padding: 8rpx 14rpx; border-radius: 14rpx; flex-shrink: 0; }
+.thumb { width: 84rpx; height: 84rpx; border-radius: 16rpx; background: var(--surface-muted); flex-shrink: 0; }
+.kind-badge { width: 84rpx; height: 84rpx; border-radius: 16rpx; background: var(--accent-soft); color: var(--accent); font-size: 22rpx; font-weight: 600; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.k-audio { background: var(--warn-soft); color: var(--warn); }
+.k-video { background: var(--ok-soft); color: var(--ok); }
 .row-main { flex: 1; min-width: 0; }
-.row-name { display: block; font-size: 27rpx; font-weight: 500; color: var(--text); }
-.row-desc { display: block; font-size: 22rpx; color: var(--muted); margin-top: 4rpx; }
+.row-name { display: block; font-size: 27rpx; font-weight: 600; color: var(--text); }
+.row-desc { display: block; font-size: 22rpx; color: var(--muted); margin-top: 6rpx; }
 .ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.row-ops { display: flex; align-items: center; gap: 18rpx; flex-shrink: 0; }
+.row-ops { display: flex; align-items: center; gap: 16rpx; flex-shrink: 0; }
 .text-link { color: var(--accent); font-size: 24rpx; font-weight: 500; flex-shrink: 0; }
 .empty-row { text-align: center; padding: 48rpx 0; }
 </style>

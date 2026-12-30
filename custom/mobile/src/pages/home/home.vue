@@ -1,137 +1,142 @@
 <template>
-  <view :class="['shell home-page', theme === 'dark' ? 'theme-dark' : '']">
-    <!-- 顶部柔和晨光纸感背景图 -->
-    <image class="hero-bg" src="/static/home-bg.jpg" mode="aspectFill" />
-    <view class="hero-mask" />
-
-    <view class="content" :style="{ paddingTop: topPadPx + 'px' }">
-      <!-- 顶栏日期 -->
-      <text class="date-label">{{ todayLabel }}</text>
-
-      <!-- 大标题行：右侧放状态与主题切换，避开微信右上角胶囊 -->
-      <view class="title-row">
-        <text class="large-title">工作台</text>
-        <view class="top-right">
-          <view class="dot-status" @click="goBind">
-            <view :class="['status-dot', device && device.online ? 'on' : 'off']" />
-            <text class="status-text">{{ device ? (device.online ? '在线' : '离线') : '未登录' }}</text>
-          </view>
-          <text class="mode-toggle" @click="onToggleTheme">{{ theme === 'dark' ? '浅色' : '深色' }}</text>
-        </view>
-      </view>
-      <text class="subtitle">
-        {{ device ? `${device.name}已自动连通，随时可以协同办公与创作` : '登录同一账号即可自动连接网页版与桌面端，无需配对码' }}
-      </text>
-
-      <!-- 新用户引导卡（仅未连接时展示） -->
-      <view v-if="!device" class="paper-card onboarding-card">
-        <view class="row-between mb14">
-          <text class="onboarding-title">登录同一账号，即刻互通</text>
-          <text class="text-link" @click="goGuide">查看指引</text>
-        </view>
-        <view class="steps-row">
-          <view class="step-item" @click="goBind">
-            <text class="step-num">1</text>
-            <text class="step-label">填写服务地址</text>
-          </view>
-          <text class="step-sep">›</text>
-          <view class="step-item" @click="goBind">
-            <text class="step-num">2</text>
-            <text class="step-label">登录统一账号</text>
-          </view>
-          <text class="step-sep">›</text>
-          <view class="step-item" @click="goTemplates">
-            <text class="step-num">3</text>
-            <text class="step-label">自动连通开聊</text>
-          </view>
-        </view>
-        <button class="btn-accent onboarding-btn" @click="goBind">登录并自动连接</button>
-      </view>
-
-      <!-- 极简指令入口 -->
-      <view class="search-trigger" hover-class="pressed" @click="goChat">
-        <text class="trigger-text">记一件事、查资料，或让电脑执行任务…</text>
-        <view class="trigger-go">→</view>
-      </view>
-
-      <!-- 4 项紧凑摘要栏 -->
-      <view class="summary-strip">
-        <view class="summary-item" @click="goChatFilter('active')">
-          <text class="summary-num">{{ runningCount }}</text>
-          <text class="summary-label">进行中</text>
-        </view>
-        <view class="summary-sep" />
-        <view class="summary-item" @click="pendingApprovals.length ? openTask(pendingApprovals[0].taskId) : goChatFilter('waiting_approval')">
-          <text :class="['summary-num', pendingApprovals.length ? 'warn-num' : '']">{{ pendingApprovals.length }}</text>
-          <text class="summary-label">待确认</text>
-        </view>
-        <view class="summary-sep" />
-        <view class="summary-item" @click="goTemplates">
-          <text class="summary-num">{{ templateCount }}</text>
-          <text class="summary-label">场景模板</text>
-        </view>
-        <view class="summary-sep" />
-        <view class="summary-item" @click="goChatFilter('bookmarked')">
-          <text class="summary-num">{{ bookmarkCount }}</text>
-          <text class="summary-label">已收藏</text>
-        </view>
-      </view>
-
-      <!-- 待确认审批 -->
-      <view v-if="pendingApprovals.length > 0" class="paper-card approval-card">
+  <view :class="['shell home-page', themeCls]">
+    <!-- 顶部渐变晨光 + 柔和背景图融合 -->
+    <view class="hero-band">
+      <image class="hero-bg" src="/static/home-bg.jpg" mode="aspectFill" />
+      <view class="hero-grad-mask" />
+      <view class="hero-inner" :style="{ paddingTop: topPadPx + 'px' }">
         <view class="row-between">
-          <text class="approval-tag">需要你确认 · {{ pendingApprovals.length }}</text>
-          <text class="text-link" @click="openTask(pendingApprovals[0].taskId)">查看详情</text>
+          <view>
+            <text class="hero-date">{{ todayLabel }} · {{ greetingText }}</text>
+            <text class="hero-title">{{ accountUser ? accountUser.displayName : 'WuLi 工作台' }}</text>
+          </view>
+          <view class="hero-actions">
+            <view class="hero-chip" @click="onCycleTheme">
+              <text class="hero-chip-text">{{ themeLabel }}</text>
+            </view>
+          </view>
+        </view>
+
+        <!-- 连接状态与模型微条 -->
+        <view class="status-strip" @click="goBind">
+          <view :class="['pulse-dot', device && device.online ? 'on' : 'off']" />
+          <text class="status-copy ellipsis">
+            {{ device ? (device.online ? `${device.name} 在线 · ${(device.models?.length || 0)} 个模型就绪` : `${device.name} 当前离线（消息会排队）`) : '点击登录统一账号，自动连接工作区' }}
+          </text>
+          <text class="status-arrow">›</text>
+        </view>
+
+        <!-- 快捷搜索/指令入口 -->
+        <view class="cmd-bar" hover-class="tap-fade" @click="goChat">
+          <text class="cmd-placeholder">问 AI、搜知识库、画张图或指挥电脑…</text>
+          <view class="cmd-go">→</view>
+        </view>
+      </view>
+    </view>
+
+    <view class="body-wrap">
+      <!-- 4 格高质感数据看板 -->
+      <view class="kpi-grid">
+        <view class="kpi-card" hover-class="tap-fade" @click="goChat">
+          <text class="kpi-num accent-text">{{ briefing ? briefing.tasksToday : runningCount }}</text>
+          <text class="kpi-label">{{ briefing ? '今日任务' : '进行中' }}</text>
+        </view>
+        <view class="kpi-card" hover-class="tap-fade" @click="goStudio('gallery')">
+          <text class="kpi-num ok-text">{{ briefing ? briefing.succeededWeek : artifactCount }}</text>
+          <text class="kpi-label">{{ briefing ? '7日完成' : '生成产出' }}</text>
+        </view>
+        <view class="kpi-card" hover-class="tap-fade" @click="goKb('memory')">
+          <text class="kpi-num blue-text">{{ briefing ? briefing.memoriesCount : memoryCount }}</text>
+          <text class="kpi-label">长期记忆</text>
+        </view>
+        <view class="kpi-card" hover-class="tap-fade" @click="pendingApprovals.length ? openTask(pendingApprovals[0].taskId) : goBind()">
+          <text :class="['kpi-num', pendingApprovals.length ? 'warn-text' : 'purple-text']">
+            {{ pendingApprovals.length || (briefing ? briefing.conversationsCount : templateCount) }}
+          </text>
+          <text class="kpi-label">{{ pendingApprovals.length ? '待确认' : (briefing ? '话题数' : '模板数') }}</text>
+        </view>
+      </view>
+
+      <!-- 待确认审批高亮横幅 -->
+      <view v-if="pendingApprovals.length > 0" class="approval-banner">
+        <view class="row-between mb10">
+          <text class="approval-badge">需要你审批 · {{ pendingApprovals.length }}</text>
+          <text class="text-link" @click="openTask(pendingApprovals[0].taskId)">详情 ›</text>
         </view>
         <text class="approval-title">{{ pendingApprovals[0].pendingApproval?.title }}</text>
-        <text class="muted block">{{ pendingApprovals[0].pendingApproval?.detail }}</text>
+        <text class="approval-detail">{{ pendingApprovals[0].pendingApproval?.detail }}</text>
         <view class="btn-row">
           <button class="btn-danger-soft flex1" @click="decide(pendingApprovals[0].pendingApproval!.approvalId, false)">拒绝</button>
           <button class="btn-accent flex1" @click="decide(pendingApprovals[0].pendingApproval!.approvalId, true)">允许执行</button>
         </view>
       </view>
 
-      <!-- 常用能力：2 列 3 行 -->
-      <view class="row-between group-header">
-        <text class="group-title no-margin">常用功能</text>
-        <text class="text-link" @click="load(true)">{{ refreshing ? '刷新中…' : '刷新状态' }}</text>
+      <!-- 8 宫格彩色快捷工坊（真正覆盖全工作台能力） -->
+      <view class="row-between sec-head">
+        <text class="sec-title">全能工具箱</text>
+        <text class="text-link" @click="load(true)">{{ refreshing ? '同步中…' : '刷新状态' }}</text>
       </view>
-      <view class="mod-grid">
+      <view class="tool-grid">
         <view
-          v-for="mod in modules"
-          :key="mod.name"
-          class="mod-card"
-          hover-class="pressed"
-          @click="handleModule(mod)"
+          v-for="item in quickTools"
+          :key="item.name"
+          class="tool-tile"
+          hover-class="tap-fade"
+          @click="runTool(item)"
         >
-          <view class="mod-top">
-            <view class="icon-badge" :style="{ background: mod.bg }">
-              <text class="icon-glyph" :style="{ color: mod.tint }">{{ mod.badge }}</text>
-            </view>
-            <text class="mod-arrow">›</text>
+          <view class="tool-icon-box" :style="{ background: item.bg }">
+            <text class="tool-icon-char" :style="{ color: item.color }">{{ item.icon }}</text>
           </view>
-          <text class="mod-name">{{ mod.name }}</text>
-          <text class="mod-desc">{{ mod.desc }}</text>
+          <text class="tool-name">{{ item.name }}</text>
+          <text class="tool-sub">{{ item.sub }}</text>
         </view>
       </view>
 
-      <!-- 精选场景横滑推荐 -->
-      <view class="row-between group-header">
-        <text class="group-title no-margin">推荐场景</text>
-        <text class="text-link" @click="goTemplates">全部模板 ›</text>
+      <!-- 创作工坊推荐双栏大卡 -->
+      <view class="row-between sec-head">
+        <text class="sec-title">创作工坊</text>
+        <text class="text-link" @click="goStudio('image')">进入创作 ›</text>
       </view>
-      <scroll-view scroll-x class="tpl-scroll">
+      <view class="banner-row">
+        <view class="feature-card feat-a" hover-class="tap-fade" @click="goStudio('image')">
+          <text class="feat-tag">AI 绘图</text>
+          <text class="feat-title">一键出图</text>
+          <text class="feat-desc">7 大风格 · 4 种比例</text>
+        </view>
+        <view class="feature-card feat-b" hover-class="tap-fade" @click="goStudio('storyboard')">
+          <text class="feat-tag">短视频</text>
+          <text class="feat-title">智能分镜</text>
+          <text class="feat-desc">脚本 + 景别 + 配音</text>
+        </view>
+      </view>
+
+      <!-- 每日简报快捷卡 -->
+      <view class="brief-strip" hover-class="tap-fade" @click="askBriefing">
+        <view class="brief-icon">✦</view>
+        <view class="brief-main">
+          <text class="brief-title">生成今日 AI 工作简报</text>
+          <text class="brief-desc">汇总近期结论、任务进展与待跟进项</text>
+        </view>
+        <text class="brief-go">立即生成</text>
+      </view>
+
+      <!-- 精选灵感模板横滑 -->
+      <view class="row-between sec-head">
+        <text class="sec-title">灵感模板</text>
+        <text class="text-link" @click="goTemplates">全部 {{ templateCount }} 个 ›</text>
+      </view>
+      <scroll-view scroll-x class="tpl-scroll" :show-scrollbar="false">
         <view class="tpl-track">
           <view
             v-for="tpl in featuredTemplates"
             :key="tpl.id"
             class="tpl-card"
-            hover-class="pressed"
+            hover-class="tap-fade"
             @click="useTemplate(tpl)"
           >
             <view class="row-between mb8">
               <text class="tpl-cat">{{ templateCategoryLabel(tpl.category) }}</text>
-              <text class="tpl-mode">{{ kindLabel(tpl.kind) }}</text>
+              <text class="tpl-kind">{{ kindLabel(tpl.kind) }}</text>
             </view>
             <text class="tpl-title">{{ tpl.title }}</text>
             <text class="tpl-desc">{{ tpl.desc }}</text>
@@ -139,29 +144,30 @@
         </view>
       </scroll-view>
 
-      <!-- 最近记录 -->
-      <view class="row-between group-header mt24">
-        <text class="group-title no-margin">最近动态</text>
-        <view class="header-links">
-          <text class="text-link" @click="goAssets">产出归档</text>
-          <text class="link-sep">·</text>
-          <text class="text-link" @click="goGuide">使用指南</text>
+      <!-- 最近动态流 -->
+      <view class="row-between sec-head mt24">
+        <text class="sec-title">最近动态</text>
+        <view class="head-links">
+          <text class="text-link" @click="goAssets">作品归档</text>
+          <text class="sep-dot">·</text>
+          <text class="text-link" @click="goGuide">指南</text>
         </view>
       </view>
       <view class="group-card">
         <view v-if="recentTasks.length === 0" class="empty-row">
-          <text class="muted">还没有协同记录，从上方模板或常用功能开始吧</text>
+          <text class="muted">暂无动态，点上方任意工具立即开始吧</text>
         </view>
         <view
           v-for="(item, idx) in recentTasks"
           :key="item.taskId"
-          :class="['list-row', idx > 0 ? 'row-line' : '']"
-          hover-class="row-pressed"
+          :class="['dyn-row', idx > 0 ? 'row-line' : '']"
+          hover-class="tap-fade"
           @click="openTask(item.taskId)"
         >
-          <view class="row-main">
-            <text class="row-name ellipsis">{{ item.title || item.prompt }}</text>
-            <text class="row-desc">{{ kindLabel(item.kind) }} · {{ formatRelativeTime(item.updatedAt || item.createdAt) }}</text>
+          <view class="dyn-badge">{{ kindLabel(item.kind).slice(0, 2) }}</view>
+          <view class="dyn-main">
+            <text class="dyn-title ellipsis">{{ item.title || item.prompt }}</text>
+            <text class="dyn-meta">{{ kindLabel(item.kind) }} · {{ formatRelativeTime(item.updatedAt || item.createdAt) }}</text>
           </view>
           <text :class="['state-pill', statusTone(item.status)]">{{ statusLabel(item.status) }}</text>
         </view>
@@ -174,16 +180,21 @@
 import { onPullDownRefresh, onShow } from '@dcloudio/uni-app'
 import { computed, ref } from 'vue'
 import {
+  fetchCurrentUser,
   fetchDevices,
   fetchTasks,
+  fetchUserBriefing,
   getBoundDevice,
+  getUserToken,
   isWorkspaceConnected,
   resolveApproval,
   setBoundDevice,
   type MobileDevice,
   type MobileTask,
-  type RelayTaskKind,
+  type MobileUser,
+  type UserBriefing,
 } from '../../api/relay'
+import { ensureLoggedIn } from '../../utils/auth-guard'
 import {
   formatRelativeTime,
   isActiveStatus,
@@ -193,78 +204,102 @@ import {
 } from '../../utils/format'
 import {
   getAllTemplates,
-  getBookmarkedTaskIds,
+  getMemories,
   templateCategoryLabel,
   type PromptTemplate,
 } from '../../utils/storage'
-import { ensureLoggedIn } from '../../utils/auth-guard'
-import { getTheme, toggleTheme, type MobileTheme } from '../../utils/theme'
+import { getTheme, themeClass, toggleTheme, type MobileTheme } from '../../utils/theme'
 
-interface ModuleItem {
+interface QuickTool {
   name: string
-  desc: string
-  badge: string
-  tint: string
+  sub: string
+  icon: string
+  color: string
   bg: string
-  action: 'docs' | 'memory' | 'templates' | 'assets' | 'guide' | 'chat'
-  kind?: RelayTaskKind
-  preset?: string
+  action: 'chat' | 'image' | 'storyboard' | 'speech' | 'kb' | 'memory' | 'briefing' | 'templates'
 }
 
-const modules: ModuleItem[] = [
-  { name: '场景与指令', desc: '12+ 即用模板与自定义', badge: '模', tint: '#1F4E46', bg: 'rgba(31, 78, 70, 0.10)', action: 'templates' },
-  { name: '知识检索', desc: '查找文档、笔记与片段', badge: '知', tint: '#2B5B84', bg: 'rgba(43, 91, 132, 0.10)', action: 'docs' },
-  { name: '长期记忆', desc: '管理你的习惯与偏好', badge: '记', tint: '#5B4F7A', bg: 'rgba(91, 79, 122, 0.10)', action: 'memory' },
-  { name: '产出归档', desc: '文档、图片与视频汇总', badge: '档', tint: '#8C6239', bg: 'rgba(140, 98, 57, 0.10)', action: 'assets' },
-  { name: '媒体创作', desc: '快速生成分镜与配音', badge: '创', tint: '#8E4A4A', bg: 'rgba(142, 74, 74, 0.10)', action: 'chat', kind: 'canvas_create', preset: '请帮我生成一个 4 镜头的短视频产品介绍分镜脚本，包含画面描述、时长和口播文案。' },
-  { name: '使用指南', desc: '连接指引与常见问题', badge: '问', tint: '#4F6359', bg: 'rgba(79, 99, 89, 0.10)', action: 'guide' },
+const quickTools: QuickTool[] = [
+  { name: '智能对话', sub: '多轮问答', icon: '聊', color: '#1B4D43', bg: 'rgba(27, 77, 67, 0.12)', action: 'chat' },
+  { name: 'AI 绘图', sub: '风格出图', icon: '画', color: '#B45309', bg: 'rgba(200, 150, 62, 0.16)', action: 'image' },
+  { name: '视频分镜', sub: '镜头脚本', icon: '影', color: '#B03A3A', bg: 'rgba(180, 56, 56, 0.12)', action: 'storyboard' },
+  { name: '语音配音', sub: '文字转声', icon: '声', color: '#644A9A', bg: 'rgba(100, 74, 154, 0.12)', action: 'speech' },
+  { name: '搜知识库', sub: '文档检索', icon: '知', color: '#2563A6', bg: 'rgba(37, 99, 166, 0.12)', action: 'kb' },
+  { name: '长期记忆', sub: '偏好同步', icon: '记', color: '#0F766E', bg: 'rgba(15, 118, 110, 0.12)', action: 'memory' },
+  { name: '每日简报', sub: '进度汇总', icon: '报', color: '#9A5B13', bg: 'rgba(154, 91, 19, 0.12)', action: 'briefing' },
+  { name: '场景模板', sub: '填空即用', icon: '模', color: '#475569', bg: 'rgba(71, 85, 105, 0.12)', action: 'templates' },
 ]
 
 const theme = ref<MobileTheme>('light')
-const device = ref<MobileDevice | null>(null)
-const tasks = ref<MobileTask[]>([])
-const templateCount = ref(0)
-const bookmarkCount = ref(0)
-const featuredTemplates = ref<PromptTemplate[]>([])
-const refreshing = ref(false)
+const themeCls = computed(() => themeClass(theme.value))
+const themeLabel = computed(() => (theme.value === 'light' ? '纸感' : theme.value === 'aurora' ? '极光' : '暗色'))
 const topPadPx = ref(56)
 
+const accountUser = ref<MobileUser | null>(null)
+const device = ref<MobileDevice | null>(null)
+const briefing = ref<UserBriefing | null>(null)
+const tasks = ref<MobileTask[]>([])
+const templateCount = ref(0)
+const memoryCount = ref(0)
+const featuredTemplates = ref<PromptTemplate[]>([])
+const refreshing = ref(false)
+
 function measureSafeTop() {
+  // #ifdef MP-WEIXIN
   try {
-    const getMenu = (uni as unknown as { getMenuButtonBoundingClientRect?: () => { bottom?: number } }).getMenuButtonBoundingClientRect
+    const getMenu = (uni as { getMenuButtonBoundingClientRect?: () => { bottom?: number } }).getMenuButtonBoundingClientRect
     const rect = typeof getMenu === 'function' ? getMenu() : undefined
     if (rect && typeof rect.bottom === 'number' && rect.bottom > 0) {
-      topPadPx.value = Math.round(rect.bottom + 14)
+      topPadPx.value = Math.round(rect.bottom + 8)
       return
     }
     const sys = uni.getSystemInfoSync()
-    topPadPx.value = Math.round((sys.statusBarHeight || 24) + 50)
+    topPadPx.value = Math.round((sys.statusBarHeight || 24) + 12)
   } catch {
-    topPadPx.value = 64
+    topPadPx.value = 44
   }
+  // #endif
+  // #ifndef MP-WEIXIN
+  topPadPx.value = 18
+  // #endif
 }
 
 const todayLabel = computed(() => {
   const now = new Date()
   const weeks = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
-  return `${now.getMonth() + 1} 月 ${now.getDate()} 日 · ${weeks[now.getDay()]}`
+  return `${now.getMonth() + 1}月${now.getDate()}日 ${weeks[now.getDay()]}`
+})
+
+const greetingText = computed(() => {
+  const h = new Date().getHours()
+  if (h < 6) return '夜深了'
+  if (h < 12) return '早上好'
+  if (h < 18) return '下午好'
+  return '晚上好'
 })
 
 const runningCount = computed(() => tasks.value.filter((t) => isActiveStatus(t.status)).length)
+const artifactCount = computed(() => tasks.value.reduce((sum, t) => sum + (t.artifacts?.length || 0), 0))
 const pendingApprovals = computed(() => tasks.value.filter((t) => Boolean(t.pendingApproval)))
-const recentTasks = computed(() => tasks.value.slice(0, 5))
+const recentTasks = computed(() => tasks.value.slice(0, 6))
 
-function onToggleTheme() {
+function onCycleTheme() {
   theme.value = toggleTheme()
+  uni.showToast({ title: `已切换：${themeLabel.value}`, icon: 'none' })
 }
 
 function goChat() {
   uni.switchTab({ url: '/pages/index/index' })
 }
 
-function goChatFilter(filter: string) {
-  uni.setStorageSync('wuli_chat_filter', filter)
-  uni.switchTab({ url: '/pages/index/index' })
+function goStudio(tab: 'image' | 'storyboard' | 'speech' | 'gallery') {
+  uni.setStorageSync('wuli_studio_tab', tab)
+  uni.switchTab({ url: '/pages/studio/studio' })
+}
+
+function goKb(tab: 'kb' | 'memory' | 'templates') {
+  uni.setStorageSync('wuli_docs_tab', tab)
+  uni.switchTab({ url: '/pages/kb/kb' })
 }
 
 function goBind() {
@@ -287,74 +322,65 @@ function openTask(taskId: string) {
   uni.navigateTo({ url: `/pages/task/task?taskId=${encodeURIComponent(taskId)}` })
 }
 
+function askBriefing() {
+  uni.setStorageSync('wuli_chat_preset', {
+    kind: 'briefing',
+    prompt: '请帮我汇总近期的对话、任务进展与待跟进事项',
+  })
+  uni.switchTab({ url: '/pages/index/index' })
+}
+
 function useTemplate(tpl: PromptTemplate) {
   uni.setStorageSync('wuli_chat_preset', { kind: tpl.kind, prompt: tpl.prompt })
   uni.switchTab({ url: '/pages/index/index' })
 }
 
-function handleModule(mod: ModuleItem) {
-  if (mod.action === 'docs') {
-    uni.setStorageSync('wuli_docs_tab', 'kb')
-    uni.switchTab({ url: '/pages/kb/kb' })
-    return
-  }
-  if (mod.action === 'memory') {
-    uni.setStorageSync('wuli_docs_tab', 'memory')
-    uni.switchTab({ url: '/pages/kb/kb' })
-    return
-  }
-  if (mod.action === 'templates') {
-    goTemplates()
-    return
-  }
-  if (mod.action === 'assets') {
-    goAssets()
-    return
-  }
-  if (mod.action === 'guide') {
-    goGuide()
-    return
-  }
-  if (mod.preset) {
-    uni.setStorageSync('wuli_chat_preset', { kind: mod.kind || 'agent', prompt: mod.preset })
-  }
-  uni.switchTab({ url: '/pages/index/index' })
-}
-
-function syncLocalStats() {
-  const all = getAllTemplates()
-  templateCount.value = all.length
-  featuredTemplates.value = all.slice(0, 6)
-  bookmarkCount.value = getBookmarkedTaskIds().length
+function runTool(tool: QuickTool) {
+  if (tool.action === 'chat') return goChat()
+  if (tool.action === 'image') return goStudio('image')
+  if (tool.action === 'storyboard') return goStudio('storyboard')
+  if (tool.action === 'speech') return goStudio('speech')
+  if (tool.action === 'kb') return goKb('kb')
+  if (tool.action === 'memory') return goKb('memory')
+  if (tool.action === 'briefing') return askBriefing()
+  goTemplates()
 }
 
 async function load(manual = false) {
-  syncLocalStats()
+  const all = getAllTemplates()
+  templateCount.value = all.length
+  featuredTemplates.value = all.slice(0, 6)
+  memoryCount.value = getMemories().length
+
   if (!isWorkspaceConnected()) {
-    device.value = null
-    tasks.value = []
-    if (manual) uni.showToast({ title: '请先登录统一账号', icon: 'none' })
     uni.stopPullDownRefresh()
     return
   }
   refreshing.value = true
   try {
-    const [devRes, taskRes] = await Promise.allSettled([
-      fetchDevices(),
-      fetchTasks(),
-    ])
+    const jobs: Array<Promise<unknown>> = [fetchDevices(), fetchTasks()]
+    if (getUserToken()) {
+      jobs.push(fetchCurrentUser(), fetchUserBriefing())
+    }
+    const results = await Promise.allSettled(jobs)
+    const devRes = results[0] as PromiseSettledResult<{ items: MobileDevice[] }>
+    const taskRes = results[1] as PromiseSettledResult<{ items: MobileTask[] }>
     if (devRes.status === 'fulfilled') {
-      const devices = devRes.value.items || []
-      const preferred = devices.find((d) => d.online) || devices[0] || null
+      const list = devRes.value.items || []
+      const preferred = list.find((d) => d.online) || list[0] || null
       device.value = preferred
       setBoundDevice(preferred)
     }
     if (taskRes.status === 'fulfilled') {
       tasks.value = taskRes.value.items || []
-      if (manual) uni.showToast({ title: '已更新', icon: 'none' })
-    } else if (manual) {
-      uni.showToast({ title: '刷新失败，请检查网络', icon: 'none' })
     }
+    if (results[2] && results[2].status === 'fulfilled') {
+      accountUser.value = (results[2].value as { user: MobileUser }).user
+    }
+    if (results[3] && results[3].status === 'fulfilled') {
+      briefing.value = (results[3].value as { briefing: UserBriefing }).briefing
+    }
+    if (manual) uni.showToast({ title: '已刷新', icon: 'none' })
   } finally {
     refreshing.value = false
     uni.stopPullDownRefresh()
@@ -380,88 +406,153 @@ onShow(() => {
 })
 
 onPullDownRefresh(() => {
-  device.value = getBoundDevice()
-  void load()
+  void load(true)
 })
 </script>
 
 <style scoped>
-.home-page { position: relative; overflow: hidden; }
-.hero-bg { position: absolute; top: 0; left: 0; width: 100%; height: 560rpx; opacity: 0.94; pointer-events: none; }
-.theme-dark .hero-bg { opacity: 0.14; }
-.hero-mask { position: absolute; top: 0; left: 0; right: 0; height: 560rpx; background: linear-gradient(180deg, rgba(245, 244, 240, 0.06) 0%, var(--bg) 96%); pointer-events: none; }
-.theme-dark .hero-mask { background: linear-gradient(180deg, rgba(23, 23, 23, 0.42) 0%, var(--bg) 96%); }
-.content { position: relative; z-index: 1; padding: 0 36rpx calc(48rpx + env(safe-area-inset-bottom)); }
-.date-label { display: block; font-size: 23rpx; color: var(--text-2); letter-spacing: 0.6rpx; }
-.title-row { display: flex; align-items: baseline; justify-content: space-between; margin: 6rpx 0 8rpx; }
-.top-right { display: flex; align-items: center; gap: 16rpx; }
-.dot-status { display: flex; align-items: center; gap: 8rpx; padding: 6rpx 16rpx; border-radius: 999rpx; background: var(--surface); box-shadow: var(--shadow); }
-.status-dot { width: 11rpx; height: 11rpx; border-radius: 50%; }
-.status-dot.on { background: var(--ok); }
-.status-dot.off { background: var(--muted); }
-.status-text { font-size: 22rpx; color: var(--text-2); font-weight: 500; }
-.mode-toggle { font-size: 22rpx; color: var(--accent); font-weight: 500; padding: 6rpx 14rpx; border-radius: 999rpx; background: var(--accent-soft); }
-.large-title { font-size: 56rpx; font-weight: 700; letter-spacing: -1.5rpx; color: var(--text); line-height: 1.15; }
-.subtitle { display: block; font-size: 24rpx; color: var(--text-2); margin-bottom: 24rpx; line-height: 1.5; }
-.onboarding-card { background: var(--accent-soft); box-shadow: none; margin-bottom: 22rpx; padding: 26rpx 28rpx; }
-.onboarding-title { font-size: 28rpx; font-weight: 600; color: var(--text); }
-.mb14 { margin-bottom: 18rpx; }
+.home-page { padding-bottom: calc(44rpx + var(--window-bottom, 0px)); }
+.hero-band { position: relative; overflow: hidden; border-radius: 0 0 42rpx 42rpx; background: var(--hero-grad); }
+.hero-bg { position: absolute; top: 0; left: 0; width: 100%; height: 100%; opacity: 0.16; pointer-events: none; }
+.hero-grad-mask { position: absolute; top: 0; left: 0; right: 0; bottom: 0; background: var(--hero-grad); opacity: 0.86; pointer-events: none; }
+.hero-inner { position: relative; z-index: 1; padding: 12rpx 32rpx 36rpx; }
+.hero-date { display: block; font-size: 22rpx; color: rgba(255, 255, 255, 0.82); letter-spacing: 0.5rpx; }
+.hero-title { display: block; font-size: 46rpx; font-weight: 800; color: #FFFFFF; margin-top: 6rpx; letter-spacing: -0.5rpx; }
+.hero-actions { display: flex; align-items: center; gap: 12rpx; }
+.hero-chip { padding: 10rpx 22rpx; border-radius: 999rpx; background: rgba(255, 255, 255, 0.18); border: 1rpx solid rgba(255, 255, 255, 0.28); }
+.hero-chip-text { color: #FFFFFF; font-size: 22rpx; font-weight: 600; }
+
+.status-strip {
+  display: flex; align-items: center; gap: 12rpx;
+  margin-top: 20rpx; padding: 14rpx 20rpx;
+  border-radius: 20rpx;
+  background: rgba(255, 255, 255, 0.14);
+  border: 1rpx solid rgba(255, 255, 255, 0.2);
+}
+.pulse-dot { width: 12rpx; height: 12rpx; border-radius: 50%; flex-shrink: 0; }
+.pulse-dot.on { background: #7BF0B8; box-shadow: 0 0 0 5rpx rgba(123, 240, 184, 0.26); }
+.pulse-dot.off { background: rgba(255, 255, 255, 0.5); }
+.status-copy { flex: 1; min-width: 0; font-size: 23rpx; color: #FFFFFF; font-weight: 500; }
+.status-arrow { color: rgba(255, 255, 255, 0.8); font-size: 30rpx; line-height: 1; }
+
+.cmd-bar {
+  display: flex; align-items: center; justify-content: space-between;
+  margin-top: 18rpx; padding: 16rpx 16rpx 16rpx 26rpx;
+  border-radius: 999rpx;
+  background: #FFFFFF;
+  box-shadow: 0 12rpx 30rpx rgba(0, 0, 0, 0.14);
+}
+.cmd-placeholder { font-size: 25rpx; color: #7C7770; flex: 1; }
+.cmd-go {
+  width: 56rpx; height: 56rpx; line-height: 56rpx; text-align: center;
+  border-radius: 50%; background: var(--hero-grad); color: #FFFFFF; font-size: 28rpx; font-weight: 700;
+}
+
+.body-wrap { padding: 22rpx 28rpx 20rpx; }
+
+/* 4 格 KPI */
+.kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12rpx; margin-bottom: 24rpx; }
+.kpi-card {
+  background: var(--surface); border-radius: 24rpx; padding: 20rpx 8rpx;
+  text-align: center; box-shadow: var(--shadow-xs); border: 1rpx solid var(--line);
+}
+.kpi-num { display: block; font-size: 36rpx; font-weight: 800; line-height: 1.15; font-variant-numeric: tabular-nums; }
+.accent-text { color: var(--accent); }
+.ok-text { color: var(--ok); }
+.blue-text { color: var(--blue); }
+.purple-text { color: var(--purple); }
+.warn-text { color: var(--warn); }
+.kpi-label { display: block; font-size: 20rpx; color: var(--muted); margin-top: 6rpx; }
+
+/* 待审批 */
+.approval-banner {
+  background: var(--warn-soft); border-radius: 28rpx; padding: 24rpx 26rpx;
+  margin-bottom: 24rpx; border: 1rpx solid rgba(163, 93, 14, 0.16);
+}
+.approval-badge { font-size: 21rpx; font-weight: 700; color: var(--warn); }
+.approval-title { display: block; font-size: 29rpx; font-weight: 700; color: var(--text); }
+.approval-detail { display: block; font-size: 23rpx; color: var(--text-2); margin-top: 6rpx; }
 .mb8 { margin-bottom: 8rpx; }
-.mt24 { margin-top: 28rpx; }
-.steps-row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 22rpx; }
-.step-item { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 8rpx; background: var(--surface); border-radius: 18rpx; padding: 14rpx 8rpx; }
-.step-num { width: 34rpx; height: 34rpx; line-height: 34rpx; text-align: center; border-radius: 50%; background: var(--accent); color: var(--accent-ink); font-size: 20rpx; font-weight: 600; }
-.step-label { font-size: 22rpx; color: var(--text-2); font-weight: 500; }
-.step-sep { color: var(--muted); font-size: 28rpx; padding: 0 8rpx; }
-.onboarding-btn { margin-top: 4rpx; }
-.search-trigger { display: flex; align-items: center; justify-content: space-between; background: var(--surface); border-radius: 26rpx; padding: 24rpx 28rpx; box-shadow: var(--shadow); margin-bottom: 22rpx; transition: transform 0.12s ease; }
-.pressed { opacity: 0.88; transform: scale(0.985); }
-.trigger-text { font-size: 27rpx; color: var(--muted); }
-.trigger-go { width: 52rpx; height: 52rpx; line-height: 52rpx; text-align: center; border-radius: 50%; background: var(--accent-soft); color: var(--accent); font-weight: 600; font-size: 26rpx; }
-.summary-strip { display: flex; align-items: center; background: var(--surface); border-radius: 26rpx; padding: 24rpx 8rpx; box-shadow: var(--shadow); margin-bottom: 34rpx; }
-.summary-item { flex: 1; text-align: center; }
-.summary-num { display: block; font-size: 38rpx; font-weight: 600; color: var(--text); line-height: 1.1; font-variant-numeric: tabular-nums; }
-.warn-num { color: var(--warn); }
-.summary-label { display: block; font-size: 21rpx; color: var(--muted); margin-top: 8rpx; }
-.summary-sep { width: 1rpx; height: 42rpx; background: var(--line); }
-.approval-card { background: var(--warn-soft); box-shadow: none; margin-bottom: 30rpx; }
-.approval-tag { font-size: 22rpx; font-weight: 600; color: var(--warn); }
-.approval-title { display: block; font-size: 30rpx; font-weight: 600; margin-top: 12rpx; color: var(--text); }
-.block { display: block; margin-top: 8rpx; }
-.btn-row { display: flex; gap: 16rpx; margin-top: 22rpx; }
+.mb10 { margin-bottom: 10rpx; }
+.mt24 { margin-top: 26rpx; }
+.btn-row { display: flex; gap: 14rpx; margin-top: 18rpx; }
 .flex1 { flex: 1; margin: 0; }
-.group-header { margin: 8rpx 6rpx 14rpx; }
-.header-links { display: flex; align-items: center; gap: 10rpx; }
-.link-sep { color: var(--muted); font-size: 22rpx; }
-.group-title { display: block; font-size: 24rpx; font-weight: 600; color: var(--muted); letter-spacing: 0.6rpx; }
-.no-margin { margin: 0; }
-.text-link { font-size: 23rpx; color: var(--accent); font-weight: 500; }
-.mod-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16rpx; margin-bottom: 28rpx; }
-.mod-card { background: var(--surface); border-radius: 26rpx; padding: 22rpx 24rpx; box-shadow: var(--shadow); transition: transform 0.12s ease; }
-.mod-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16rpx; }
-.icon-badge { width: 54rpx; height: 54rpx; border-radius: 18rpx; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
-.icon-glyph { font-size: 24rpx; font-weight: 700; }
-.mod-arrow { color: var(--muted); font-size: 32rpx; line-height: 1; }
-.mod-name { display: block; font-size: 28rpx; font-weight: 600; color: var(--text); }
-.mod-desc { display: block; font-size: 21rpx; color: var(--muted); margin-top: 6rpx; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tpl-scroll { white-space: nowrap; margin: 0 -36rpx; padding: 0 36rpx; box-sizing: border-box; }
-.tpl-track { display: inline-flex; gap: 16rpx; padding-bottom: 8rpx; }
-.tpl-card { width: 296rpx; background: var(--surface); border-radius: 24rpx; padding: 22rpx 24rpx; box-shadow: var(--shadow); white-space: normal; vertical-align: top; }
-.tpl-cat { font-size: 20rpx; font-weight: 600; color: var(--accent); background: var(--accent-soft); padding: 4rpx 12rpx; border-radius: 999rpx; }
-.tpl-mode { font-size: 20rpx; color: var(--muted); }
-.tpl-title { display: block; font-size: 27rpx; font-weight: 600; color: var(--text); margin-bottom: 6rpx; }
-.tpl-desc { display: block; font-size: 22rpx; color: var(--text-2); line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.list-row { display: flex; align-items: center; gap: 22rpx; padding: 22rpx 0; }
-.row-pressed { opacity: 0.72; }
+
+/* 分节头 */
+.sec-head { margin: 8rpx 6rpx 14rpx; }
+.sec-title { font-size: 29rpx; font-weight: 700; color: var(--text); }
+.head-links { display: flex; align-items: center; gap: 10rpx; }
+.sep-dot { color: var(--muted); }
+.text-link { font-size: 23rpx; color: var(--accent); font-weight: 600; }
+
+/* 8 宫格工具箱 */
+.tool-grid {
+  display: grid; grid-template-columns: repeat(4, 1fr); gap: 12rpx;
+  background: var(--surface); border-radius: 30rpx; padding: 22rpx 14rpx;
+  box-shadow: var(--shadow); border: 1rpx solid var(--line); margin-bottom: 26rpx;
+}
+.tool-tile { display: flex; flex-direction: column; align-items: center; padding: 8rpx 4rpx; }
+.tool-icon-box {
+  width: 80rpx; height: 80rpx; border-radius: 24rpx;
+  display: flex; align-items: center; justify-content: center; margin-bottom: 10rpx;
+}
+.tool-icon-char { font-size: 32rpx; font-weight: 800; }
+.tool-name { font-size: 23rpx; font-weight: 600; color: var(--text); }
+.tool-sub { font-size: 19rpx; color: var(--muted); margin-top: 2rpx; }
+
+/* 创作双栏大卡 */
+.banner-row { display: grid; grid-template-columns: 1fr 1fr; gap: 14rpx; margin-bottom: 22rpx; }
+.feature-card { border-radius: 28rpx; padding: 26rpx 24rpx; color: #FFFFFF; box-shadow: var(--shadow); }
+.feat-a { background: linear-gradient(135deg, #B45309 0%, #D97706 100%); }
+.feat-b { background: linear-gradient(135deg, #4338CA 0%, #2563EB 100%); }
+.feat-tag { display: inline-block; font-size: 19rpx; font-weight: 600; background: rgba(255, 255, 255, 0.22); padding: 4rpx 12rpx; border-radius: 999rpx; }
+.feat-title { display: block; font-size: 32rpx; font-weight: 800; margin-top: 14rpx; }
+.feat-desc { display: block; font-size: 21rpx; opacity: 0.88; margin-top: 6rpx; }
+
+/* 简报横幅 */
+.brief-strip {
+  display: flex; align-items: center; gap: 18rpx;
+  background: var(--surface); border-radius: 26rpx; padding: 22rpx 24rpx;
+  border: 1rpx solid var(--line); box-shadow: var(--shadow); margin-bottom: 26rpx;
+}
+.brief-icon {
+  width: 64rpx; height: 64rpx; border-radius: 20rpx;
+  background: var(--gold-soft); color: var(--gold);
+  font-size: 30rpx; font-weight: 700; display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+}
+.brief-main { flex: 1; min-width: 0; }
+.brief-title { display: block; font-size: 27rpx; font-weight: 700; color: var(--text); }
+.brief-desc { display: block; font-size: 21rpx; color: var(--muted); margin-top: 4rpx; }
+.brief-go { font-size: 22rpx; font-weight: 600; color: var(--accent); background: var(--accent-soft); padding: 10rpx 20rpx; border-radius: 999rpx; flex-shrink: 0; }
+
+/* 横滑模板 */
+.tpl-scroll { white-space: nowrap; margin: 0 -28rpx; padding: 0 28rpx; box-sizing: border-box; }
+.tpl-track { display: inline-flex; gap: 14rpx; padding: 0 28rpx 6rpx 0; }
+.tpl-card {
+  width: 288rpx; flex-shrink: 0; background: var(--surface); border-radius: 26rpx; padding: 22rpx 24rpx;
+  border: 1rpx solid var(--line); box-shadow: var(--shadow-xs); white-space: normal; vertical-align: top;
+}
+.tpl-cat { font-size: 19rpx; font-weight: 600; color: var(--accent); background: var(--accent-soft); padding: 4rpx 12rpx; border-radius: 999rpx; }
+.tpl-kind { font-size: 19rpx; color: var(--muted); }
+.tpl-title { display: block; font-size: 26rpx; font-weight: 700; color: var(--text); margin-bottom: 6rpx; }
+.tpl-desc { display: block; font-size: 21rpx; color: var(--text-2); line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+
+/* 动态列表 */
+.dyn-row { display: flex; align-items: center; gap: 16rpx; padding: 22rpx 0; }
 .row-line { border-top: 1rpx solid var(--line); }
-.row-main { flex: 1; min-width: 0; }
-.row-name { display: block; font-size: 28rpx; font-weight: 500; color: var(--text); }
-.row-desc { display: block; font-size: 22rpx; color: var(--muted); margin-top: 4rpx; }
+.dyn-badge {
+  width: 60rpx; height: 60rpx; border-radius: 18rpx;
+  background: var(--accent-soft); color: var(--accent);
+  font-size: 21rpx; font-weight: 700; display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+}
+.dyn-main { flex: 1; min-width: 0; }
+.dyn-title { display: block; font-size: 27rpx; font-weight: 600; color: var(--text); }
+.dyn-meta { display: block; font-size: 21rpx; color: var(--muted); margin-top: 4rpx; }
 .ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.state-pill { font-size: 21rpx; padding: 6rpx 16rpx; border-radius: 999rpx; flex-shrink: 0; font-weight: 500; }
+.state-pill { font-size: 20rpx; padding: 6rpx 14rpx; border-radius: 999rpx; flex-shrink: 0; font-weight: 600; }
 .state-pill.ok { background: var(--ok-soft); color: var(--ok); }
 .state-pill.bad { background: var(--danger-soft); color: var(--danger); }
 .state-pill.warn { background: var(--warn-soft); color: var(--warn); }
 .state-pill.neutral { background: var(--surface-muted); color: var(--text-2); }
-.empty-row { text-align: center; padding: 38rpx 0; }
+.empty-row { text-align: center; padding: 40rpx 0; }
 </style>

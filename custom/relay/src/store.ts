@@ -5,9 +5,12 @@ import { DatabaseSync } from 'node:sqlite'
 import { encryptSecret, hashPassword, hashToken, maskSecret, verifyPassword } from './crypto.ts'
 import {
   generatePairCode,
+  sanitizeModelOptions,
   type RelayApproval,
   type RelayArtifact,
+  type RelayConversation,
   type RelayDevice,
+  type RelayModelOption,
   type RelayTask,
   type RelayTaskEvent,
   type RelayTaskKind,
@@ -60,11 +63,25 @@ export interface RelayChatMessage {
   readonly id: number
   readonly userId: string
   readonly deviceId: string
+  readonly conversationId: string
   readonly source: 'mobile' | 'web' | 'desktop' | 'task'
   readonly role: 'user' | 'assistant' | 'system'
   readonly content: string
   readonly sessionId: string
   readonly externalId: string
+  readonly createdAt: number
+}
+
+/** 中转文件元数据（用于拍照识图、微信文件上传与签名产物访问）。 */
+export interface RelayFileRecord {
+  readonly fileId: string
+  readonly ownerUserId: string
+  readonly deviceId: string
+  readonly filename: string
+  readonly mime: string
+  readonly bytes: number
+  readonly sha256: string
+  readonly storagePath: string
   readonly createdAt: number
 }
 
@@ -105,6 +122,8 @@ export class RelayStore {
         name TEXT NOT NULL,
         platform TEXT NOT NULL DEFAULT 'windows',
         capabilities TEXT NOT NULL DEFAULT '[]',
+        models_json TEXT NOT NULL DEFAULT '[]',
+        default_model_json TEXT NOT NULL DEFAULT '',
         last_seen_at INTEGER NOT NULL,
         created_at INTEGER NOT NULL
       );
@@ -174,6 +193,7 @@ export class RelayStore {
       CREATE TABLE IF NOT EXISTS relay_tasks (
         task_id TEXT PRIMARY KEY,
         device_id TEXT NOT NULL REFERENCES relay_devices(device_id) ON DELETE CASCADE,
+        conversation_id TEXT NOT NULL DEFAULT 'default',
         kind TEXT NOT NULL,
         title TEXT NOT NULL,
         prompt TEXT NOT NULL,
@@ -215,6 +235,7 @@ export class RelayStore {
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         user_id TEXT NOT NULL DEFAULT '',
         device_id TEXT NOT NULL DEFAULT '',
+        conversation_id TEXT NOT NULL DEFAULT 'default',
         source TEXT NOT NULL DEFAULT 'mobile',
         role TEXT NOT NULL DEFAULT 'user',
         content TEXT NOT NULL,
@@ -225,8 +246,46 @@ export class RelayStore {
       CREATE INDEX IF NOT EXISTS idx_relay_chat_user ON relay_chat_messages(user_id, id DESC);
       CREATE INDEX IF NOT EXISTS idx_relay_chat_device ON relay_chat_messages(device_id, id DESC);
       CREATE UNIQUE INDEX IF NOT EXISTS idx_relay_chat_dedup ON relay_chat_messages(user_id, external_id) WHERE user_id != '' AND external_id != '';
+      CREATE TABLE IF NOT EXISTS relay_conversations (
+        conversation_id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        pinned INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_relay_conv_user ON relay_conversations(user_id, pinned DESC, updated_at DESC);
+      CREATE TABLE IF NOT EXISTS relay_files (
+        file_id TEXT PRIMARY KEY,
+        owner_user_id TEXT NOT NULL DEFAULT '',
+        device_id TEXT NOT NULL DEFAULT '',
+        filename TEXT NOT NULL,
+        mime TEXT NOT NULL,
+        bytes INTEGER NOT NULL,
+        sha256 TEXT NOT NULL,
+        storage_path TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_relay_files_owner ON relay_files(owner_user_id, created_at DESC);
     `)
     this.migrateUsers()
+    this.migrateExtensions()
+  }
+
+  /** 为旧版 relay.sqlite 平滑补齐模型清单、多话题字段。 */
+  private migrateExtensions(): void {
+    const addCol = (table: string, col: string, ddl: string) => {
+      const cols = this.db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>
+      if (!cols.some((c) => c.name === col)) {
+        this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${ddl}`)
+      }
+    }
+    addCol('relay_devices', 'models_json', "models_json TEXT NOT NULL DEFAULT '[]'")
+    addCol('relay_devices', 'default_model_json', "default_model_json TEXT NOT NULL DEFAULT ''")
+    addCol('relay_tasks', 'conversation_id', "conversation_id TEXT NOT NULL DEFAULT 'default'")
+    addCol('relay_chat_messages', 'conversation_id', "conversation_id TEXT NOT NULL DEFAULT 'default'")
+    this.db.exec('CREATE INDEX IF NOT EXISTS idx_relay_tasks_conv ON relay_tasks(conversation_id, updated_at DESC)')
+    this.db.exec('CREATE INDEX IF NOT EXISTS idx_relay_chat_conv ON relay_chat_messages(user_id, conversation_id, id DESC)')
   }
 
   /** 为旧版 relay.sqlite 平滑补齐多端统一账号字段，并确保已有库至少有一名管理员。 */
@@ -276,6 +335,8 @@ export class RelayStore {
     name: string
     platform?: RelayDevice['platform']
     capabilities?: string[]
+    models?: RelayModelOption[]
+    defaultModel?: RelayModelOption
   }): { device: RelayDevice; token: string } {
     const now = Date.now()
     const deviceId = input.deviceId?.trim() || `dev-${randomUUID().slice(0, 8)}`
@@ -286,23 +347,39 @@ export class RelayStore {
     const createdAt = existing?.created_at ?? now
     const platform = input.platform ?? 'windows'
     const capabilities = Array.isArray(input.capabilities) ? input.capabilities.slice(0, 32) : []
+    const models = sanitizeModelOptions(input.models)
+    const defaultModel = input.defaultModel ? sanitizeModelOptions([input.defaultModel])[0] : undefined
     this.db
       .prepare(`
-        INSERT INTO relay_devices (device_id, token, name, platform, capabilities, last_seen_at, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO relay_devices (device_id, token, name, platform, capabilities, models_json, default_model_json, last_seen_at, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(device_id) DO UPDATE SET
           name = excluded.name,
           platform = excluded.platform,
           capabilities = excluded.capabilities,
+          models_json = excluded.models_json,
+          default_model_json = excluded.default_model_json,
           last_seen_at = excluded.last_seen_at
       `)
-      .run(deviceId, token, input.name.trim() || '我的电脑', platform, JSON.stringify(capabilities), now, createdAt)
+      .run(
+        deviceId,
+        token,
+        input.name.trim() || '我的电脑',
+        platform,
+        JSON.stringify(capabilities),
+        JSON.stringify(models),
+        defaultModel ? JSON.stringify(defaultModel) : '',
+        now,
+        createdAt,
+      )
     return {
       device: {
         deviceId,
         name: input.name.trim() || '我的电脑',
         platform,
         capabilities,
+        models,
+        defaultModel,
         online: true,
         lastSeenAt: now,
         createdAt,
@@ -311,13 +388,34 @@ export class RelayStore {
     }
   }
 
-  /** 校验设备令牌并刷新心跳时间戳。 */
-  heartbeat(deviceId: string, token: string): RelayDevice | undefined {
+  /** 校验设备令牌并刷新心跳时间戳（可选更新能力列表与可用模型清单，绝不含密钥）。 */
+  heartbeat(
+    deviceId: string,
+    token: string,
+    meta?: { capabilities?: string[]; models?: RelayModelOption[]; defaultModel?: RelayModelOption },
+  ): RelayDevice | undefined {
     const row = this.db
       .prepare('SELECT * FROM relay_devices WHERE device_id = ? AND token = ?')
       .get(deviceId, token) as Record<string, unknown> | undefined
     if (!row) return undefined
     const now = Date.now()
+    if (meta?.models || meta?.capabilities || meta?.defaultModel) {
+      const nextCaps = Array.isArray(meta.capabilities) ? meta.capabilities.slice(0, 32) : safeJsonArray<string>(row.capabilities)
+      const nextModels = meta.models !== undefined ? sanitizeModelOptions(meta.models) : sanitizeModelOptions(safeJsonArray(row.models_json))
+      const nextDefault = meta.defaultModel !== undefined
+        ? (sanitizeModelOptions([meta.defaultModel])[0] ?? undefined)
+        : (row.default_model_json ? sanitizeModelOptions([safeJsonObject(row.default_model_json)])[0] : undefined)
+      this.db
+        .prepare('UPDATE relay_devices SET last_seen_at = ?, capabilities = ?, models_json = ?, default_model_json = ? WHERE device_id = ?')
+        .run(now, JSON.stringify(nextCaps), JSON.stringify(nextModels), nextDefault ? JSON.stringify(nextDefault) : '', deviceId)
+      return this.toDevice({
+        ...row,
+        last_seen_at: now,
+        capabilities: JSON.stringify(nextCaps),
+        models_json: JSON.stringify(nextModels),
+        default_model_json: nextDefault ? JSON.stringify(nextDefault) : '',
+      })
+    }
     this.db.prepare('UPDATE relay_devices SET last_seen_at = ? WHERE device_id = ?').run(now, deviceId)
     return this.toDevice({ ...row, last_seen_at: now })
   }
@@ -402,6 +500,7 @@ export class RelayStore {
   /** 小程序下发新任务到指定设备。 */
   createTask(input: {
     deviceId: string
+    conversationId?: string
     kind: RelayTaskKind
     title?: string
     prompt: string
@@ -409,15 +508,26 @@ export class RelayStore {
   }): RelayTask {
     const now = Date.now()
     const taskId = `task-${randomUUID().slice(0, 12)}`
+    const conversationId = input.conversationId?.trim() || 'default'
     const title = input.title?.trim() || input.prompt.trim().slice(0, 24) || input.kind
     this.db
       .prepare(`
-        INSERT INTO relay_tasks (task_id, device_id, kind, title, prompt, payload, status, result_text, error, artifacts, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, 'queued', '', '', '[]', ?, ?)
+        INSERT INTO relay_tasks (task_id, device_id, conversation_id, kind, title, prompt, payload, status, result_text, error, artifacts, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', '', '', '[]', ?, ?)
       `)
-      .run(taskId, input.deviceId, input.kind, title, input.prompt.trim(), JSON.stringify(input.payload ?? {}), now, now)
+      .run(taskId, input.deviceId, conversationId, input.kind, title, input.prompt.trim(), JSON.stringify(input.payload ?? {}), now, now)
     this.appendEvent(taskId, 'status', '任务已进入队列，等待本机设备领取')
     return this.getTask(taskId)!
+  }
+
+  /** 取消排队或执行中的任务。 */
+  cancelTask(taskId: string): RelayTask | undefined {
+    const current = this.getTask(taskId)
+    if (!current) return undefined
+    if (['succeeded', 'failed', 'canceled'].includes(current.status)) return current
+    this.updateTask(taskId, { status: 'canceled', error: current.error || '已由用户取消' })
+    this.appendEvent(taskId, 'status', '用户已取消该任务')
+    return this.getTask(taskId)
   }
 
   /** 设备拉取待执行的任务并标记为 dispatched。 */
@@ -562,6 +672,7 @@ export class RelayStore {
     return {
       taskId: String(row.task_id),
       deviceId: String(row.device_id),
+      conversationId: String(row.conversation_id ?? 'default') || 'default',
       kind: String(row.kind) as RelayTaskKind,
       title: String(row.title),
       prompt: String(row.prompt),
@@ -577,26 +688,39 @@ export class RelayStore {
   }
 
   /** 按更新时间倒序列出任务。 */
-  listTasks(deviceId?: string, limit = 30): RelayTask[] {
+  listTasks(deviceId?: string, limit = 30, conversationId?: string): RelayTask[] {
     const safeLimit = Math.min(Math.max(Math.trunc(limit), 1), 100)
-    const rows = deviceId
-      ? (this.db
-          .prepare('SELECT task_id FROM relay_tasks WHERE device_id = ? ORDER BY updated_at DESC LIMIT ?')
-          .all(deviceId, safeLimit) as Array<{ task_id: string }>)
-      : (this.db
-          .prepare('SELECT task_id FROM relay_tasks ORDER BY updated_at DESC LIMIT ?')
-          .all(safeLimit) as Array<{ task_id: string }>)
+    const conv = conversationId?.trim()
+    let rows: Array<{ task_id: string }>
+    if (deviceId && conv) {
+      rows = this.db
+        .prepare('SELECT task_id FROM relay_tasks WHERE device_id = ? AND conversation_id = ? ORDER BY updated_at DESC LIMIT ?')
+        .all(deviceId, conv, safeLimit) as Array<{ task_id: string }>
+    } else if (deviceId) {
+      rows = this.db
+        .prepare('SELECT task_id FROM relay_tasks WHERE device_id = ? ORDER BY updated_at DESC LIMIT ?')
+        .all(deviceId, safeLimit) as Array<{ task_id: string }>
+    } else {
+      rows = this.db
+        .prepare('SELECT task_id FROM relay_tasks ORDER BY updated_at DESC LIMIT ?')
+        .all(safeLimit) as Array<{ task_id: string }>
+    }
     return rows.map((row) => this.getTask(row.task_id)).filter((task): task is RelayTask => Boolean(task))
   }
 
   /** 按多台设备 ID 聚合查询任务（用于同账号跨多台电脑/云端工作区统一视图）。 */
-  listTasksForDevices(deviceIds: readonly string[], limit = 30): RelayTask[] {
+  listTasksForDevices(deviceIds: readonly string[], limit = 30, conversationId?: string): RelayTask[] {
     if (deviceIds.length === 0) return []
     const safeLimit = Math.min(Math.max(Math.trunc(limit), 1), 100)
     const placeholders = deviceIds.map(() => '?').join(',')
-    const rows = this.db
-      .prepare(`SELECT task_id FROM relay_tasks WHERE device_id IN (${placeholders}) ORDER BY updated_at DESC LIMIT ?`)
-      .all(...deviceIds, safeLimit) as Array<{ task_id: string }>
+    const conv = conversationId?.trim()
+    const rows = conv
+      ? (this.db
+          .prepare(`SELECT task_id FROM relay_tasks WHERE device_id IN (${placeholders}) AND conversation_id = ? ORDER BY updated_at DESC LIMIT ?`)
+          .all(...deviceIds, conv, safeLimit) as Array<{ task_id: string }>)
+      : (this.db
+          .prepare(`SELECT task_id FROM relay_tasks WHERE device_id IN (${placeholders}) ORDER BY updated_at DESC LIMIT ?`)
+          .all(...deviceIds, safeLimit) as Array<{ task_id: string }>)
     return rows.map((row) => this.getTask(row.task_id)).filter((task): task is RelayTask => Boolean(task))
   }
 
@@ -616,11 +740,16 @@ export class RelayStore {
 
   private toDevice(row: Record<string, unknown>): RelayDevice {
     const lastSeenAt = Number(row.last_seen_at)
+    const models = sanitizeModelOptions(safeJsonArray(row.models_json))
+    const rawDefault = String(row.default_model_json ?? '').trim()
+    const defaultModel = rawDefault ? sanitizeModelOptions([safeJsonObject(rawDefault)])[0] : undefined
     return {
       deviceId: String(row.device_id),
       name: String(row.name),
       platform: (String(row.platform) || 'windows') as RelayDevice['platform'],
       capabilities: safeJsonArray<string>(row.capabilities),
+      models,
+      defaultModel,
       online: Date.now() - lastSeenAt < DEVICE_ONLINE_TTL_MS,
       lastSeenAt,
       createdAt: Number(row.created_at),
@@ -932,6 +1061,7 @@ export class RelayStore {
       id: Number(row.id),
       userId: String(row.user_id),
       deviceId: String(row.device_id),
+      conversationId: String(row.conversation_id ?? 'default') || 'default',
       source: (String(row.source) || 'mobile') as RelayChatMessage['source'],
       role: (String(row.role) || 'user') as RelayChatMessage['role'],
       content: String(row.content),
@@ -945,6 +1075,7 @@ export class RelayStore {
   appendChatMessage(input: {
     userId?: string
     deviceId?: string
+    conversationId?: string
     source: RelayChatMessage['source']
     role: RelayChatMessage['role']
     content: string
@@ -954,6 +1085,7 @@ export class RelayStore {
   }): RelayChatMessage {
     const userId = (input.userId ?? '').trim()
     const deviceId = (input.deviceId ?? '').trim()
+    const conversationId = (input.conversationId ?? 'default').trim() || 'default'
     const externalId = (input.externalId ?? '').trim()
     const content = input.content.trim()
     if (!content) throw new Error('消息内容不能为空')
@@ -966,10 +1098,15 @@ export class RelayStore {
     const createdAt = input.createdAt ?? Date.now()
     const result = this.db
       .prepare(
-        `INSERT INTO relay_chat_messages (user_id, device_id, source, role, content, session_id, external_id, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO relay_chat_messages (user_id, device_id, conversation_id, source, role, content, session_id, external_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(userId, deviceId, input.source, input.role, content.slice(0, 8000), (input.sessionId ?? '').trim(), externalId, createdAt)
+      .run(userId, deviceId, conversationId, input.source, input.role, content.slice(0, 8000), (input.sessionId ?? '').trim(), externalId, createdAt)
+    if (userId) {
+      this.db
+        .prepare('UPDATE relay_conversations SET updated_at = ? WHERE conversation_id = ? AND user_id = ?')
+        .run(createdAt, conversationId, userId)
+    }
     const row = this.db
       .prepare('SELECT * FROM relay_chat_messages WHERE id = ?')
       .get(Number(result.lastInsertRowid)) as Record<string, unknown>
@@ -977,10 +1114,21 @@ export class RelayStore {
   }
 
   /** 按账号或设备查询跨端聊天记录（按时间正序返回最新 limit 条）。 */
-  listChatMessages(opts: { userId?: string; deviceId?: string; limit?: number; afterId?: number }): RelayChatMessage[] {
+  listChatMessages(opts: { userId?: string; deviceId?: string; conversationId?: string; limit?: number; afterId?: number }): RelayChatMessage[] {
     const safeLimit = Math.max(1, Math.min(200, Math.trunc(opts.limit ?? 60)))
     const afterId = Math.max(0, Math.trunc(opts.afterId ?? 0))
+    const conv = opts.conversationId?.trim()
     if (opts.userId) {
+      if (conv) {
+        const rows = afterId > 0
+          ? (this.db
+              .prepare('SELECT * FROM relay_chat_messages WHERE user_id = ? AND conversation_id = ? AND id > ? ORDER BY id ASC LIMIT ?')
+              .all(opts.userId, conv, afterId, safeLimit) as Array<Record<string, unknown>>)
+          : (this.db
+              .prepare('SELECT * FROM (SELECT * FROM relay_chat_messages WHERE user_id = ? AND conversation_id = ? ORDER BY id DESC LIMIT ?) ORDER BY id ASC')
+              .all(opts.userId, conv, safeLimit) as Array<Record<string, unknown>>)
+        return rows.map((r) => this.toChatMessage(r))
+      }
       const rows = afterId > 0
         ? (this.db
             .prepare('SELECT * FROM relay_chat_messages WHERE user_id = ? AND id > ? ORDER BY id ASC LIMIT ?')
@@ -991,6 +1139,16 @@ export class RelayStore {
       return rows.map((r) => this.toChatMessage(r))
     }
     if (opts.deviceId) {
+      if (conv) {
+        const rows = afterId > 0
+          ? (this.db
+              .prepare('SELECT * FROM relay_chat_messages WHERE device_id = ? AND conversation_id = ? AND id > ? ORDER BY id ASC LIMIT ?')
+              .all(opts.deviceId, conv, afterId, safeLimit) as Array<Record<string, unknown>>)
+          : (this.db
+              .prepare('SELECT * FROM (SELECT * FROM relay_chat_messages WHERE device_id = ? AND conversation_id = ? ORDER BY id DESC LIMIT ?) ORDER BY id ASC')
+              .all(opts.deviceId, conv, safeLimit) as Array<Record<string, unknown>>)
+        return rows.map((r) => this.toChatMessage(r))
+      }
       const rows = afterId > 0
         ? (this.db
             .prepare('SELECT * FROM relay_chat_messages WHERE device_id = ? AND id > ? ORDER BY id ASC LIMIT ?')
@@ -1001,6 +1159,198 @@ export class RelayStore {
       return rows.map((r) => this.toChatMessage(r))
     }
     return []
+  }
+
+  // ========== 多话题管理 ==========
+
+  ensureDefaultConversation(userId: string): RelayConversation {
+    const existing = this.db
+      .prepare('SELECT * FROM relay_conversations WHERE conversation_id = ? AND user_id = ?')
+      .get('default', userId) as Record<string, unknown> | undefined
+    if (existing) {
+      return {
+        conversationId: String(existing.conversation_id),
+        userId: String(existing.user_id),
+        title: String(existing.title),
+        pinned: Number(existing.pinned) === 1,
+        createdAt: Number(existing.created_at),
+        updatedAt: Number(existing.updated_at),
+      }
+    }
+    const now = Date.now()
+    // 使用用户专属默认ID或在旧记录上统一用 'default'
+    this.db
+      .prepare('INSERT OR IGNORE INTO relay_conversations (conversation_id, user_id, title, pinned, created_at, updated_at) VALUES (?, ?, ?, 0, ?, ?)')
+      .run('default', userId, '默认对话', now, now)
+    return { conversationId: 'default', userId, title: '默认对话', pinned: false, createdAt: now, updatedAt: now }
+  }
+
+  listConversations(userId: string): RelayConversation[] {
+    const rows = this.db
+      .prepare('SELECT * FROM relay_conversations WHERE user_id = ? ORDER BY pinned DESC, updated_at DESC')
+      .all(userId) as Array<Record<string, unknown>>
+    const mapped = rows.map((r) => ({
+      conversationId: String(r.conversation_id),
+      userId: String(r.user_id),
+      title: String(r.title),
+      pinned: Number(r.pinned) === 1,
+      createdAt: Number(r.created_at),
+      updatedAt: Number(r.updated_at),
+    }))
+    if (!mapped.some((c) => c.conversationId === 'default')) {
+      return [{ conversationId: 'default', userId, title: '默认对话', pinned: false, createdAt: Date.now(), updatedAt: Date.now() }, ...mapped]
+    }
+    return mapped
+  }
+
+  createConversation(userId: string, title?: string): RelayConversation {
+    const now = Date.now()
+    const conversationId = `conv-${randomUUID().slice(0, 10)}`
+    const cleanTitle = (title ?? '').trim().slice(0, 40) || '新话题'
+    this.db
+      .prepare('INSERT INTO relay_conversations (conversation_id, user_id, title, pinned, created_at, updated_at) VALUES (?, ?, ?, 0, ?, ?)')
+      .run(conversationId, userId, cleanTitle, now, now)
+    return { conversationId, userId, title: cleanTitle, pinned: false, createdAt: now, updatedAt: now }
+  }
+
+  updateConversation(userId: string, conversationId: string, patch: { title?: string; pinned?: boolean }): RelayConversation | undefined {
+    const row = this.db
+      .prepare('SELECT * FROM relay_conversations WHERE conversation_id = ? AND user_id = ?')
+      .get(conversationId, userId) as Record<string, unknown> | undefined
+    if (!row) return undefined
+    const title = patch.title !== undefined ? (patch.title.trim().slice(0, 40) || String(row.title)) : String(row.title)
+    const pinned = patch.pinned !== undefined ? (patch.pinned ? 1 : 0) : Number(row.pinned)
+    const updatedAt = Date.now()
+    this.db
+      .prepare('UPDATE relay_conversations SET title = ?, pinned = ?, updated_at = ? WHERE conversation_id = ? AND user_id = ?')
+      .run(title, pinned, updatedAt, conversationId, userId)
+    return {
+      conversationId,
+      userId,
+      title,
+      pinned: pinned === 1,
+      createdAt: Number(row.created_at),
+      updatedAt,
+    }
+  }
+
+  deleteConversation(userId: string, conversationId: string): boolean {
+    if (conversationId === 'default') return false
+    const devices = this.listUserDevices(userId).map((d) => d.deviceId)
+    this.db.prepare('DELETE FROM relay_chat_messages WHERE user_id = ? AND conversation_id = ?').run(userId, conversationId)
+    if (devices.length > 0) {
+      const ph = devices.map(() => '?').join(',')
+      this.db.prepare(`DELETE FROM relay_tasks WHERE conversation_id = ? AND device_id IN (${ph})`).run(conversationId, ...devices)
+    }
+    const res = this.db.prepare('DELETE FROM relay_conversations WHERE conversation_id = ? AND user_id = ?').run(conversationId, userId)
+    return Number(res.changes) > 0
+  }
+
+  // ========== 账号安全：修改密码（自动吊销全端会话） ==========
+
+  changeUserPassword(userId: string, oldPassword: string, newPassword: string): boolean {
+    const row = this.db
+      .prepare('SELECT password_hash, disabled FROM relay_users WHERE user_id = ?')
+      .get(userId) as { password_hash: string; disabled: number } | undefined
+    if (!row || Number(row.disabled) === 1) return false
+    if (!verifyPassword(oldPassword, String(row.password_hash))) return false
+    const nextHash = hashPassword(newPassword)
+    this.db.prepare('UPDATE relay_users SET password_hash = ?, updated_at = ? WHERE user_id = ?').run(nextHash, Date.now(), userId)
+    this.revokeAllUserSessions(userId)
+    return true
+  }
+
+  // ========== 每日简报统计 ==========
+
+  getUserBriefing(userId: string): {
+    devicesTotal: number
+    devicesOnline: number
+    conversationsCount: number
+    tasksToday: number
+    tasksWeek: number
+    succeededWeek: number
+    failedWeek: number
+    memoriesCount: number
+    byKind: Record<string, number>
+  } {
+    const devices = this.listUserDevices(userId)
+    const deviceIds = devices.map((d) => d.deviceId)
+    const dayAgo = Date.now() - 86_400_000
+    const weekAgo = Date.now() - 7 * 86_400_000
+    let tasksToday = 0
+    let tasksWeek = 0
+    let succeededWeek = 0
+    let failedWeek = 0
+    let memoriesCount = 0
+    const byKind: Record<string, number> = {}
+    if (deviceIds.length > 0) {
+      const ph = deviceIds.map(() => '?').join(',')
+      const rows = this.db
+        .prepare(`SELECT kind, status, created_at FROM relay_tasks WHERE device_id IN (${ph}) AND created_at >= ?`)
+        .all(...deviceIds, weekAgo) as Array<{ kind: string; status: string; created_at: number }>
+      for (const r of rows) {
+        tasksWeek += 1
+        if (Number(r.created_at) >= dayAgo) tasksToday += 1
+        if (r.status === 'succeeded') succeededWeek += 1
+        if (r.status === 'failed') failedWeek += 1
+        byKind[r.kind] = (byKind[r.kind] ?? 0) + 1
+      }
+      const memRow = this.db
+        .prepare(`SELECT COUNT(*) AS c FROM relay_memories WHERE device_id IN (${ph}) AND deleted = 0`)
+        .get(...deviceIds) as { c: number }
+      memoriesCount = Number(memRow.c) || 0
+    }
+    const convCount = this.listConversations(userId).length
+    return {
+      devicesTotal: devices.length,
+      devicesOnline: devices.filter((d) => d.online).length,
+      conversationsCount: convCount,
+      tasksToday,
+      tasksWeek,
+      succeededWeek,
+      failedWeek,
+      memoriesCount,
+      byKind,
+    }
+  }
+
+  // ========== 中转文件元信息（配合 HMAC 短时签名 URL） ==========
+
+  saveFileRecord(record: RelayFileRecord): void {
+    this.db
+      .prepare(
+        `INSERT INTO relay_files (file_id, owner_user_id, device_id, filename, mime, bytes, sha256, storage_path, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        record.fileId,
+        record.ownerUserId,
+        record.deviceId,
+        record.filename,
+        record.mime,
+        record.bytes,
+        record.sha256,
+        record.storagePath,
+        record.createdAt,
+      )
+  }
+
+  getFileRecord(fileId: string): RelayFileRecord | undefined {
+    const row = this.db
+      .prepare('SELECT * FROM relay_files WHERE file_id = ?')
+      .get(fileId) as Record<string, unknown> | undefined
+    if (!row) return undefined
+    return {
+      fileId: String(row.file_id),
+      ownerUserId: String(row.owner_user_id),
+      deviceId: String(row.device_id),
+      filename: String(row.filename),
+      mime: String(row.mime),
+      bytes: Number(row.bytes),
+      sha256: String(row.sha256),
+      storagePath: String(row.storage_path),
+      createdAt: Number(row.created_at),
+    }
   }
 
   logAudit(entry: { actorType: string; actorId: string; action: string; target?: string; detail?: string }): void {

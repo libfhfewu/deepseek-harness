@@ -1,5 +1,5 @@
 <template>
-  <view :class="['shell page', theme === 'dark' ? 'theme-dark' : '']">
+  <view :class="['shell page', themeCls]">
     <!-- 顶部说明卡 -->
     <view class="paper-card intro-card">
       <text class="intro-title">WuLi 移动协同工作台</text>
@@ -52,8 +52,8 @@
 
 <script setup lang="ts">
 import { onShow } from '@dcloudio/uni-app'
-import { ref } from 'vue'
-import { getTheme, type MobileTheme } from '../../utils/theme'
+import { computed, ref } from 'vue'
+import { getTheme, themeClass, type MobileTheme } from '../../utils/theme'
 
 const steps = [
   { title: '登录统一账号', desc: '打开小程序直接输入与网页版 / 桌面端相同的账号密码，自动连通名下所有工作区，无需配对码。' },
@@ -93,6 +93,7 @@ const faqs = [
 ]
 
 const theme = ref<MobileTheme>('light')
+const themeCls = computed(() => themeClass(theme.value))
 const openFaq = ref<number>(0)
 
 function toggleFaq(idx: number) {
