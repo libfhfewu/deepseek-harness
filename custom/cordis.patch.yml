@@ -121,13 +121,14 @@
       config:
         dbPath: '__REPO_ROOT__/custom/.dsh-dev/canvas/canvas.sqlite'
 
-    # 10. 跨端联动 Bridge 插件（未设置 RELAY_URL 时静默待机；腾讯云 Docker 默认连接 http://relay:3090）
+    # 10. 跨端联动 Bridge 插件（未设置 RELAY_URL 时静默待机；腾讯云 Docker 默认通过集群密钥自动对接）
     - id: custom-bridge
       name: '__REPO_ROOT__/custom/plugins/bridge/src/index.ts'
       config:
         relayUrl: !!js process.env.RELAY_URL || ''
         deviceName: !!js process.env.BRIDGE_DEVICE_NAME || 'WuLi 云端工作站'
         ownerUsername: !!js process.env.RELAY_OWNER_USERNAME || ''
+        clusterSecret: !!js process.env.RELAY_CLUSTER_SECRET || ''
         statePath: '__REPO_ROOT__/custom/.dsh-dev/bridge/identity.json'
 
     # 11. 双时序与情景记忆插件（4 个 mem_* 工具 + 可选 agent/pre-step 自动注入，与 /rsi 共享数据库）

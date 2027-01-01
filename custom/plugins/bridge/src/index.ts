@@ -21,6 +21,8 @@ export interface BridgeConfig {
   pollIntervalMs?: number
   /** 启动时自动将本设备归属到该用户名（同账号登录即直连，免手输配对码）。 */
   ownerUsername?: string
+  /** 与同集群 Relay 共享的内网密钥；配置后该云端工作站自动对所有已登录用户默认可用。 */
+  clusterSecret?: string
 }
 
 interface PersistedIdentity {
@@ -105,6 +107,7 @@ export class BridgeService extends Service<BridgeConfig> {
   private readonly statePath?: string
   private readonly pollIntervalMs: number
   private readonly ownerUsername?: string
+  private readonly clusterSecret?: string
   private readonly boundUserIds = new Set<string>()
   private identity?: PersistedIdentity
   private connected = false
@@ -157,6 +160,7 @@ export class BridgeService extends Service<BridgeConfig> {
     this.statePath = config.statePath?.trim() || undefined
     this.pollIntervalMs = Math.max(1000, Math.trunc(config.pollIntervalMs ?? 5000))
     this.ownerUsername = config.ownerUsername?.trim().toLowerCase() || undefined
+    this.clusterSecret = config.clusterSecret?.trim() || undefined
     this.identity = this.loadIdentity()
 
     ctx.inject(['modelController', 'llm'], (host) => {
@@ -403,7 +407,10 @@ export class BridgeService extends Service<BridgeConfig> {
     if (this.identity?.deviceId && this.identity?.token) return
     const res = await fetch(`${this.relayUrl}/api/devices/register`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(this.clusterSecret ? { 'X-Cluster-Secret': this.clusterSecret } : {}),
+      },
       body: JSON.stringify({
         deviceId: this.identity?.deviceId,
         name: this.deviceName,
@@ -422,6 +429,20 @@ export class BridgeService extends Service<BridgeConfig> {
         // 账号尚未初始化时静默忽略，后续浏览器登录或心跳会再触发自动绑定。
       })
     }
+  }
+
+  /** 本地电脑/桌面端直接凭同一账号密码自动挂载到该账号名下（彻底替代 6 位配对码）。 */
+  async loginBind(username: string, password: string): Promise<{ ok: boolean; userId: string; username: string; deviceId: string }> {
+    if (!this.relayUrl) throw new Error('尚未配置 relayUrl')
+    await this.ensureRegistered()
+    if (!this.identity) throw new Error('设备尚未注册成功')
+    const data = (await this.post('/api/devices/login-bind', {
+      deviceId: this.identity.deviceId,
+      username,
+      password,
+    })) as { ok: boolean; userId: string; username: string; deviceId: string }
+    if (data.userId) this.boundUserIds.add(data.userId)
+    return data
   }
 
   /** 将当前设备自动归属给指定账号（登录同一账号即直连，无需手输 6 位配对码）。 */
@@ -990,6 +1011,7 @@ export class BridgeService extends Service<BridgeConfig> {
       headers: {
         'Content-Type': 'application/json',
         ...(this.identity?.token ? { 'X-Device-Token': this.identity.token } : {}),
+        ...(this.clusterSecret ? { 'X-Cluster-Secret': this.clusterSecret } : {}),
       },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(timeoutMs),
@@ -1012,6 +1034,15 @@ export class BridgeService extends Service<BridgeConfig> {
       }
       if (pathname === '/bridge-api/pair' && method === 'POST') {
         return sendJson(res, 200, await this.createPairCode())
+      }
+      if (pathname === '/bridge-api/login-bind' && method === 'POST') {
+        const chunks: Buffer[] = []
+        for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as Record<string, unknown>
+        const username = typeof body.username === 'string' ? body.username.trim() : ''
+        const password = typeof body.password === 'string' ? body.password : ''
+        if (!username || !password) return sendJson(res, 400, { error: '请填写用户名与密码' })
+        return sendJson(res, 200, await this.loginBind(username, password))
       }
       if (pathname === '/bridge-api/bind-current-user' && method === 'POST') {
         const userId = typeof req.headers['x-wuli-user-id'] === 'string' ? req.headers['x-wuli-user-id'].trim() : ''

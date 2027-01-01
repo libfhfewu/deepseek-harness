@@ -488,3 +488,124 @@ test('Relay 中转文件过期自动清理：保留新文件、安全删除无�
   assert.equal(store.getFileRecord('fil-old'), undefined)
   assert.ok(store.getFileRecord('fil-shared-new'))
 })
+
+test('零配置默认对接：同集群云端工作站开机自动可用、多账号共享强隔离与账号直登设备管理', async (t) => {
+  const prevSecret = process.env.RELAY_CLUSTER_SECRET
+  process.env.RELAY_CLUSTER_SECRET = 'test-cluster-secret-2027'
+  const root = mkdtempSync(join(tmpdir(), 'wuli-relay-auto-attach-'))
+  const { server, store } = await startRelayServer({ dbPath: join(root, 'relay.sqlite'), host: '127.0.0.1', port: 0 })
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+
+  t.after(async () => {
+    if (prevSecret === undefined) delete process.env.RELAY_CLUSTER_SECRET
+    else process.env.RELAY_CLUSTER_SECRET = prevSecret
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+    store.close()
+    rmSync(root, { recursive: true, force: true })
+  })
+
+  // 1. 陌生设备未带正确集群密钥，绝不能标记为 shared
+  const rogue = await fetch(`${baseUrl}/api/devices/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Cluster-Secret': 'wrong-secret' },
+    body: JSON.stringify({ name: 'Rogue-PC', platform: 'linux', capabilities: ['agent'] }),
+  }).then((r) => r.json() as Promise<{ device: { deviceId: string; shared?: boolean }; token: string }>)
+  assert.equal(rogue.device.shared, false)
+
+  // 2. 同集群云端工作站携带 X-Cluster-Secret 上线，自动标记为 shared=true
+  const cloud = await fetch(`${baseUrl}/api/devices/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Cluster-Secret': 'test-cluster-secret-2027' },
+    body: JSON.stringify({ name: 'WuLi 云端工作站', platform: 'linux', capabilities: ['agent', 'studio'] }),
+  }).then((r) => r.json() as Promise<{ device: { deviceId: string; shared?: boolean }; token: string }>)
+  assert.equal(cloud.device.shared, true)
+
+  // 3. 新账号 Alice 与 Bob 注册后，不配对、不扫码、不开网页端，直接发现并连通云端工作站
+  const alice = await fetch(`${baseUrl}/api/auth/register`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'auto_alice', password: 'password123' }),
+  }).then((r) => r.json() as Promise<{ user: { userId: string }; accessToken: string }>)
+  const bob = await fetch(`${baseUrl}/api/auth/register`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'auto_bob', password: 'password456' }),
+  }).then((r) => r.json() as Promise<{ user: { userId: string }; accessToken: string }>)
+
+  const aliceDevs = await fetch(`${baseUrl}/api/devices`, {
+    headers: { Authorization: `Bearer ${alice.accessToken}` },
+  }).then((r) => r.json() as Promise<{ items: Array<{ deviceId: string; shared?: boolean }> }>)
+  assert.equal(aliceDevs.items.length, 1)
+  assert.equal(aliceDevs.items[0].deviceId, cloud.device.deviceId)
+  assert.equal(aliceDevs.items[0].shared, true)
+
+  // 4. 多账号共用同一云端工作站时，任务、详情、取消与回写聊天记录均严格按 ownerUserId 隔离
+  const aliceTask = await fetch(`${baseUrl}/api/tasks`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${alice.accessToken}` },
+    body: JSON.stringify({ kind: 'agent', prompt: 'Alice 的私密问题' }),
+  }).then((r) => r.json() as Promise<{ task: { taskId: string; deviceId: string } }>)
+  assert.equal(aliceTask.task.deviceId, cloud.device.deviceId)
+
+  const bobTasks = await fetch(`${baseUrl}/api/tasks`, {
+    headers: { Authorization: `Bearer ${bob.accessToken}` },
+  }).then((r) => r.json() as Promise<{ items: Array<unknown> }>)
+  assert.equal(bobTasks.items.length, 0)
+
+  assert.equal(
+    (await fetch(`${baseUrl}/api/tasks/detail?taskId=${aliceTask.task.taskId}`, {
+      headers: { Authorization: `Bearer ${bob.accessToken}` },
+    })).status,
+    403,
+  )
+  assert.equal(
+    (await fetch(`${baseUrl}/api/tasks/cancel`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${bob.accessToken}` },
+      body: JSON.stringify({ taskId: aliceTask.task.taskId }),
+    })).status,
+    403,
+  )
+
+  await fetch(`${baseUrl}/api/tasks/report`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Device-Token': cloud.token },
+    body: JSON.stringify({ deviceId: cloud.device.deviceId, taskId: aliceTask.task.taskId, status: 'succeeded', resultText: '仅 Alice 可见回复' }),
+  })
+  const bobChats = await fetch(`${baseUrl}/api/chat/messages`, {
+    headers: { Authorization: `Bearer ${bob.accessToken}` },
+  }).then((r) => r.json() as Promise<{ items: Array<unknown> }>)
+  assert.equal(bobChats.items.length, 0)
+
+  // 5. 本地个人电脑用账号密码直接绑定（替代 6 位配对码）+ 重命名 + 移除私人设备（共享设备禁止移除）
+  const bindRes = await fetch(`${baseUrl}/api/devices/login-bind`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Device-Token': rogue.token },
+    body: JSON.stringify({ deviceId: rogue.device.deviceId, username: 'auto_bob', password: 'password456' }),
+  })
+  assert.equal(bindRes.status, 200)
+
+  const renamed = await fetch(`${baseUrl}/api/devices/rename`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${bob.accessToken}` },
+    body: JSON.stringify({ deviceId: rogue.device.deviceId, name: 'Bob 的笔记本' }),
+  }).then((r) => r.json() as Promise<{ device: { name: string } }>)
+  assert.equal(renamed.device.name, 'Bob 的笔记本')
+
+  // 云端默认工作站不可被普通用户移除
+  assert.equal(
+    (await fetch(`${baseUrl}/api/devices/remove`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${bob.accessToken}` },
+      body: JSON.stringify({ deviceId: cloud.device.deviceId }),
+    })).status,
+    400,
+  )
+  // 个人设备可正常移除
+  assert.equal(
+    (await fetch(`${baseUrl}/api/devices/remove`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${bob.accessToken}` },
+      body: JSON.stringify({ deviceId: rogue.device.deviceId }),
+    })).status,
+    200,
+  )
+})

@@ -282,9 +282,12 @@ export class RelayStore {
     }
     addCol('relay_devices', 'models_json', "models_json TEXT NOT NULL DEFAULT '[]'")
     addCol('relay_devices', 'default_model_json', "default_model_json TEXT NOT NULL DEFAULT ''")
+    addCol('relay_devices', 'is_shared', 'is_shared INTEGER NOT NULL DEFAULT 0')
     addCol('relay_tasks', 'conversation_id', "conversation_id TEXT NOT NULL DEFAULT 'default'")
+    addCol('relay_tasks', 'owner_user_id', "owner_user_id TEXT NOT NULL DEFAULT ''")
     addCol('relay_chat_messages', 'conversation_id', "conversation_id TEXT NOT NULL DEFAULT 'default'")
     this.db.exec('CREATE INDEX IF NOT EXISTS idx_relay_tasks_conv ON relay_tasks(conversation_id, updated_at DESC)')
+    this.db.exec('CREATE INDEX IF NOT EXISTS idx_relay_tasks_owner ON relay_tasks(owner_user_id, updated_at DESC)')
     this.db.exec('CREATE INDEX IF NOT EXISTS idx_relay_chat_conv ON relay_chat_messages(user_id, conversation_id, id DESC)')
   }
 
@@ -329,7 +332,7 @@ export class RelayStore {
     }
   }
 
-  /** 注册或刷新桌面端设备，返回设备信息与专属令牌（仅在首次注册时签发）。 */
+  /** 注册或刷新桌面端/云端工作站设备，返回设备信息与专属令牌（仅在首次注册时签发）。 */
   registerDevice(input: {
     deviceId?: string
     name: string
@@ -337,28 +340,31 @@ export class RelayStore {
     capabilities?: string[]
     models?: RelayModelOption[]
     defaultModel?: RelayModelOption
+    shared?: boolean
   }): { device: RelayDevice; token: string } {
     const now = Date.now()
     const deviceId = input.deviceId?.trim() || `dev-${randomUUID().slice(0, 8)}`
     const existing = this.db
-      .prepare('SELECT token, created_at FROM relay_devices WHERE device_id = ?')
-      .get(deviceId) as { token: string; created_at: number } | undefined
+      .prepare('SELECT token, created_at, is_shared FROM relay_devices WHERE device_id = ?')
+      .get(deviceId) as { token: string; created_at: number; is_shared?: number } | undefined
     const token = existing?.token ?? randomBytes(18).toString('hex')
     const createdAt = existing?.created_at ?? now
     const platform = input.platform ?? 'windows'
     const capabilities = Array.isArray(input.capabilities) ? input.capabilities.slice(0, 32) : []
     const models = sanitizeModelOptions(input.models)
     const defaultModel = input.defaultModel ? sanitizeModelOptions([input.defaultModel])[0] : undefined
+    const isShared = input.shared === true ? 1 : (input.shared === false ? 0 : Number(existing?.is_shared ?? 0))
     this.db
       .prepare(`
-        INSERT INTO relay_devices (device_id, token, name, platform, capabilities, models_json, default_model_json, last_seen_at, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO relay_devices (device_id, token, name, platform, capabilities, models_json, default_model_json, is_shared, last_seen_at, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(device_id) DO UPDATE SET
           name = excluded.name,
           platform = excluded.platform,
           capabilities = excluded.capabilities,
           models_json = excluded.models_json,
           default_model_json = excluded.default_model_json,
+          is_shared = excluded.is_shared,
           last_seen_at = excluded.last_seen_at
       `)
       .run(
@@ -369,6 +375,7 @@ export class RelayStore {
         JSON.stringify(capabilities),
         JSON.stringify(models),
         defaultModel ? JSON.stringify(defaultModel) : '',
+        isShared,
         now,
         createdAt,
       )
@@ -380,6 +387,7 @@ export class RelayStore {
         capabilities,
         models,
         defaultModel,
+        shared: isShared === 1,
         online: true,
         lastSeenAt: now,
         createdAt,
@@ -388,32 +396,34 @@ export class RelayStore {
     }
   }
 
-  /** 校验设备令牌并刷新心跳时间戳（可选更新能力列表与可用模型清单，绝不含密钥）。 */
+  /** 校验设备令牌并刷新心跳时间戳（可选更新能力列表、可用模型清单与集群共享标记，绝不含密钥）。 */
   heartbeat(
     deviceId: string,
     token: string,
-    meta?: { capabilities?: string[]; models?: RelayModelOption[]; defaultModel?: RelayModelOption },
+    meta?: { capabilities?: string[]; models?: RelayModelOption[]; defaultModel?: RelayModelOption; shared?: boolean },
   ): RelayDevice | undefined {
     const row = this.db
       .prepare('SELECT * FROM relay_devices WHERE device_id = ? AND token = ?')
       .get(deviceId, token) as Record<string, unknown> | undefined
     if (!row) return undefined
     const now = Date.now()
-    if (meta?.models || meta?.capabilities || meta?.defaultModel) {
+    if (meta?.models !== undefined || meta?.capabilities !== undefined || meta?.defaultModel !== undefined || meta?.shared !== undefined) {
       const nextCaps = Array.isArray(meta.capabilities) ? meta.capabilities.slice(0, 32) : safeJsonArray<string>(row.capabilities)
       const nextModels = meta.models !== undefined ? sanitizeModelOptions(meta.models) : sanitizeModelOptions(safeJsonArray(row.models_json))
       const nextDefault = meta.defaultModel !== undefined
         ? (sanitizeModelOptions([meta.defaultModel])[0] ?? undefined)
         : (row.default_model_json ? sanitizeModelOptions([safeJsonObject(row.default_model_json)])[0] : undefined)
+      const nextShared = meta.shared !== undefined ? (meta.shared ? 1 : 0) : Number(row.is_shared ?? 0)
       this.db
-        .prepare('UPDATE relay_devices SET last_seen_at = ?, capabilities = ?, models_json = ?, default_model_json = ? WHERE device_id = ?')
-        .run(now, JSON.stringify(nextCaps), JSON.stringify(nextModels), nextDefault ? JSON.stringify(nextDefault) : '', deviceId)
+        .prepare('UPDATE relay_devices SET last_seen_at = ?, capabilities = ?, models_json = ?, default_model_json = ?, is_shared = ? WHERE device_id = ?')
+        .run(now, JSON.stringify(nextCaps), JSON.stringify(nextModels), nextDefault ? JSON.stringify(nextDefault) : '', nextShared, deviceId)
       return this.toDevice({
         ...row,
         last_seen_at: now,
         capabilities: JSON.stringify(nextCaps),
         models_json: JSON.stringify(nextModels),
         default_model_json: nextDefault ? JSON.stringify(nextDefault) : '',
+        is_shared: nextShared,
       })
     }
     this.db.prepare('UPDATE relay_devices SET last_seen_at = ? WHERE device_id = ?').run(now, deviceId)
@@ -500,6 +510,7 @@ export class RelayStore {
   /** 小程序下发新任务到指定设备。 */
   createTask(input: {
     deviceId: string
+    ownerUserId?: string
     conversationId?: string
     kind: RelayTaskKind
     title?: string
@@ -508,15 +519,16 @@ export class RelayStore {
   }): RelayTask {
     const now = Date.now()
     const taskId = `task-${randomUUID().slice(0, 12)}`
+    const ownerUserId = input.ownerUserId?.trim() || ''
     const conversationId = input.conversationId?.trim() || 'default'
     const title = input.title?.trim() || input.prompt.trim().slice(0, 24) || input.kind
     this.db
       .prepare(`
-        INSERT INTO relay_tasks (task_id, device_id, conversation_id, kind, title, prompt, payload, status, result_text, error, artifacts, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', '', '', '[]', ?, ?)
+        INSERT INTO relay_tasks (task_id, device_id, owner_user_id, conversation_id, kind, title, prompt, payload, status, result_text, error, artifacts, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', '', '', '[]', ?, ?)
       `)
-      .run(taskId, input.deviceId, conversationId, input.kind, title, input.prompt.trim(), JSON.stringify(input.payload ?? {}), now, now)
-    this.appendEvent(taskId, 'status', '任务已进入队列，等待本机设备领取')
+      .run(taskId, input.deviceId, ownerUserId, conversationId, input.kind, title, input.prompt.trim(), JSON.stringify(input.payload ?? {}), now, now)
+    this.appendEvent(taskId, 'status', '任务已进入队列，等待工作区领取')
     return this.getTask(taskId)!
   }
 
@@ -672,6 +684,7 @@ export class RelayStore {
     return {
       taskId: String(row.task_id),
       deviceId: String(row.device_id),
+      ownerUserId: String(row.owner_user_id ?? '') || undefined,
       conversationId: String(row.conversation_id ?? 'default') || 'default',
       kind: String(row.kind) as RelayTaskKind,
       title: String(row.title),
@@ -687,40 +700,54 @@ export class RelayStore {
     }
   }
 
-  /** 按更新时间倒序列出任务。 */
-  listTasks(deviceId?: string, limit = 30, conversationId?: string): RelayTask[] {
+  /** 按更新时间倒序列出任务（支持按 ownerUserId 隔离共享云端工作站上的多用户任务）。 */
+  listTasks(deviceId?: string, limit = 30, conversationId?: string, ownerUserId?: string): RelayTask[] {
     const safeLimit = Math.min(Math.max(Math.trunc(limit), 1), 100)
     const conv = conversationId?.trim()
-    let rows: Array<{ task_id: string }>
-    if (deviceId && conv) {
-      rows = this.db
-        .prepare('SELECT task_id FROM relay_tasks WHERE device_id = ? AND conversation_id = ? ORDER BY updated_at DESC LIMIT ?')
-        .all(deviceId, conv, safeLimit) as Array<{ task_id: string }>
-    } else if (deviceId) {
-      rows = this.db
-        .prepare('SELECT task_id FROM relay_tasks WHERE device_id = ? ORDER BY updated_at DESC LIMIT ?')
-        .all(deviceId, safeLimit) as Array<{ task_id: string }>
-    } else {
-      rows = this.db
-        .prepare('SELECT task_id FROM relay_tasks ORDER BY updated_at DESC LIMIT ?')
-        .all(safeLimit) as Array<{ task_id: string }>
+    const where: string[] = []
+    const params: Array<string | number> = []
+    if (deviceId) {
+      where.push('t.device_id = ?')
+      params.push(deviceId)
     }
+    if (conv) {
+      where.push('t.conversation_id = ?')
+      params.push(conv)
+    }
+    if (ownerUserId) {
+      where.push(
+        "(t.owner_user_id = ? OR (t.owner_user_id = '' AND (d.is_shared = 0 OR EXISTS (SELECT 1 FROM relay_user_devices ud WHERE ud.user_id = ? AND ud.device_id = t.device_id))))",
+      )
+      params.push(ownerUserId, ownerUserId)
+    }
+    const clause = where.length ? `WHERE ${where.join(' AND ')}` : ''
+    const rows = this.db
+      .prepare(`SELECT t.task_id FROM relay_tasks t JOIN relay_devices d ON d.device_id = t.device_id ${clause} ORDER BY t.updated_at DESC LIMIT ?`)
+      .all(...params, safeLimit) as Array<{ task_id: string }>
     return rows.map((row) => this.getTask(row.task_id)).filter((task): task is RelayTask => Boolean(task))
   }
 
-  /** 按多台设备 ID 聚合查询任务（用于同账号跨多台电脑/云端工作区统一视图）。 */
-  listTasksForDevices(deviceIds: readonly string[], limit = 30, conversationId?: string): RelayTask[] {
+  /** 按多台设备 ID 聚合查询任务（共享云端工作站严格按 ownerUserId 隔离不同账号）。 */
+  listTasksForDevices(deviceIds: readonly string[], limit = 30, conversationId?: string, ownerUserId?: string): RelayTask[] {
     if (deviceIds.length === 0) return []
     const safeLimit = Math.min(Math.max(Math.trunc(limit), 1), 100)
     const placeholders = deviceIds.map(() => '?').join(',')
     const conv = conversationId?.trim()
-    const rows = conv
-      ? (this.db
-          .prepare(`SELECT task_id FROM relay_tasks WHERE device_id IN (${placeholders}) AND conversation_id = ? ORDER BY updated_at DESC LIMIT ?`)
-          .all(...deviceIds, conv, safeLimit) as Array<{ task_id: string }>)
-      : (this.db
-          .prepare(`SELECT task_id FROM relay_tasks WHERE device_id IN (${placeholders}) ORDER BY updated_at DESC LIMIT ?`)
-          .all(...deviceIds, safeLimit) as Array<{ task_id: string }>)
+    const where: string[] = [`t.device_id IN (${placeholders})`]
+    const params: Array<string | number> = [...deviceIds]
+    if (conv) {
+      where.push('t.conversation_id = ?')
+      params.push(conv)
+    }
+    if (ownerUserId) {
+      where.push(
+        "(t.owner_user_id = ? OR (t.owner_user_id = '' AND (d.is_shared = 0 OR EXISTS (SELECT 1 FROM relay_user_devices ud WHERE ud.user_id = ? AND ud.device_id = t.device_id))))",
+      )
+      params.push(ownerUserId, ownerUserId)
+    }
+    const rows = this.db
+      .prepare(`SELECT t.task_id FROM relay_tasks t JOIN relay_devices d ON d.device_id = t.device_id WHERE ${where.join(' AND ')} ORDER BY t.updated_at DESC LIMIT ?`)
+      .all(...params, safeLimit) as Array<{ task_id: string }>
     return rows.map((row) => this.getTask(row.task_id)).filter((task): task is RelayTask => Boolean(task))
   }
 
@@ -750,6 +777,7 @@ export class RelayStore {
       capabilities: safeJsonArray<string>(row.capabilities),
       models,
       defaultModel,
+      shared: Number(row.is_shared ?? 0) === 1,
       online: Date.now() - lastSeenAt < DEVICE_ONLINE_TTL_MS,
       lastSeenAt,
       createdAt: Number(row.created_at),
@@ -1047,13 +1075,40 @@ export class RelayStore {
   listUserDevices(userId: string): RelayDevice[] {
     const rows = this.db
       .prepare(
-        `SELECT d.* FROM relay_user_devices ud
-         JOIN relay_devices d ON d.device_id = ud.device_id
-         WHERE ud.user_id = ?
-         ORDER BY d.last_seen_at DESC`,
+        `SELECT DISTINCT d.* FROM relay_devices d
+         LEFT JOIN relay_user_devices ud ON ud.device_id = d.device_id AND ud.user_id = ?
+         WHERE ud.user_id IS NOT NULL OR d.is_shared = 1
+         ORDER BY d.is_shared ASC, d.last_seen_at DESC`,
       )
       .all(userId) as Array<Record<string, unknown>>
     return rows.map((row) => this.toDevice(row))
+  }
+
+  /** 用户重命名自己名下的设备（管理员也可重命名云端共享工作站）。 */
+  renameUserDevice(userId: string, deviceId: string, nextName: string): RelayDevice | undefined {
+    const clean = nextName.trim().slice(0, 40)
+    if (!clean) return undefined
+    const dev = this.getDevice(deviceId)
+    if (!dev) return undefined
+    const user = this.getUser(userId)
+    const canRename = this.userOwnsDevice(userId, deviceId) || (dev.shared === true && user?.role === 'admin')
+    if (!canRename) return undefined
+    this.db.prepare('UPDATE relay_devices SET name = ? WHERE device_id = ?').run(clean, deviceId)
+    return this.getDevice(deviceId)
+  }
+
+  /** 用户解绑并移除自己名下的个人设备（同集群默认共享工作站不可删除）。 */
+  removeUserDevice(userId: string, deviceId: string): { ok: boolean; error?: string } {
+    const dev = this.getDevice(deviceId)
+    if (!dev) return { ok: false, error: '设备不存在' }
+    if (dev.shared) return { ok: false, error: '默认云端工作站不可移除' }
+    if (!this.userOwnsDevice(userId, deviceId)) return { ok: false, error: '无权移除该设备' }
+    this.db.prepare('DELETE FROM relay_user_devices WHERE user_id = ? AND device_id = ?').run(userId, deviceId)
+    const remaining = this.getDeviceOwnerUserIds(deviceId)
+    if (remaining.length === 0) {
+      this.db.prepare('DELETE FROM relay_devices WHERE device_id = ? AND is_shared = 0').run(deviceId)
+    }
+    return { ok: true }
   }
 
   private toChatMessage(row: Record<string, unknown>): RelayChatMessage {
@@ -1286,8 +1341,13 @@ export class RelayStore {
     if (deviceIds.length > 0) {
       const ph = deviceIds.map(() => '?').join(',')
       const rows = this.db
-        .prepare(`SELECT kind, status, created_at FROM relay_tasks WHERE device_id IN (${ph}) AND created_at >= ?`)
-        .all(...deviceIds, weekAgo) as Array<{ kind: string; status: string; created_at: number }>
+        .prepare(
+          `SELECT t.kind, t.status, t.created_at FROM relay_tasks t
+           JOIN relay_devices d ON d.device_id = t.device_id
+           WHERE t.device_id IN (${ph}) AND t.created_at >= ?
+             AND (t.owner_user_id = ? OR (t.owner_user_id = '' AND (d.is_shared = 0 OR EXISTS (SELECT 1 FROM relay_user_devices ud WHERE ud.user_id = ? AND ud.device_id = t.device_id))))`,
+        )
+        .all(...deviceIds, weekAgo, userId, userId) as Array<{ kind: string; status: string; created_at: number }>
       for (const r of rows) {
         tasksWeek += 1
         if (Number(r.created_at) >= dayAgo) tasksToday += 1

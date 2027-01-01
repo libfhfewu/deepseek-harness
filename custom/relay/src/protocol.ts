@@ -44,6 +44,8 @@ export interface RelayDevice {
   capabilities: string[]
   models?: RelayModelOption[]
   defaultModel?: RelayModelOption
+  /** 是否为同集群默认自动对接的云端工作站（登录后无需任何配对操作即可使用）。 */
+  shared?: boolean
   online: boolean
   lastSeenAt: number
   createdAt: number
@@ -94,6 +96,8 @@ export interface RelayArtifact {
 export interface RelayTask {
   taskId: string
   deviceId: string
+  /** 发起任务的账号 ID（用于共享云端工作站上的多账号任务强隔离）。 */
+  ownerUserId?: string
   conversationId: string
   kind: RelayTaskKind
   title: string

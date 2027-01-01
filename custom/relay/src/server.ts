@@ -37,10 +37,35 @@ function sendJson(res: ServerResponse, status: number, payload: unknown): void {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
     'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Device-Token, X-Client-Token',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Device-Token, X-Client-Token, X-Cluster-Secret',
     'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
   })
   res.end(JSON.stringify(payload))
+}
+
+/** 校验同集群内网共享密钥（仅同集群部署的云端工作站可标记为默认自动对接设备）。 */
+function hasValidClusterSecret(req: IncomingMessage): boolean {
+  const expected = process.env.RELAY_CLUSTER_SECRET?.trim()
+  if (!expected) return false
+  const header = req.headers['x-cluster-secret']
+  const actual = typeof header === 'string' ? header.trim() : ''
+  if (!actual) return false
+  const a = Buffer.from(expected)
+  const b = Buffer.from(actual)
+  return a.length === b.length && timingSafeEqual(a, b)
+}
+
+/** 判定当前访问范围是否有权访问目标任务（在共享云端工作站上严格按 ownerUserId 隔离）。 */
+function canAccessTask(store: RelayStore, scope: ClientScope, task: { deviceId: string; ownerUserId?: string }): boolean {
+  if (!scope.deviceIds.includes(task.deviceId)) return false
+  if (scope.mode === 'user' && scope.userId) {
+    if (task.ownerUserId && task.ownerUserId !== scope.userId) return false
+    if (!task.ownerUserId) {
+      const dev = store.getDevice(task.deviceId)
+      if (dev?.shared && !store.userOwnsDevice(scope.userId, task.deviceId)) return false
+    }
+  }
+  return true
 }
 
 async function readJson(req: IncomingMessage, maxBytes = MAX_BODY_BYTES): Promise<Record<string, unknown>> {
@@ -188,15 +213,16 @@ export function createRelayHandler(store: RelayStore, options?: { filesDir?: str
         return sendJson(res, 200, {
           ok: true,
           service: 'wuli-relay',
-          features: ['pairing', 'memory-sync', 'auth', 'byok', 'sse', 'audit', 'rate-limit', 'models', 'conversations', 'signed-files', 'cancel', 'briefing'],
+          features: ['auto-attach', 'device-manage', 'memory-sync', 'auth', 'byok', 'sse', 'audit', 'rate-limit', 'models', 'conversations', 'signed-files', 'cancel', 'briefing'],
         })
       }
 
-      // 1. 设备注册与心跳（本地 DSH Bridge 调用，支持上报可用模型清单，绝不含 API Key）
+      // 1. 设备注册与心跳（本地/云端 DSH Bridge 调用；带合法 X-Cluster-Secret 自动成为默认云端工作站）
       if (pathname === '/api/devices/register' && method === 'POST') {
         const body = await readJson(req)
         const models = sanitizeModelOptions(body.models)
         const defaultModel = body.defaultModel ? sanitizeModelOptions([body.defaultModel])[0] : undefined
+        const shared = hasValidClusterSecret(req) ? true : undefined
         const result = store.registerDevice({
           deviceId: typeof body.deviceId === 'string' ? body.deviceId : undefined,
           name: typeof body.name === 'string' ? body.name : '我的电脑',
@@ -206,6 +232,7 @@ export function createRelayHandler(store: RelayStore, options?: { filesDir?: str
             : [],
           models,
           defaultModel,
+          shared,
         })
         return sendJson(res, 200, result)
       }
@@ -213,19 +240,63 @@ export function createRelayHandler(store: RelayStore, options?: { filesDir?: str
       if (pathname === '/api/devices/heartbeat' && method === 'POST') {
         const body = await readJson(req)
         const deviceId = typeof body.deviceId === 'string' ? body.deviceId.trim() : ''
+        const clusterShared = hasValidClusterSecret(req) ? true : undefined
         const meta =
-          body.models !== undefined || body.capabilities !== undefined || body.defaultModel !== undefined
+          body.models !== undefined || body.capabilities !== undefined || body.defaultModel !== undefined || clusterShared !== undefined
             ? {
                 capabilities: Array.isArray(body.capabilities)
                   ? body.capabilities.filter((item): item is string => typeof item === 'string')
                   : undefined,
                 models: body.models !== undefined ? sanitizeModelOptions(body.models) : undefined,
                 defaultModel: body.defaultModel !== undefined ? sanitizeModelOptions([body.defaultModel])[0] : undefined,
+                shared: clusterShared,
               }
             : undefined
         const device = store.heartbeat(deviceId, deviceToken(req), meta)
         if (!device) return sendJson(res, 401, { error: '设备认证失败' })
         return sendJson(res, 200, { device })
+      }
+
+      // 本地电脑/桌面端凭同一套账号密码直接挂载到账号名下（彻底替代 6 位配对码）
+      if (pathname === '/api/devices/login-bind' && method === 'POST') {
+        const body = await readJson(req)
+        const deviceId = typeof body.deviceId === 'string' ? body.deviceId.trim() : ''
+        if (!store.verifyDeviceToken(deviceId, deviceToken(req))) {
+          return sendJson(res, 401, { error: '设备认证失败' })
+        }
+        const username = typeof body.username === 'string' ? body.username : ''
+        const password = typeof body.password === 'string' ? body.password : ''
+        const login = store.loginUser(username, password)
+        if (!login) return sendJson(res, 401, { error: '用户名或密码不正确，或账号已被禁用' })
+        store.bindDeviceToUser(login.user.userId, deviceId)
+        store.revokeUserSession(login.accessToken)
+        store.logAudit({ actorType: 'user', actorId: login.user.userId, action: 'device.auto_bind', target: deviceId, detail: 'login-bind' })
+        return sendJson(res, 200, { ok: true, userId: login.user.userId, username: login.user.username, deviceId })
+      }
+
+      if (pathname === '/api/devices/rename' && method === 'POST') {
+        const user = store.resolveUserByToken(userBearerToken(req))
+        if (!user) return sendJson(res, 401, { error: '未登录或会话已过期' })
+        const body = await readJson(req)
+        const deviceId = typeof body.deviceId === 'string' ? body.deviceId.trim() : ''
+        const name = typeof body.name === 'string' ? body.name.trim() : ''
+        if (!deviceId || !name) return sendJson(res, 400, { error: '请填写设备 ID 与新名称' })
+        const updated = store.renameUserDevice(user.userId, deviceId, name)
+        if (!updated) return sendJson(res, 403, { error: '设备不存在或无权重命名' })
+        store.logAudit({ actorType: 'user', actorId: user.userId, action: 'device.rename', target: deviceId, detail: updated.name })
+        return sendJson(res, 200, { device: updated })
+      }
+
+      if (pathname === '/api/devices/remove' && method === 'POST') {
+        const user = store.resolveUserByToken(userBearerToken(req))
+        if (!user) return sendJson(res, 401, { error: '未登录或会话已过期' })
+        const body = await readJson(req)
+        const deviceId = typeof body.deviceId === 'string' ? body.deviceId.trim() : ''
+        if (!deviceId) return sendJson(res, 400, { error: '缺少 deviceId' })
+        const resRm = store.removeUserDevice(user.userId, deviceId)
+        if (!resRm.ok) return sendJson(res, 400, { error: resRm.error || '移除失败' })
+        store.logAudit({ actorType: 'user', actorId: user.userId, action: 'device.remove', target: deviceId })
+        return sendJson(res, 200, { ok: true })
       }
 
       if (pathname === '/api/devices/bind-owner' && method === 'POST') {
@@ -303,6 +374,7 @@ export function createRelayHandler(store: RelayStore, options?: { filesDir?: str
           'default'
         const task = store.createTask({
           deviceId,
+          ownerUserId: scope.userId,
           conversationId,
           kind,
           title: typeof body.title === 'string' ? body.title : undefined,
@@ -340,8 +412,8 @@ export function createRelayHandler(store: RelayStore, options?: { filesDir?: str
         const limit = Number(url.searchParams.get('limit') ?? '30')
         const safeLimit = Number.isFinite(limit) ? limit : 30
         const items = requestedDeviceId
-          ? store.listTasks(requestedDeviceId, safeLimit, conversationId)
-          : store.listTasksForDevices(scope.deviceIds, safeLimit, conversationId)
+          ? store.listTasks(requestedDeviceId, safeLimit, conversationId, scope.userId)
+          : store.listTasksForDevices(scope.deviceIds, safeLimit, conversationId, scope.userId)
         return sendJson(res, 200, { items })
       }
 
@@ -352,7 +424,7 @@ export function createRelayHandler(store: RelayStore, options?: { filesDir?: str
         const taskId = typeof body.taskId === 'string' ? body.taskId.trim() : ''
         const existing = store.getTask(taskId)
         if (!existing) return sendJson(res, 404, { error: '任务不存在' })
-        if (!scope.deviceIds.includes(existing.deviceId)) return sendJson(res, 403, { error: '无权取消其他设备的任务' })
+        if (!canAccessTask(store, scope, existing)) return sendJson(res, 403, { error: '无权取消其他用户的任务' })
         const task = store.cancelTask(taskId)
         return sendJson(res, 200, { task })
       }
@@ -394,7 +466,7 @@ export function createRelayHandler(store: RelayStore, options?: { filesDir?: str
         const afterSeq = Number(url.searchParams.get('afterSeq') ?? '0')
         const task = store.getTask(taskId)
         if (!task) return sendJson(res, 404, { error: '任务不存在' })
-        if (!scope.deviceIds.includes(task.deviceId)) return sendJson(res, 403, { error: '无权查看其他设备的任务详情' })
+        if (!canAccessTask(store, scope, task)) return sendJson(res, 403, { error: '无权查看其他用户的任务详情' })
         return sendJson(res, 200, {
           task,
           events: store.listEvents(taskId, Number.isFinite(afterSeq) ? afterSeq : 0),
@@ -428,7 +500,7 @@ export function createRelayHandler(store: RelayStore, options?: { filesDir?: str
         }
         if (task && (status === 'succeeded' || status === 'failed')) {
           const reply = status === 'succeeded' ? (task.resultText || '已完成') : `执行失败：${task.error || '未知错误'}`
-          const ownerIds = store.getDeviceOwnerUserIds(deviceId)
+          const ownerIds = task.ownerUserId ? [task.ownerUserId] : store.getDeviceOwnerUserIds(deviceId)
           for (const uid of ownerIds.length > 0 ? ownerIds : ['']) {
             try {
               store.appendChatMessage({
@@ -475,8 +547,8 @@ export function createRelayHandler(store: RelayStore, options?: { filesDir?: str
         const ownerTaskId = store.getApprovalTaskId(approvalId)
         if (!ownerTaskId) return sendJson(res, 404, { error: '审批请求不存在或已处理' })
         const ownerTask = store.getTask(ownerTaskId)
-        if (!ownerTask || !scope.deviceIds.includes(ownerTask.deviceId)) {
-          return sendJson(res, 403, { error: '无权处理其他设备的审批请求' })
+        if (!ownerTask || !canAccessTask(store, scope, ownerTask)) {
+          return sendJson(res, 403, { error: '无权处理其他用户的审批请求' })
         }
         const approval = store.resolveApproval(approvalId, body.approved === true)
         if (!approval) return sendJson(res, 404, { error: '审批请求不存在或已处理' })
@@ -881,7 +953,7 @@ export function createRelayHandler(store: RelayStore, options?: { filesDir?: str
         const taskId = url.searchParams.get('taskId')?.trim() || ''
         const task = store.getTask(taskId)
         if (!task) return sendJson(res, 404, { error: '任务不存在' })
-        if (!scope.deviceIds.includes(task.deviceId)) return sendJson(res, 403, { error: '无权订阅其他设备的任务' })
+        if (!canAccessTask(store, scope, task)) return sendJson(res, 403, { error: '无权订阅其他用户的任务' })
 
         res.writeHead(200, {
           'Content-Type': 'text/event-stream; charset=utf-8',

@@ -47,6 +47,7 @@ export interface MobileDevice {
   capabilities: string[]
   models?: RelayModelOption[]
   defaultModel?: RelayModelOption
+  shared?: boolean
   online: boolean
   lastSeenAt: number
 }
@@ -377,6 +378,14 @@ export function unbindClient(): Promise<{ ok: boolean }> {
 
 export function fetchDevices(): Promise<{ items: MobileDevice[] }> {
   return request('/api/devices', 'GET')
+}
+
+export function renameDevice(deviceId: string, name: string): Promise<{ device: MobileDevice }> {
+  return authRequest('/api/devices/rename', 'POST', { deviceId, name })
+}
+
+export function removeDevice(deviceId: string): Promise<{ ok: boolean }> {
+  return authRequest('/api/devices/remove', 'POST', { deviceId })
 }
 
 export function createTask(input: {

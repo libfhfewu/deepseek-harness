@@ -71,11 +71,11 @@
       </view>
     </view>
 
-    <!-- 已连接工作区设备（点击展开可用模型胶囊） -->
+    <!-- 已连接工作区设备（自动默认对接，点击展开模型与管理操作） -->
     <view v-if="devices.length > 0" class="group-card">
       <view class="card-head-row">
-        <text class="section-title">已连接设备（{{ devices.length }}）</text>
-        <text class="muted">{{ devices.filter((d) => d.online).length }} 在线 · 点设备看模型</text>
+        <text class="section-title">工作区设备（{{ devices.length }}）</text>
+        <text class="muted">{{ devices.filter((d) => d.online).length }} 在线 · 点击管理</text>
       </view>
       <view
         v-for="(dev, idx) in devices"
@@ -85,15 +85,30 @@
         <view class="dev-row" @click="toggleDeviceExpand(dev.deviceId)">
           <view :class="['dev-dot', dev.online ? 'on' : 'off']" />
           <view class="dev-main">
-            <text class="row-name">{{ dev.name }}</text>
+            <view class="dev-title-line">
+              <text class="row-name ellipsis">{{ dev.name }}</text>
+              <text v-if="dev.shared" class="dev-tag-cloud">云端默认</text>
+              <text v-if="bound && bound.deviceId === dev.deviceId" class="dev-tag-cur">当前</text>
+            </view>
             <text class="muted block">
               {{ dev.platform }} · {{ (dev.models && dev.models.length) ? `${dev.models.length} 个可用模型` : (dev.capabilities.join(' / ') || '通用协同') }}
             </text>
           </view>
           <text :class="['dev-pill', dev.online ? 'dp-on' : '']">{{ dev.online ? '在线' : '离线' }}</text>
         </view>
-        <view v-if="expandedDeviceId === dev.deviceId && dev.models && dev.models.length" class="dev-models">
-          <text v-for="m in dev.models" :key="`${m.provider}:${m.model}`" class="dev-model-chip">{{ m.label }}</text>
+        <view v-if="expandedDeviceId === dev.deviceId" class="dev-expand">
+          <view v-if="dev.models && dev.models.length" class="dev-models">
+            <text v-for="m in dev.models" :key="`${m.provider}:${m.model}`" class="dev-model-chip">{{ m.label }}</text>
+          </view>
+          <view class="dev-ops">
+            <text
+              v-if="!bound || bound.deviceId !== dev.deviceId"
+              class="text-link"
+              @click="setDefaultDevice(dev)"
+            >设为当前工作区</text>
+            <text class="text-link" @click="onRenameDevice(dev)">重命名</text>
+            <text v-if="!dev.shared" class="danger-link" @click="onRemoveDevice(dev)">移除设备</text>
+          </view>
         </view>
       </view>
     </view>
@@ -152,7 +167,7 @@
         <text class="value-text">草稿与搜索历史 ›</text>
       </view>
       <view class="list-row row-line" @click="showAdvanced = !showAdvanced">
-        <text class="row-name">高级设置（服务地址 / BYOK / 配对）</text>
+        <text class="row-name">高级设置（服务地址 / 模型密钥）</text>
         <text class="value-text">{{ showAdvanced ? '收起' : '展开' }} ›</text>
       </view>
     </view>
@@ -178,22 +193,10 @@
         <input v-model="byokSecret" class="input" password placeholder="API 密钥（加密保存）" />
         <button class="btn-soft" :disabled="authBusy" @click="saveByok">保存密钥</button>
       </view>
-
-      <view class="paper-card">
-        <view class="row-between">
-          <text class="section-title">旧设备配对码</text>
-          <text class="text-link" @click="scanPairCode">扫码</text>
-        </view>
-        <input v-model="pairCode" class="input mt12" type="number" maxlength="6" placeholder="输入 6 位配对码" />
-        <view class="btn-row">
-          <button class="btn-soft flex1" :disabled="binding" @click="bindDevice">配对</button>
-          <button v-if="bound" class="btn-danger-soft flex1" @click="confirmUnbind">解绑</button>
-        </view>
-      </view>
     </template>
 
     <button class="btn-danger-soft logout-btn" hover-class="tap-fade" @click="doLogout">退出登录</button>
-    <text class="ver-note">WuLi Mobile · v0.1.24</text>
+    <text class="ver-note">WuLi Mobile · v0.1.25</text>
 
     <!-- 我的收藏任务弹层 -->
     <view v-if="showBookmarks" class="modal-mask" @click="showBookmarks = false">
@@ -275,7 +278,6 @@ import { onShow } from '@dcloudio/uni-app'
 import { computed, ref } from 'vue'
 import {
   changePassword,
-  claimPairCode,
   deleteUserKey,
   fetchAuditLogs,
   fetchCurrentUser,
@@ -287,12 +289,13 @@ import {
   getUserToken,
   listUserKeys,
   logoutAccount,
+  removeDevice,
+  renameDevice,
   saveUserKey,
   setBoundDevice,
   setClientToken,
   setRelayUrl,
   setUserToken,
-  unbindClient,
   type AuditLogItem,
   type MobileByokItem,
   type MobileDevice,
@@ -310,8 +313,6 @@ const theme = ref<MobileTheme>('light')
 const themeCls = computed(() => themeClass(theme.value))
 
 const relayUrl = ref('')
-const pairCode = ref('')
-const binding = ref(false)
 const showAdvanced = ref(false)
 const expandedDeviceId = ref('')
 const devices = ref<MobileDevice[]>([])
@@ -353,8 +354,10 @@ function auditActionLabel(action: string): string {
     'auth.password_change': '修改密码',
     'byok.upsert': '更新模型密钥',
     'byok.delete': '删除模型密钥',
-    'device.bind': '绑定设备',
-    'device.auto_bind': '同账号自动连通',
+    'device.bind': '关联设备',
+    'device.auto_bind': '账号自动直连',
+    'device.rename': '重命名设备',
+    'device.remove': '移除离线设备',
   }
   return map[action] || action
 }
@@ -460,54 +463,50 @@ function goAskBriefing() {
   uni.switchTab({ url: '/pages/index/index' })
 }
 
-function scanPairCode() {
-  uni.scanCode({
-    success: (res) => {
-      const matched = /(\d{6})/.exec(String(res.result || ''))
-      if (matched) pairCode.value = matched[1]
-    },
-  })
+function setDefaultDevice(dev: MobileDevice) {
+  bound.value = dev
+  setBoundDevice(dev)
+  uni.showToast({ title: `已切换至 ${dev.name}`, icon: 'success' })
 }
 
-async function bindDevice() {
-  if (pairCode.value.trim().length !== 6) {
-    uni.showToast({ title: '请输入 6 位配对码', icon: 'none' })
-    return
-  }
-  binding.value = true
-  try {
-    const res = await claimPairCode(pairCode.value.trim())
-    setClientToken(res.clientToken)
-    setBoundDevice(res.device)
-    bound.value = res.device
-    pairCode.value = ''
-    uni.showToast({ title: '已配对', icon: 'success' })
-  } catch (err) {
-    uni.showToast({ title: (err as Error).message, icon: 'none' })
-  } finally {
-    binding.value = false
-  }
-}
-
-function confirmUnbind() {
+function onRenameDevice(dev: MobileDevice) {
   uni.showModal({
-    title: '解除配对',
-    content: '确认断开该设备配对吗？',
-    success: (res) => {
-      if (res.confirm) void unbind()
+    title: '重命名工作区设备',
+    editable: true,
+    content: dev.name,
+    placeholderText: '例如：家用电脑 / 云端工作站',
+    success: async (res) => {
+      if (!res.confirm || !(res.content || '').trim()) return
+      try {
+        await renameDevice(dev.deviceId, res.content.trim())
+        await loadAccount()
+        uni.showToast({ title: '已更新设备名称', icon: 'success' })
+      } catch (err) {
+        uni.showToast({ title: (err as Error).message, icon: 'none' })
+      }
     },
   })
 }
 
-async function unbind() {
-  try {
-    await unbindClient()
-  } catch {
-    // 忽略远端失败
-  }
-  setClientToken('')
-  setBoundDevice(null)
-  bound.value = null
+function onRemoveDevice(dev: MobileDevice) {
+  uni.showModal({
+    title: '移除设备',
+    content: `确认从当前账号下移除「${dev.name}」吗？`,
+    success: async (res) => {
+      if (!res.confirm) return
+      try {
+        await removeDevice(dev.deviceId)
+        if (bound.value?.deviceId === dev.deviceId) {
+          setBoundDevice(null)
+          bound.value = null
+        }
+        await loadAccount()
+        uni.showToast({ title: '已移除设备', icon: 'none' })
+      } catch (err) {
+        uni.showToast({ title: (err as Error).message, icon: 'none' })
+      }
+    },
+  })
 }
 
 async function loadAccount() {
@@ -668,8 +667,14 @@ onShow(() => {
 .card-head-row { display: flex; align-items: center; justify-content: space-between; padding: 22rpx 0 10rpx; }
 .dev-block { padding: 0; }
 .dev-row { display: flex; align-items: center; gap: 16rpx; padding: 20rpx 0; }
-.dev-models { display: flex; flex-wrap: wrap; gap: 8rpx; padding: 0 0 18rpx 28rpx; }
+.dev-title-line { display: flex; align-items: center; gap: 10rpx; min-width: 0; }
+.dev-tag-cloud { font-size: 18rpx; color: var(--blue); background: var(--blue-soft); padding: 2rpx 10rpx; border-radius: 999rpx; font-weight: 600; flex-shrink: 0; }
+.dev-tag-cur { font-size: 18rpx; color: var(--accent); background: var(--accent-soft); padding: 2rpx 10rpx; border-radius: 999rpx; font-weight: 600; flex-shrink: 0; }
+.dev-expand { padding: 0 0 18rpx 28rpx; }
+.dev-models { display: flex; flex-wrap: wrap; gap: 8rpx; margin-bottom: 12rpx; }
 .dev-model-chip { font-size: 20rpx; color: var(--accent); background: var(--accent-soft); padding: 4rpx 14rpx; border-radius: 999rpx; }
+.dev-ops { display: flex; align-items: center; gap: 26rpx; padding-top: 6rpx; }
+.danger-link { color: var(--danger); font-size: 24rpx; font-weight: 500; }
 .dev-dot { width: 12rpx; height: 12rpx; border-radius: 50%; flex-shrink: 0; }
 .dev-dot.on { background: var(--ok); }
 .dev-dot.off { background: var(--muted); }
