@@ -38,12 +38,21 @@
       <text class="chat-search-cancel" @click="chatKeyword = ''; showChatSearch = false">收起</text>
     </view>
 
+    <!-- 离线 / 同步异常柔和提示条 -->
+    <view v-if="statusNotice" class="notice-bar">
+      <text class="notice-text ellipsis">{{ statusNotice }}</text>
+      <text class="notice-retry" @click="loadTasks(true)">重试</text>
+    </view>
+
     <!-- 聊天滚动流 -->
+    <view class="stream-wrap">
     <scroll-view
       scroll-y
       class="stream"
       :scroll-into-view="scrollTargetId"
       scroll-with-animation
+      @scroll="onStreamScroll"
+      @scrolltolower="isNearBottom = true"
     >
       <!-- 空态欢迎卡片 -->
       <view v-if="chatTimeline.length === 0 && !optimisticPrompt" class="empty-wrap">
@@ -126,16 +135,30 @@
               </view>
             </view>
 
-            <!-- 产物展示：图片直览 / 音频内置播放 / 其他签名直链复制 -->
+            <!-- 产物展示：图片直览+保存 / 视频播放 / 音频内置播放 / 其他签名直链复制 -->
             <view v-if="entry.task.artifacts && entry.task.artifacts.length" class="art-list" @click.stop>
               <view v-for="(art, idx) in entry.task.artifacts" :key="idx" class="art-item">
-                <image
-                  v-if="art.kind === 'image' && art.url"
-                  :src="resolveFileUrl(art.url)"
-                  mode="aspectFill"
-                  class="art-thumb"
-                  @click="previewImage(art.url)"
-                />
+                <view v-if="art.kind === 'image' && art.url" class="art-img-box">
+                  <image
+                    :src="resolveFileUrl(art.url)"
+                    mode="aspectFill"
+                    class="art-thumb"
+                    @click="previewImage(art.url)"
+                  />
+                  <text class="art-save-tag" @click.stop="saveImage(art.url)">保存</text>
+                </view>
+                <view v-else-if="art.kind === 'video' && art.url" class="art-video-box">
+                  <video
+                    :src="resolveFileUrl(art.url)"
+                    controls
+                    object-fit="contain"
+                    class="art-video"
+                  />
+                  <view class="art-video-ops">
+                    <text class="mini-action" @click="saveVideo(art.url)">保存视频</text>
+                    <text class="mini-action" @click="copyTextWithToast(resolveFileUrl(art.url), '已复制视频链接')">复制链接</text>
+                  </view>
+                </view>
                 <view v-else class="art-chip" @click="openArtifact(art)">
                   <text class="art-chip-icon">{{ art.kind === 'audio' ? (playingUrl === resolveFileUrl(art.url) ? '■' : '▶') : '↗' }}</text>
                   <text class="art-chip-text ellipsis">{{ artifactKindLabel(art.kind) }} · {{ art.title }}</text>
@@ -182,6 +205,12 @@
 
       <view id="chat-bottom-anchor" class="bottom-anchor" />
     </scroll-view>
+
+    <!-- 上翻看历史时浮出的「回到底部」胶囊 -->
+    <view v-if="!isNearBottom && chatTimeline.length > 0" class="jump-bottom" hover-class="tap-fade" @click="forceScrollToBottom">
+      <text class="jump-bottom-text">↓ 回到底部</text>
+    </view>
+    </view>
 
     <!-- 底部精致输入控制台 -->
     <view class="composer">
@@ -315,7 +344,8 @@
         </scroll-view>
 
         <view class="drawer-foot">
-          <text class="muted">长按话题可置顶、重命名或删除</text>
+          <button class="btn-soft export-btn" @click="exportCurrentChat">导出当前对话（Markdown）</button>
+          <text class="muted block mt8">长按话题可置顶、重命名或删除</text>
         </view>
       </view>
     </view>
@@ -398,6 +428,7 @@ import {
 import MdView from '../../components/MdView.vue'
 import { ensureLoggedIn } from '../../utils/auth-guard'
 import {
+  exportTimelineToMarkdown,
   mergeChatTimeline,
   messageSourceLabel,
   REPLY_STYLES,
@@ -413,6 +444,8 @@ import {
   statusLabel,
 } from '../../utils/format'
 import { stripMarkdown } from '../../utils/markdown'
+import { previewMediaImage, saveMediaImageToAlbum, saveMediaVideoToAlbum } from '../../utils/media'
+import { getHeaderTopPaddingPx } from '../../utils/safe-area'
 import {
   getAllTemplates,
   getChatDraft,
@@ -432,7 +465,7 @@ const plusTools = [
   { label: '拍照识图', icon: '拍', color: '#1B4D43', bg: 'rgba(27, 77, 67, 0.12)', action: 'image' },
   { label: '上传资料', icon: '档', color: '#2563A6', bg: 'rgba(37, 99, 166, 0.12)', action: 'doc' },
   { label: 'AI 绘图', icon: '画', color: '#B45309', bg: 'rgba(200, 150, 62, 0.16)', action: 'studio_image' },
-  { label: '视频分镜', icon: '影', color: '#B03A3A', bg: 'rgba(180, 56, 56, 0.12)', action: 'studio_sb' },
+  { label: 'AI 视频', icon: '影', color: '#B03A3A', bg: 'rgba(180, 56, 56, 0.12)', action: 'studio_video' },
   { label: '语音配音', icon: '声', color: '#644A9A', bg: 'rgba(100, 74, 154, 0.12)', action: 'studio_tts' },
   { label: '每日简报', icon: '报', color: '#9A5B13', bg: 'rgba(154, 91, 19, 0.12)', action: 'briefing' },
   { label: '场景模板', icon: '模', color: '#0F766E', bg: 'rgba(15, 118, 110, 0.12)', action: 'templates' },
@@ -453,26 +486,19 @@ const topPadPx = ref(12)
 const showPlusPanel = ref(false)
 const showChatSearch = ref(false)
 const chatKeyword = ref('')
+const isNearBottom = ref(true)
+const syncError = ref('')
+let maxScrollTopSeen = 0
 
 function measureSafeTop() {
-  // #ifdef MP-WEIXIN
-  try {
-    const getMenu = (uni as { getMenuButtonBoundingClientRect?: () => { bottom?: number } }).getMenuButtonBoundingClientRect
-    const rect = typeof getMenu === 'function' ? getMenu() : undefined
-    if (rect && typeof rect.bottom === 'number' && rect.bottom > 0) {
-      topPadPx.value = Math.round(rect.bottom + 8)
-      return
-    }
-    const sys = uni.getSystemInfoSync()
-    topPadPx.value = Math.round((sys.statusBarHeight || 24) + 12)
-  } catch {
-    topPadPx.value = 44
-  }
-  // #endif
-  // #ifndef MP-WEIXIN
-  topPadPx.value = 12
-  // #endif
+  topPadPx.value = getHeaderTopPaddingPx(12)
 }
+
+const statusNotice = computed(() => {
+  if (syncError.value) return `同步异常：${syncError.value}`
+  if (device.value && !device.value.online) return `${device.value.name} 当前离线，发送的消息会自动排队等待执行`
+  return ''
+})
 const connected = ref(false)
 const devices = ref<MobileDevice[]>([])
 const device = ref<MobileDevice | null>(null)
@@ -530,6 +556,7 @@ const inputPlaceholder = computed(() => {
     canvas_create: '描述视频主题，生成分镜…',
     canvas_render: '输入导出说明…',
     image_gen: '描述你想生成的画面…',
+    video_gen: '描述你想生成的短视频画面…',
     speech: '输入要合成为语音的文案…',
     briefing: '查看或总结今日工作进展…',
   }
@@ -546,11 +573,34 @@ const chatTimeline = computed(() => {
   })
 })
 
-function scrollToBottom() {
+function scrollToBottom(force = false) {
+  if (!force && !isNearBottom.value) return
   scrollTargetId.value = ''
   void nextTick(() => {
     scrollTargetId.value = 'chat-bottom-anchor'
+    isNearBottom.value = true
   })
+}
+
+function forceScrollToBottom() {
+  scrollToBottom(true)
+}
+
+function onStreamScroll(evt: { detail?: { scrollTop?: number; scrollHeight?: number } }) {
+  const top = Number(evt?.detail?.scrollTop ?? 0)
+  if (top > maxScrollTopSeen) maxScrollTopSeen = top
+  // 用户向上滚动超过 160px 时停止自动拉底并显示「回到底部」按钮
+  isNearBottom.value = maxScrollTopSeen - top < 160
+}
+
+function exportCurrentChat() {
+  if (chatTimeline.value.length === 0) {
+    uni.showToast({ title: '当前话题暂无可导出内容', icon: 'none' })
+    return
+  }
+  const md = exportTimelineToMarkdown(activeConvTitle.value, chatTimeline.value)
+  showDrawer.value = false
+  copyTextWithToast(md, '已复制 Markdown 对话')
 }
 
 function stopPolling() {
@@ -608,8 +658,15 @@ function playAudioUrl(rawUrl: string) {
 }
 
 function previewImage(rawUrl: string) {
-  const url = resolveFileUrl(rawUrl)
-  if (url) uni.previewImage({ urls: [url], current: url })
+  previewMediaImage(rawUrl)
+}
+
+function saveImage(rawUrl: string) {
+  saveMediaImageToAlbum(rawUrl)
+}
+
+function saveVideo(rawUrl: string) {
+  saveMediaVideoToAlbum(rawUrl)
 }
 
 function openArtifact(art: MobileArtifact) {
@@ -780,8 +837,8 @@ function runPlusTool(action: string) {
     uni.switchTab({ url: '/pages/studio/studio' })
     return
   }
-  if (action === 'studio_sb') {
-    uni.setStorageSync('wuli_studio_tab', 'storyboard')
+  if (action === 'studio_video') {
+    uni.setStorageSync('wuli_studio_tab', 'video')
     uni.switchTab({ url: '/pages/studio/studio' })
     return
   }
@@ -1028,14 +1085,20 @@ async function loadTasks(manual = false) {
     if (chatRes.status === 'fulfilled') {
       webMessages.value = chatRes.value.items || []
     }
+    if (devRes.status === 'rejected' && taskRes.status === 'rejected') {
+      syncError.value = (taskRes.reason as Error)?.message || '请检查网络连接'
+    } else {
+      syncError.value = ''
+    }
     const newCount = chatTimeline.value.length
     if (newCount > lastTimelineCount || manual) {
       lastTimelineCount = newCount
-      scrollToBottom()
+      scrollToBottom(manual)
     }
     syncPolling()
     if (manual) uni.showToast({ title: '已同步', icon: 'none' })
   } catch (err) {
+    syncError.value = (err as Error).message || '网络异常'
     if (manual) uni.showToast({ title: (err as Error).message, icon: 'none' })
   }
 }
@@ -1055,7 +1118,7 @@ async function submit() {
   prompt.value = ''
   pendingAttachment.value = null
   setChatDraft('')
-  scrollToBottom()
+  scrollToBottom(true)
 
   try {
     if (devices.value.length === 0 && !device.value) {
@@ -1240,7 +1303,31 @@ onUnload(() => {
 .plus-tile-label { font-size: 21rpx; color: var(--text-2); font-weight: 500; }
 .ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.stream { flex: 1; height: 0; min-height: 0; padding: 24rpx 26rpx 8rpx; box-sizing: border-box; }
+.stream-wrap { flex: 1; height: 0; min-height: 0; position: relative; display: flex; flex-direction: column; }
+.stream { flex: 1; height: 100%; min-height: 0; padding: 24rpx 26rpx 8rpx; box-sizing: border-box; }
+.notice-bar {
+  flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; gap: 14rpx;
+  padding: 10rpx 24rpx; background: var(--warn-soft); border-bottom: 1rpx solid var(--line);
+}
+.notice-text { flex: 1; min-width: 0; font-size: 22rpx; color: var(--warn); }
+.notice-retry { font-size: 22rpx; font-weight: 600; color: var(--accent); flex-shrink: 0; }
+.jump-bottom {
+  position: absolute; right: 24rpx; bottom: 20rpx; z-index: 20;
+  background: var(--surface); border: 1rpx solid var(--line-strong);
+  border-radius: 999rpx; padding: 10rpx 22rpx; box-shadow: var(--shadow);
+}
+.jump-bottom-text { font-size: 22rpx; font-weight: 600; color: var(--accent); }
+.art-img-box { position: relative; display: inline-block; }
+.art-save-tag {
+  position: absolute; right: 10rpx; bottom: 10rpx;
+  background: rgba(15, 18, 17, 0.72); color: #FFFFFF;
+  font-size: 20rpx; font-weight: 600; padding: 4rpx 14rpx; border-radius: 999rpx;
+}
+.art-video-box { width: 460rpx; max-width: 100%; }
+.art-video { width: 100%; height: 280rpx; border-radius: 18rpx; background: #121211; display: block; }
+.art-video-ops { display: flex; gap: 22rpx; margin-top: 8rpx; }
+.export-btn { width: 100%; margin: 0; height: 70rpx; line-height: 70rpx; font-size: 24rpx; }
+.mt8 { margin-top: 10rpx; }
 .bottom-anchor { height: 28rpx; }
 
 /* 空态 */

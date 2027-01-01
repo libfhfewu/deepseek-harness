@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { formatDateDivider, mergeChatTimeline, messageSourceLabel, replyStyleLabel } from '../src/utils/chat.ts'
+import {
+  exportMemoriesToMarkdown,
+  exportTimelineToMarkdown,
+  formatDateDivider,
+  mergeChatTimeline,
+  messageSourceLabel,
+  replyStyleLabel,
+} from '../src/utils/chat.ts'
 import { extractTemplateVars, fillTemplateVars, looksLikeDiff, parseDiffLines } from '../src/utils/diff.ts'
 import { parseInline, parseMarkdown, stripMarkdown } from '../src/utils/markdown.ts'
 
@@ -101,4 +108,22 @@ test('diff 解析与模板变量提取/替换', () => {
     fillTemplateVars(tpl, { 主题: 'AI 工作台' }),
     '围绕 AI 工作台 为 {受众} 写一段介绍，再次强调 AI 工作台',
   )
+})
+
+test('导出对话与长期记忆为 Markdown', () => {
+  const md = exportTimelineToMarkdown('周报讨论', [
+    { kind: 'task', task: { prompt: '整理本周进度', resultText: '已完成 3 项' } },
+    { kind: 'web_msg', msg: { role: 'user', source: 'web', content: '补充下周计划' } },
+  ])
+  assert.match(md, /^# 周报讨论/)
+  assert.match(md, /整理本周进度/)
+  assert.match(md, /已完成 3 项/)
+  assert.match(md, /我（网页端）/)
+
+  const memMd = exportMemoriesToMarkdown([
+    { title: '输出偏好', category: 'style', text: '结论先行' },
+  ])
+  assert.match(memMd, /## 输出偏好（style）/)
+  assert.match(memMd, /结论先行/)
+  assert.match(exportMemoriesToMarkdown([]), /暂无记录/)
 })

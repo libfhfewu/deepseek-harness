@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -342,7 +342,14 @@ test('Relay v3：模型元数据脱敏、多话题隔离、取消生成、HMAC �
   }).then((r) => r.json() as Promise<{ items: Array<{ content: string }> }>)
   assert.equal(convAMsgs.items.length, 1)
 
-  // 3. 任务取消信号回传给 Bridge
+  // 3. 任务取消信号回传给 Bridge（并校验 video_gen 任务类型）
+  const vidTask = await fetch(`${baseUrl}/api/tasks`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${user.accessToken}` },
+    body: JSON.stringify({ kind: 'video_gen', prompt: '航拍日出云海', payload: { duration: 6, resolution: '768P', ratio: '16:9' } }),
+  }).then((r) => r.json() as Promise<{ task: { kind: string } }>)
+  assert.equal(vidTask.task.kind, 'video_gen')
+
   const tsk = await fetch(`${baseUrl}/api/tasks`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${user.accessToken}` },
@@ -422,4 +429,62 @@ test('Relay v3：模型元数据脱敏、多话题隔离、取消生成、HMAC �
   assert.equal((await fetch(`${baseUrl}/api/auth/me`, {
     headers: { Authorization: `Bearer ${user.accessToken}` },
   })).status, 401)
+})
+
+test('Relay 中转文件过期自动清理：保留新文件、安全删除无引用旧磁盘文件', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'wuli-relay-prune-'))
+  const { server, store } = await startRelayServer({ dbPath: join(root, 'relay.sqlite'), host: '127.0.0.1', port: 0 })
+  t.after(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+    store.close()
+    rmSync(root, { recursive: true, force: true })
+  })
+
+  const now = Date.now()
+  const oldPath = join(root, 'old.txt')
+  const sharedPath = join(root, 'shared.txt')
+  writeFileSync(oldPath, 'old-bytes')
+  writeFileSync(sharedPath, 'shared-bytes')
+
+  store.saveFileRecord({
+    fileId: 'fil-old',
+    ownerUserId: 'u1',
+    deviceId: 'd1',
+    filename: 'old.txt',
+    mime: 'text/plain',
+    bytes: 9,
+    sha256: 'sha-old',
+    storagePath: oldPath,
+    createdAt: now - 10 * 86_400_000,
+  })
+  store.saveFileRecord({
+    fileId: 'fil-shared-old',
+    ownerUserId: 'u1',
+    deviceId: 'd1',
+    filename: 'shared.txt',
+    mime: 'text/plain',
+    bytes: 12,
+    sha256: 'sha-shared',
+    storagePath: sharedPath,
+    createdAt: now - 10 * 86_400_000,
+  })
+  store.saveFileRecord({
+    fileId: 'fil-shared-new',
+    ownerUserId: 'u1',
+    deviceId: 'd1',
+    filename: 'shared.txt',
+    mime: 'text/plain',
+    bytes: 12,
+    sha256: 'sha-shared',
+    storagePath: sharedPath,
+    createdAt: now - 1000,
+  })
+
+  const res = store.pruneExpiredFiles(7 * 86_400_000, now)
+  assert.equal(res.deletedRecords, 2)
+  assert.equal(res.deletedDiskFiles, 1)
+  assert.equal(existsSync(oldPath), false)
+  assert.equal(existsSync(sharedPath), true)
+  assert.equal(store.getFileRecord('fil-old'), undefined)
+  assert.ok(store.getFileRecord('fil-shared-new'))
 })

@@ -109,7 +109,7 @@
           </text>
           <view class="foot-right">
             <text v-if="item.resultText" class="text-link" @click="copyTextWithToast(stripMarkdown(item.resultText), '已复制片段')">复制</text>
-            <text class="text-link" @click="quoteToChat(item.prompt)">带到对话</text>
+            <text class="text-link" @click="quoteToChat(item.prompt, item.resultText)">带到对话</text>
           </view>
         </view>
       </view>
@@ -133,6 +133,7 @@
       <view class="row-between section-bar">
         <text class="muted">共 {{ filteredMemories.length }} 条 · {{ syncingMem ? '正在双向同步…' : (deviceBound ? '已自动同步云端' : '本地保存') }}</text>
         <view class="foot-right">
+          <text v-if="memories.length > 0" class="text-link" @click="exportMemories">导出</text>
           <text v-if="deviceBound" class="text-link" @click="syncMemoriesBothWays(true)">同步</text>
           <text class="text-link" @click="openMemoryEditor()">+ 新增</text>
         </view>
@@ -174,13 +175,34 @@
           <view class="badge-row">
             <text class="kind-pill">{{ templateCategoryLabel(tpl.category) }}</text>
             <text class="cat-badge">{{ kindLabel(tpl.kind) }}</text>
+            <text v-if="getTplVars(tpl.prompt).length > 0" class="var-pill">填空</text>
           </view>
-          <text class="text-link">使用 ›</text>
+          <text class="text-link">{{ getTplVars(tpl.prompt).length > 0 ? '填空使用 ›' : '使用 ›' }}</text>
         </view>
         <text class="item-title">{{ tpl.title }}</text>
         <text class="item-snippet">{{ tpl.desc }}</text>
       </view>
     </template>
+    </view>
+
+    <!-- 模板 {变量} 填空底部弹层（资料中心直填，不用跳转） -->
+    <view v-if="showVarSheet && varTarget" class="modal-mask" @click="showVarSheet = false">
+      <view class="modal-sheet" @click.stop>
+        <view class="sheet-handle" />
+        <view class="row-between mb10">
+          <text class="modal-title">{{ varTarget.title }}</text>
+          <text class="muted" @click="showVarSheet = false">关闭</text>
+        </view>
+        <text class="muted block">填写后自动组装提示词并进入对话页。</text>
+        <view v-for="name in varNames" :key="name">
+          <text class="form-label">{{ name }}</text>
+          <input v-model="varValues[name]" class="form-input" :placeholder="`请输入${name}`" />
+        </view>
+        <view class="modal-btns">
+          <button class="btn-soft flex1" @click="useRawTemplate">直接带原模板</button>
+          <button class="btn-accent flex1" @click="confirmTemplateVars">填入并使用</button>
+        </view>
+      </view>
     </view>
 
     <!-- 记忆新增/编辑底部弹层 -->
@@ -226,7 +248,7 @@
 
 <script setup lang="ts">
 import { onShow } from '@dcloudio/uni-app'
-import { computed, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import {
   createTask,
   deleteRemoteMemory,
@@ -240,6 +262,8 @@ import {
 } from '../../api/relay'
 import MdView from '../../components/MdView.vue'
 import { ensureLoggedIn } from '../../utils/auth-guard'
+import { exportMemoriesToMarkdown } from '../../utils/chat'
+import { extractTemplateVars, fillTemplateVars } from '../../utils/diff'
 import {
   copyTextWithToast,
   formatRelativeTime,
@@ -248,6 +272,7 @@ import {
   statusTone,
 } from '../../utils/format'
 import { stripMarkdown } from '../../utils/markdown'
+import { getHeaderTopPaddingPx } from '../../utils/safe-area'
 import {
   deleteMemory,
   getAllTemplates,
@@ -272,23 +297,16 @@ const themeCls = computed(() => themeClass(theme.value))
 const topPadPx = ref(18)
 
 function measureSafeTop() {
-  // #ifdef MP-WEIXIN
-  try {
-    const getMenu = (uni as { getMenuButtonBoundingClientRect?: () => { bottom?: number } }).getMenuButtonBoundingClientRect
-    const rect = typeof getMenu === 'function' ? getMenu() : undefined
-    if (rect && typeof rect.bottom === 'number' && rect.bottom > 0) {
-      topPadPx.value = Math.round(rect.bottom + 8)
-      return
-    }
-    const sys = uni.getSystemInfoSync()
-    topPadPx.value = Math.round((sys.statusBarHeight || 24) + 12)
-  } catch {
-    topPadPx.value = 44
-  }
-  // #endif
-  // #ifndef MP-WEIXIN
-  topPadPx.value = 18
-  // #endif
+  topPadPx.value = getHeaderTopPaddingPx(18)
+}
+
+const showVarSheet = ref(false)
+const varTarget = ref<PromptTemplate | null>(null)
+const varNames = ref<string[]>([])
+const varValues = reactive<Record<string, string>>({})
+
+function getTplVars(text: string): string[] {
+  return extractTemplateVars(text)
 }
 const activeTab = ref<'kb' | 'memory' | 'templates'>('kb')
 const query = ref('')
@@ -347,12 +365,39 @@ function goTemplates() {
 }
 
 function useKbTemplate(tpl: PromptTemplate) {
-  if (/\{[^{}\n]{1,24}\}/.test(tpl.prompt)) {
-    uni.navigateTo({ url: '/pages/templates/templates' })
+  const vars = extractTemplateVars(tpl.prompt)
+  if (vars.length > 0) {
+    varTarget.value = tpl
+    varNames.value = vars
+    for (const k of Object.keys(varValues)) delete varValues[k]
+    for (const v of vars) varValues[v] = ''
+    showVarSheet.value = true
     return
   }
   uni.setStorageSync('wuli_chat_preset', { kind: tpl.kind, prompt: tpl.prompt })
   uni.switchTab({ url: '/pages/index/index' })
+}
+
+function useRawTemplate() {
+  if (!varTarget.value) return
+  const tpl = varTarget.value
+  showVarSheet.value = false
+  uni.setStorageSync('wuli_chat_preset', { kind: tpl.kind, prompt: tpl.prompt })
+  uni.switchTab({ url: '/pages/index/index' })
+}
+
+function confirmTemplateVars() {
+  if (!varTarget.value) return
+  const tpl = varTarget.value
+  const filled = fillTemplateVars(tpl.prompt, varValues)
+  showVarSheet.value = false
+  uni.setStorageSync('wuli_chat_preset', { kind: tpl.kind, prompt: filled })
+  uni.switchTab({ url: '/pages/index/index' })
+}
+
+function exportMemories() {
+  const md = exportMemoriesToMarkdown(memories.value)
+  copyTextWithToast(md, '已复制记忆备份')
 }
 
 function isExpanded(taskId: string): boolean {
@@ -493,8 +538,12 @@ async function search() {
   }
 }
 
-function quoteToChat(text: string) {
-  uni.setStorageSync('wuli_chat_preset', { kind: 'agent', prompt: `基于「${text}」继续总结重点` })
+function quoteToChat(promptTitle: string, snippet?: string) {
+  const excerpt = snippet ? stripMarkdown(snippet).slice(0, 220) : ''
+  const nextPrompt = excerpt
+    ? `参考资料「${promptTitle}」摘录：\n${excerpt}\n\n请基于以上内容帮我总结核心要点：`
+    : `基于「${promptTitle}」继续总结重点`
+  uni.setStorageSync('wuli_chat_preset', { kind: 'agent', prompt: nextPrompt })
   uni.switchTab({ url: '/pages/index/index' })
 }
 
@@ -688,6 +737,7 @@ onShow(() => {
 .state-pill.warn { background: var(--warn-soft); color: var(--warn); }
 .state-pill.neutral { background: var(--surface-muted); color: var(--text-2); }
 .cat-badge { font-size: 20rpx; color: var(--accent); background: var(--accent-soft); padding: 4rpx 14rpx; border-radius: 999rpx; }
+.var-pill { font-size: 20rpx; color: var(--ok); background: var(--ok-soft); padding: 4rpx 12rpx; border-radius: 999rpx; font-weight: 600; }
 .item-title { display: block; font-size: 29rpx; font-weight: 600; margin-bottom: 8rpx; color: var(--text); }
 .no-margin { margin: 0; }
 .snippet-wrap { margin-top: 6rpx; }

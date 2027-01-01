@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto'
-import { mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync, unlinkSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { encryptSecret, hashPassword, hashToken, maskSecret, verifyPassword } from './crypto.ts'
@@ -1351,6 +1351,39 @@ export class RelayStore {
       storagePath: String(row.storage_path),
       createdAt: Number(row.created_at),
     }
+  }
+
+  /**
+   * 清理超过保留期的中转文件记录，仅在磁盘文件无其他记录引用时安全删除，防止磁盘写满。
+   * @param maxAgeMs 最长保留毫秒数（默认 7 天）
+   * @param nowMs 可选参考当前时间（便于单元测试）
+   */
+  pruneExpiredFiles(maxAgeMs = 7 * 86_400_000, nowMs = Date.now()): { deletedRecords: number; deletedDiskFiles: number } {
+    const cutoff = nowMs - Math.max(1000, Math.trunc(maxAgeMs))
+    const expired = this.db
+      .prepare('SELECT file_id, storage_path FROM relay_files WHERE created_at < ?')
+      .all(cutoff) as Array<{ file_id: string; storage_path: string }>
+    if (expired.length === 0) return { deletedRecords: 0, deletedDiskFiles: 0 }
+    const candidatePaths = new Set<string>()
+    for (const row of expired) {
+      this.db.prepare('DELETE FROM relay_files WHERE file_id = ?').run(row.file_id)
+      if (row.storage_path) candidatePaths.add(String(row.storage_path))
+    }
+    let deletedDiskFiles = 0
+    for (const filePath of candidatePaths) {
+      const ref = this.db
+        .prepare('SELECT COUNT(*) AS c FROM relay_files WHERE storage_path = ?')
+        .get(filePath) as { c: number }
+      if (Number(ref.c) === 0 && existsSync(filePath)) {
+        try {
+          unlinkSync(filePath)
+          deletedDiskFiles += 1
+        } catch {
+          // 忽略已被并发清理的磁盘文件
+        }
+      }
+    }
+    return { deletedRecords: expired.length, deletedDiskFiles }
   }
 
   logAudit(entry: { actorType: string; actorId: string; action: string; target?: string; detail?: string }): void {

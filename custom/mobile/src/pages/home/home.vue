@@ -103,10 +103,10 @@
           <text class="feat-title">一键出图</text>
           <text class="feat-desc">7 大风格 · 4 种比例</text>
         </view>
-        <view class="feature-card feat-b" hover-class="tap-fade" @click="goStudio('storyboard')">
-          <text class="feat-tag">短视频</text>
-          <text class="feat-title">智能分镜</text>
-          <text class="feat-desc">脚本 + 景别 + 配音</text>
+        <view class="feature-card feat-b" hover-class="tap-fade" @click="goStudio('video')">
+          <text class="feat-tag">AI 视频</text>
+          <text class="feat-title">一键出片</text>
+          <text class="feat-desc">文生 / 首帧图生视频</text>
         </view>
       </view>
 
@@ -208,6 +208,7 @@ import {
   templateCategoryLabel,
   type PromptTemplate,
 } from '../../utils/storage'
+import { getHeaderTopPaddingPx } from '../../utils/safe-area'
 import { getTheme, themeClass, toggleTheme, type MobileTheme } from '../../utils/theme'
 
 interface QuickTool {
@@ -216,13 +217,13 @@ interface QuickTool {
   icon: string
   color: string
   bg: string
-  action: 'chat' | 'image' | 'storyboard' | 'speech' | 'kb' | 'memory' | 'briefing' | 'templates'
+  action: 'chat' | 'image' | 'video' | 'speech' | 'kb' | 'memory' | 'briefing' | 'templates'
 }
 
 const quickTools: QuickTool[] = [
   { name: '智能对话', sub: '多轮问答', icon: '聊', color: '#1B4D43', bg: 'rgba(27, 77, 67, 0.12)', action: 'chat' },
   { name: 'AI 绘图', sub: '风格出图', icon: '画', color: '#B45309', bg: 'rgba(200, 150, 62, 0.16)', action: 'image' },
-  { name: '视频分镜', sub: '镜头脚本', icon: '影', color: '#B03A3A', bg: 'rgba(180, 56, 56, 0.12)', action: 'storyboard' },
+  { name: 'AI 视频', sub: '文/图生片', icon: '影', color: '#B03A3A', bg: 'rgba(180, 56, 56, 0.12)', action: 'video' },
   { name: '语音配音', sub: '文字转声', icon: '声', color: '#644A9A', bg: 'rgba(100, 74, 154, 0.12)', action: 'speech' },
   { name: '搜知识库', sub: '文档检索', icon: '知', color: '#2563A6', bg: 'rgba(37, 99, 166, 0.12)', action: 'kb' },
   { name: '长期记忆', sub: '偏好同步', icon: '记', color: '#0F766E', bg: 'rgba(15, 118, 110, 0.12)', action: 'memory' },
@@ -245,23 +246,7 @@ const featuredTemplates = ref<PromptTemplate[]>([])
 const refreshing = ref(false)
 
 function measureSafeTop() {
-  // #ifdef MP-WEIXIN
-  try {
-    const getMenu = (uni as { getMenuButtonBoundingClientRect?: () => { bottom?: number } }).getMenuButtonBoundingClientRect
-    const rect = typeof getMenu === 'function' ? getMenu() : undefined
-    if (rect && typeof rect.bottom === 'number' && rect.bottom > 0) {
-      topPadPx.value = Math.round(rect.bottom + 8)
-      return
-    }
-    const sys = uni.getSystemInfoSync()
-    topPadPx.value = Math.round((sys.statusBarHeight || 24) + 12)
-  } catch {
-    topPadPx.value = 44
-  }
-  // #endif
-  // #ifndef MP-WEIXIN
-  topPadPx.value = 18
-  // #endif
+  topPadPx.value = getHeaderTopPaddingPx(18)
 }
 
 const todayLabel = computed(() => {
@@ -292,7 +277,7 @@ function goChat() {
   uni.switchTab({ url: '/pages/index/index' })
 }
 
-function goStudio(tab: 'image' | 'storyboard' | 'speech' | 'gallery') {
+function goStudio(tab: 'image' | 'video' | 'storyboard' | 'speech' | 'gallery') {
   uni.setStorageSync('wuli_studio_tab', tab)
   uni.switchTab({ url: '/pages/studio/studio' })
 }
@@ -338,7 +323,7 @@ function useTemplate(tpl: PromptTemplate) {
 function runTool(tool: QuickTool) {
   if (tool.action === 'chat') return goChat()
   if (tool.action === 'image') return goStudio('image')
-  if (tool.action === 'storyboard') return goStudio('storyboard')
+  if (tool.action === 'video') return goStudio('video')
   if (tool.action === 'speech') return goStudio('speech')
   if (tool.action === 'kb') return goKb('kb')
   if (tool.action === 'memory') return goKb('memory')

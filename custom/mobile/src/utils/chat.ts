@@ -117,3 +117,44 @@ export function messageSourceLabel(source: string): string {
   if (source === 'task') return '工作区'
   return '小程序'
 }
+
+/**
+ * 将当前话题时间轴导出为结构化 Markdown 文档，便于用户一键复制归档。
+ * @param title 话题标题
+ * @param entries 已合并排序的时间轴条目
+ */
+export function exportTimelineToMarkdown(
+  title: string,
+  entries: Array<
+    | { kind: 'task'; task: { prompt: string; resultText?: string; error?: string; status?: string } }
+    | { kind: 'web_msg'; msg: { role: string; source: string; content: string } }
+  >,
+): string {
+  const lines: string[] = [`# ${title || '默认对话'}`, '']
+  for (const entry of entries) {
+    if (entry.kind === 'web_msg') {
+      const who = entry.msg.role === 'user' ? `我（${messageSourceLabel(entry.msg.source)}）` : 'WuLi 助手'
+      lines.push(`**${who}**：`, '', entry.msg.content.trim(), '')
+    } else {
+      lines.push('**我**：', '', entry.task.prompt.trim(), '')
+      const reply = (entry.task.resultText || '').trim() || (entry.task.error ? `（执行失败：${entry.task.error}）` : '（等待回复）')
+      lines.push('**WuLi 助手**：', '', reply, '')
+    }
+  }
+  return lines.join('\n').trim()
+}
+
+/**
+ * 将长期记忆列表导出为可备份的 Markdown 清单。
+ * @param items 记忆数组
+ */
+export function exportMemoriesToMarkdown(
+  items: Array<{ title: string; category: string; text: string }>,
+): string {
+  if (items.length === 0) return '# 我的长期记忆\n\n暂无记录。'
+  const lines = ['# 我的长期记忆', '']
+  for (const item of items) {
+    lines.push(`## ${item.title}（${item.category}）`, '', item.text.trim(), '')
+  }
+  return lines.join('\n').trim()
+}

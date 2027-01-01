@@ -71,25 +71,30 @@
       </view>
     </view>
 
-    <!-- 已连接工作区设备 -->
+    <!-- 已连接工作区设备（点击展开可用模型胶囊） -->
     <view v-if="devices.length > 0" class="group-card">
       <view class="card-head-row">
         <text class="section-title">已连接设备（{{ devices.length }}）</text>
-        <text class="muted">{{ devices.filter((d) => d.online).length }} 在线</text>
+        <text class="muted">{{ devices.filter((d) => d.online).length }} 在线 · 点设备看模型</text>
       </view>
       <view
         v-for="(dev, idx) in devices"
         :key="dev.deviceId"
-        :class="['dev-row', idx > 0 ? 'row-line' : '']"
+        :class="['dev-block', idx > 0 ? 'row-line' : '']"
       >
-        <view :class="['dev-dot', dev.online ? 'on' : 'off']" />
-        <view class="dev-main">
-          <text class="row-name">{{ dev.name }}</text>
-          <text class="muted block">
-            {{ dev.platform }} · {{ (dev.models && dev.models.length) ? `${dev.models.length} 个可用模型` : (dev.capabilities.join(' / ') || '通用协同') }}
-          </text>
+        <view class="dev-row" @click="toggleDeviceExpand(dev.deviceId)">
+          <view :class="['dev-dot', dev.online ? 'on' : 'off']" />
+          <view class="dev-main">
+            <text class="row-name">{{ dev.name }}</text>
+            <text class="muted block">
+              {{ dev.platform }} · {{ (dev.models && dev.models.length) ? `${dev.models.length} 个可用模型` : (dev.capabilities.join(' / ') || '通用协同') }}
+            </text>
+          </view>
+          <text :class="['dev-pill', dev.online ? 'dp-on' : '']">{{ dev.online ? '在线' : '离线' }}</text>
         </view>
-        <text :class="['dev-pill', dev.online ? 'dp-on' : '']">{{ dev.online ? '在线' : '离线' }}</text>
+        <view v-if="expandedDeviceId === dev.deviceId && dev.models && dev.models.length" class="dev-models">
+          <text v-for="m in dev.models" :key="`${m.provider}:${m.model}`" class="dev-model-chip">{{ m.label }}</text>
+        </view>
       </view>
     </view>
 
@@ -142,6 +147,10 @@
         <text class="row-name">修改登录密码</text>
         <text class="value-text">改密后全端重登 ›</text>
       </view>
+      <view class="list-row row-line" @click="onClearCache">
+        <text class="row-name">清理本地缓存</text>
+        <text class="value-text">草稿与搜索历史 ›</text>
+      </view>
       <view class="list-row row-line" @click="showAdvanced = !showAdvanced">
         <text class="row-name">高级设置（服务地址 / BYOK / 配对）</text>
         <text class="value-text">{{ showAdvanced ? '收起' : '展开' }} ›</text>
@@ -184,6 +193,7 @@
     </template>
 
     <button class="btn-danger-soft logout-btn" hover-class="tap-fade" @click="doLogout">退出登录</button>
+    <text class="ver-note">WuLi Mobile · v0.1.24</text>
 
     <!-- 我的收藏任务弹层 -->
     <view v-if="showBookmarks" class="modal-mask" @click="showBookmarks = false">
@@ -292,7 +302,7 @@ import {
 } from '../../api/relay'
 import { ensureLoggedIn } from '../../utils/auth-guard'
 import { formatRelativeTime } from '../../utils/format'
-import { getBookmarkedTaskIds, getPrefs, savePrefs, type MobilePrefs } from '../../utils/storage'
+import { clearAuxCache, getBookmarkedTaskIds, getPrefs, savePrefs, type MobilePrefs } from '../../utils/storage'
 import { getTheme, setTheme, THEME_OPTIONS, themeClass, type MobileTheme } from '../../utils/theme'
 
 const themeOptions = THEME_OPTIONS
@@ -303,6 +313,7 @@ const relayUrl = ref('')
 const pairCode = ref('')
 const binding = ref(false)
 const showAdvanced = ref(false)
+const expandedDeviceId = ref('')
 const devices = ref<MobileDevice[]>([])
 const bound = ref<MobileDevice | null>(null)
 const prefs = ref<MobilePrefs>({ defaultKind: 'agent', autoPoll: true })
@@ -346,6 +357,23 @@ function auditActionLabel(action: string): string {
     'device.auto_bind': '同账号自动连通',
   }
   return map[action] || action
+}
+
+function toggleDeviceExpand(deviceId: string) {
+  expandedDeviceId.value = expandedDeviceId.value === deviceId ? '' : deviceId
+}
+
+function onClearCache() {
+  uni.showModal({
+    title: '清理本地缓存',
+    content: '将清空未发送草稿和知识库搜索历史，不会退出账号或删除记忆。',
+    success: (res) => {
+      if (res.confirm) {
+        clearAuxCache()
+        uni.showToast({ title: '缓存已清理', icon: 'success' })
+      }
+    },
+  })
 }
 
 function chooseTheme(next: MobileTheme) {
@@ -638,7 +666,10 @@ onShow(() => {
 .skin-desc { display: block; font-size: 18rpx; color: var(--muted); margin-top: 4rpx; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 .card-head-row { display: flex; align-items: center; justify-content: space-between; padding: 22rpx 0 10rpx; }
+.dev-block { padding: 0; }
 .dev-row { display: flex; align-items: center; gap: 16rpx; padding: 20rpx 0; }
+.dev-models { display: flex; flex-wrap: wrap; gap: 8rpx; padding: 0 0 18rpx 28rpx; }
+.dev-model-chip { font-size: 20rpx; color: var(--accent); background: var(--accent-soft); padding: 4rpx 14rpx; border-radius: 999rpx; }
 .dev-dot { width: 12rpx; height: 12rpx; border-radius: 50%; flex-shrink: 0; }
 .dev-dot.on { background: var(--ok); }
 .dev-dot.off { background: var(--muted); }
@@ -672,6 +703,7 @@ onShow(() => {
 .key-row { padding: 14rpx 0; border-bottom: 1rpx solid var(--line); }
 .text-link { color: var(--accent); font-size: 24rpx; font-weight: 600; }
 .logout-btn { width: 100%; margin-top: 14rpx; }
+.ver-note { display: block; text-align: center; font-size: 21rpx; color: var(--muted); margin-top: 22rpx; }
 .bm-row { display: flex; align-items: center; justify-content: space-between; padding: 20rpx 0; gap: 14rpx; }
 .bm-main { flex: 1; min-width: 0; }
 .ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

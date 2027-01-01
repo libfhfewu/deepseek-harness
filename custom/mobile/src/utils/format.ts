@@ -10,7 +10,8 @@ export function kindLabel(kind: string): string {
     kb_upload: '资料入库',
     canvas_create: '视频分镜',
     canvas_render: '成片导出',
-    image_gen: '图像创作',
+    image_gen: 'AI 绘图',
+    video_gen: 'AI 视频',
     speech: '语音合成',
     briefing: '每日简报',
   }
@@ -25,7 +26,8 @@ export function kindDesc(kind: RelayTaskKind): string {
     kb_upload: '将手机上传的文件同步入库到电脑知识库',
     canvas_create: '生成视频分镜、脚本与创意结构',
     canvas_render: '渲染导出最终媒体成片',
-    image_gen: '根据文字描述生成配图或创意封面',
+    image_gen: '根据文字描述或参考图生成配图与封面',
+    video_gen: '根据文字或首帧参考图生成 AI 短视频成片',
     speech: '将文本合成为自然流畅的语音',
     briefing: '汇总近期的任务进展、对话与待确认事项',
   }

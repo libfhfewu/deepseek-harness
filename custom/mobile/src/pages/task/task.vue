@@ -46,18 +46,36 @@
     <template v-if="task && task.artifacts && task.artifacts.length">
       <text class="group-title">任务产物（{{ task.artifacts.length }}）</text>
       <view class="group-card">
-        <view v-for="(art, idx) in task.artifacts" :key="idx" :class="['event-row', idx > 0 ? 'row-line' : '']">
-          <view class="flex1">
-            <text class="art-name">{{ art.title }}</text>
-            <text class="muted block">{{ artifactKindLabel(art.kind) }}</text>
+        <view v-for="(art, idx) in task.artifacts" :key="idx" :class="['art-card-wrap', idx > 0 ? 'row-line' : '']">
+          <view class="event-row art-item-row">
+            <image
+              v-if="art.kind === 'image' && art.url"
+              :src="resolveFileUrl(art.url)"
+              mode="aspectFill"
+              class="art-thumb"
+              @click="previewImage(art.url)"
+            />
+            <view class="flex1">
+              <text class="art-name">{{ art.title }}</text>
+              <text class="muted block">{{ artifactKindLabel(art.kind) }}</text>
+            </view>
+            <view class="art-actions">
+              <text v-if="art.kind === 'audio' && art.url" class="text-link" @click="toggleAudio(art.url)">
+                {{ playingUrl === resolveFileUrl(art.url) ? '停止' : '试听' }}
+              </text>
+              <text v-if="art.kind === 'image' && art.url" class="text-link" @click="previewImage(art.url)">预览</text>
+              <text v-if="art.kind === 'image' && art.url" class="text-link" @click="saveImage(art.url)">保存</text>
+              <text v-if="art.kind === 'video' && art.url" class="text-link" @click="saveVideo(art.url)">保存</text>
+              <text class="text-link" @click="copyTextWithToast(resolveFileUrl(art.url), '已复制签名链接')">复制</text>
+            </view>
           </view>
-          <view class="art-actions">
-            <text v-if="art.kind === 'audio' && art.url" class="text-link" @click="toggleAudio(art.url)">
-              {{ playingUrl === resolveFileUrl(art.url) ? '停止' : '试听' }}
-            </text>
-            <text v-if="art.kind === 'image' && art.url" class="text-link" @click="previewImage(art.url)">预览</text>
-            <text class="text-link" @click="copyTextWithToast(resolveFileUrl(art.url), '已复制签名链接')">复制链接</text>
-          </view>
+          <video
+            v-if="art.kind === 'video' && art.url"
+            :src="resolveFileUrl(art.url)"
+            controls
+            object-fit="contain"
+            class="task-video"
+          />
         </view>
       </view>
     </template>
@@ -116,6 +134,7 @@ import {
   statusTone,
 } from '../../utils/format'
 import { stripMarkdown } from '../../utils/markdown'
+import { previewMediaImage, saveMediaImageToAlbum, saveMediaVideoToAlbum } from '../../utils/media'
 import { getBookmarkedTaskIds, toggleBookmarkTask } from '../../utils/storage'
 import { getTheme, themeClass, type MobileTheme } from '../../utils/theme'
 
@@ -216,8 +235,15 @@ function followUp() {
 }
 
 function previewImage(rawUrl: string) {
-  const url = resolveFileUrl(rawUrl)
-  if (url) uni.previewImage({ urls: [url], current: url })
+  previewMediaImage(rawUrl)
+}
+
+function saveImage(rawUrl: string) {
+  saveMediaImageToAlbum(rawUrl)
+}
+
+function saveVideo(rawUrl: string) {
+  saveMediaVideoToAlbum(rawUrl)
 }
 
 async function stopCurrent() {
@@ -314,6 +340,10 @@ onUnload(() => {
 .event-msg { display: block; font-size: 26rpx; color: var(--text); line-height: 1.5; }
 .event-time { display: block; font-size: 21rpx; color: var(--muted); margin-top: 4rpx; font-variant-numeric: tabular-nums; }
 .empty-row { text-align: center; padding: 36rpx 0; }
+.art-card-wrap { padding-bottom: 8rpx; }
+.task-video { width: 100%; height: 360rpx; border-radius: 20rpx; background: #121211; margin-bottom: 16rpx; display: block; }
+.art-item-row { align-items: center; }
+.art-thumb { width: 88rpx; height: 88rpx; border-radius: 16rpx; background: var(--surface-muted); flex-shrink: 0; }
 .art-name { font-size: 27rpx; font-weight: 500; color: var(--text); }
 .art-actions { display: flex; align-items: center; gap: 18rpx; flex-shrink: 0; }
 .text-link { color: var(--accent); font-size: 24rpx; font-weight: 500; flex-shrink: 0; }

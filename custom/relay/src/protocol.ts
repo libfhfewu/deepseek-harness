@@ -15,6 +15,7 @@ export type RelayTaskKind =
   | 'canvas_create'
   | 'canvas_render'
   | 'image_gen'
+  | 'video_gen'
   | 'speech'
   | 'briefing'
 
@@ -116,6 +117,7 @@ export function isRelayTaskKind(value: unknown): value is RelayTaskKind {
     value === 'canvas_create' ||
     value === 'canvas_render' ||
     value === 'image_gen' ||
+    value === 'video_gen' ||
     value === 'speech' ||
     value === 'briefing'
   )

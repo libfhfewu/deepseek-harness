@@ -121,12 +121,25 @@ export class BridgeService extends Service<BridgeConfig> {
       prompt: string
       negativePrompt?: string
       size?: string
+      sizeId?: string
+      ratio?: string
+      duration?: number
+      resolution?: string
+      referenceId?: string
       count?: number
     }): Promise<{ id: string; status: string; model: string; size: string }>
+    getJob?(id: string): { id: string; status: string; assetIds?: string[]; error?: string; model?: string; size?: string } | undefined
+    cancelJob?(id: string): unknown
+    uploadAsset?(input: { filename: string; contentBase64: string }): Promise<{ id: string; title: string }>
   }
   private storyboard?: {
     planStoryboard(idea: string, count?: number): Promise<{ title: string; shots: Array<{ type: 'image' | 'video'; prompt: string; duration: number; ref: number; narration?: string }> }>
     renderFilm(projectId: string, opts?: Record<string, unknown>): Promise<{ asset: { id: string; title: string }; segments: number; srtAssetId?: string }>
+  }
+  private assets?: {
+    get(id: string): { id: string; kind: string; ext: string; mime: string; bytes: number; title: string } | undefined
+    read(id: string): Uint8Array | undefined
+    filename(meta: { id: string; ext: string; title: string }): string
   }
   private hasAssets = false
   private temporalMemory?: {
@@ -177,8 +190,10 @@ export class BridgeService extends Service<BridgeConfig> {
     })
     ctx.inject(['assets'], (host) => {
       this.hasAssets = true
+      this.assets = (host as unknown as Record<string, unknown>).assets as BridgeService['assets']
       host.effect(() => () => {
         this.hasAssets = false
+        this.assets = undefined
       })
     })
     ctx.inject(['temporalMemory'], (host) => {
@@ -481,9 +496,21 @@ export class BridgeService extends Service<BridgeConfig> {
         const board = this.storyboard
         if (!board) throw new Error('本机未启用视频创作画布（custom-canvas）')
         const plan = await board.planStoryboard(task.prompt, Number(task.payload.count ?? 5))
+        const totalSec = plan.shots.reduce((sum, s) => sum + (Number(s.duration) || 0), 0)
+        const lines: string[] = [
+          `## 🎬 分镜脚本：《${plan.title}》`,
+          `共 **${plan.shots.length}** 个镜头 · 预计总时长 **${totalSec}s**`,
+          '',
+        ]
+        plan.shots.forEach((shot, i) => {
+          lines.push(`### 镜头 ${i + 1}（${shot.type === 'video' ? '动态视频' : '静帧画面'} · ${shot.duration}s）`)
+          lines.push(`- **画面**：${shot.prompt}`)
+          if (shot.narration?.trim()) lines.push(`- **旁白**：${shot.narration.trim()}`)
+          lines.push('')
+        })
         await this.report(task.taskId, {
           status: 'succeeded',
-          resultText: `已生成分镜草稿《${plan.title}》，共 ${plan.shots.length} 个镜头`,
+          resultText: lines.join('\n').trim(),
           message: `分镜草稿生成完成（${plan.shots.length} 镜）`,
         })
         return
@@ -495,17 +522,12 @@ export class BridgeService extends Service<BridgeConfig> {
         const projectId = String(task.payload.projectId ?? '').trim()
         if (!projectId) throw new Error('缺少 projectId 参数')
         const rendered = await board.renderFilm(projectId, task.payload)
-        const artifact: RelayArtifact = {
-          kind: 'video',
-          title: rendered.asset.title,
-          url: `/studio-api/asset?id=${encodeURIComponent(rendered.asset.id)}`,
-          assetId: rendered.asset.id,
-        }
+        const artifact = await this.uploadAssetToRelay(rendered.asset.id, 'video', rendered.asset.title)
         await this.report(task.taskId, {
           status: 'succeeded',
-          resultText: `成片导出完成（${rendered.segments} 个镜头）`,
+          resultText: `成片导出完成（${rendered.segments} 个镜头），已归档至作品库。`,
           artifact,
-          message: '成片已存入本机素材库',
+          message: '成片已同步至云端可预览',
         })
         return
       }
@@ -515,17 +537,153 @@ export class BridgeService extends Service<BridgeConfig> {
         if (!studio || typeof studio.generate !== 'function') {
           throw new Error('本机未启用创作中心生图服务（custom-studio）')
         }
+        const referenceId = await this.importReferenceFromRelay(
+          typeof task.payload.referenceSignedPath === 'string' ? task.payload.referenceSignedPath : '',
+          typeof task.payload.referenceFilename === 'string' ? task.payload.referenceFilename : 'reference.jpg',
+        )
+        const rawSize = typeof task.payload.size === 'string' ? task.payload.size.trim() : undefined
+        const rawRatio = typeof task.payload.ratio === 'string' ? task.payload.ratio.trim() : undefined
         const job = await studio.generate({
           kind: 'image',
           prompt: task.prompt,
           negativePrompt: typeof task.payload.negativePrompt === 'string' ? task.payload.negativePrompt : '',
-          size: typeof task.payload.size === 'string' ? task.payload.size : undefined,
+          size: rawSize,
+          sizeId: rawSize,
+          ratio: rawRatio,
+          referenceId,
           count: 1,
         })
         await this.report(task.taskId, {
-          status: 'succeeded',
-          resultText: `已提交 AI 绘图任务（模型：${job.model || '默认'}，规格：${job.size || '默认'}，任务号：${job.id}）。生成完成后将自动存入工作区素材库与「创作 → 作品库」。`,
+          status: 'running',
+          resultText: `已接入 ${job.model || '绘图模型'}（${job.size || '默认比例'}），正在绘制画面…`,
           message: `绘图任务已入队（${job.id}）`,
+        })
+        if (typeof studio.getJob !== 'function') {
+          await this.report(task.taskId, {
+            status: 'succeeded',
+            resultText: `已提交 AI 绘图任务（${job.id}），请在工作区查看产出。`,
+            message: '绘图任务已提交',
+          })
+          return
+        }
+        const deadline = Date.now() + 120_000
+        let lastPing = Date.now()
+        while (Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 2000))
+          const cur = studio.getJob(job.id)
+          if (!cur) break
+          if (cur.status === 'succeeded') {
+            const firstAssetId = cur.assetIds?.[0]
+            let artifact: RelayArtifact | undefined
+            if (firstAssetId) {
+              artifact = await this.uploadAssetToRelay(firstAssetId, 'image', task.title || 'AI 绘图作品')
+            }
+            await this.report(task.taskId, {
+              status: 'succeeded',
+              resultText: `绘图完成（模型：${cur.model || job.model || '默认'} · 规格：${cur.size || job.size || '默认'}）`,
+              artifact,
+              message: 'AI 绘图已完成并同步作品库',
+            })
+            return
+          }
+          if (cur.status === 'failed' || cur.status === 'canceled') {
+            throw new Error(cur.error || (cur.status === 'canceled' ? '绘图任务已取消' : '绘图任务执行失败'))
+          }
+          if (Date.now() - lastPing >= 4000) {
+            lastPing = Date.now()
+            const ack = (await this.report(task.taskId, {
+              status: 'running',
+              resultText: `正在绘制中（${job.model || '绘图模型'}）…`,
+            })) as { canceled?: boolean } | undefined
+            if (ack?.canceled) {
+              studio.cancelJob?.(job.id)
+              return
+            }
+          }
+        }
+        await this.report(task.taskId, {
+          status: 'succeeded',
+          resultText: `绘图任务仍在后台渲染中（任务号：${job.id}），完成后会自动落入工作区素材库。`,
+          message: '绘图仍在后台进行',
+        })
+        return
+      }
+
+      if (task.kind === 'video_gen') {
+        const studio = this.studio
+        if (!studio || typeof studio.generate !== 'function') {
+          throw new Error('本机未启用创作中心视频生成服务（custom-studio）')
+        }
+        const referenceId = await this.importReferenceFromRelay(
+          typeof task.payload.referenceSignedPath === 'string' ? task.payload.referenceSignedPath : '',
+          typeof task.payload.referenceFilename === 'string' ? task.payload.referenceFilename : 'first-frame.jpg',
+        )
+        const duration = Number(task.payload.duration ?? 6)
+        const resolution = typeof task.payload.resolution === 'string' ? task.payload.resolution.trim().toUpperCase() : '768P'
+        const ratio = typeof task.payload.ratio === 'string' ? task.payload.ratio.trim() : '16:9'
+        const job = await studio.generate({
+          kind: 'video',
+          prompt: task.prompt,
+          duration: Number.isFinite(duration) ? duration : 6,
+          resolution,
+          ratio,
+          referenceId,
+        })
+        await this.report(task.taskId, {
+          status: 'running',
+          resultText: `已接入 ${job.model || '视频模型'}（${resolution} · ${duration}s${referenceId ? ' · 图生视频' : ''}），视频渲染通常需要 1–3 分钟，请稍候…`,
+          message: `视频任务已入队（${job.id}）`,
+        })
+        if (typeof studio.getJob !== 'function') {
+          await this.report(task.taskId, {
+            status: 'succeeded',
+            resultText: `已提交视频生成任务（${job.id}），完成后将存入工作区素材库。`,
+            message: '视频任务已提交',
+          })
+          return
+        }
+        const startedAt = Date.now()
+        const deadline = startedAt + 360_000
+        let lastPing = startedAt
+        while (Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 3000))
+          const cur = studio.getJob(job.id)
+          if (!cur) break
+          if (cur.status === 'succeeded') {
+            const firstAssetId = cur.assetIds?.[0]
+            let artifact: RelayArtifact | undefined
+            if (firstAssetId) {
+              artifact = await this.uploadAssetToRelay(firstAssetId, 'video', task.title || 'AI 视频作品')
+            }
+            const elapsedSec = Math.max(1, Math.round((Date.now() - startedAt) / 1000))
+            await this.report(task.taskId, {
+              status: 'succeeded',
+              resultText: `视频生成完成（模型：${cur.model || job.model || '默认'} · ${resolution} · 耗时 ${elapsedSec}s），点击下方播放器即可观看或保存相册。`,
+              artifact,
+              message: 'AI 视频已生成并同步作品库',
+            })
+            return
+          }
+          if (cur.status === 'failed' || cur.status === 'canceled') {
+            throw new Error(cur.error || (cur.status === 'canceled' ? '视频生成已取消' : '视频生成失败'))
+          }
+          if (Date.now() - lastPing >= 6000) {
+            lastPing = Date.now()
+            const elapsedSec = Math.max(1, Math.round((Date.now() - startedAt) / 1000))
+            const ack = (await this.report(task.taskId, {
+              status: 'running',
+              resultText: `正在渲染视频（${job.model || '视频模型'} · 已耗时 ${elapsedSec}s）…`,
+            })) as { canceled?: boolean } | undefined
+            if (ack?.canceled) {
+              studio.cancelJob?.(job.id)
+              return
+            }
+          }
+        }
+        await this.report(task.taskId, {
+          status: 'succeeded',
+          resultText: `视频仍在后台渲染中（任务号：${job.id}），完成后会自动保存在网页端工作区素材库。`,
+          message: '视频仍在后台渲染',
         })
         return
       }
@@ -538,16 +696,12 @@ export class BridgeService extends Service<BridgeConfig> {
           voice: typeof task.payload.voice === 'string' ? task.payload.voice : undefined,
           speed: typeof task.payload.speed === 'number' ? task.payload.speed : undefined,
         })
+        const artifact = await this.uploadAssetToRelay(asset.id, 'audio', asset.title)
         await this.report(task.taskId, {
           status: 'succeeded',
-          resultText: `配音已生成：${asset.title}`,
-          artifact: {
-            kind: 'audio',
-            title: asset.title,
-            url: `/studio-api/asset?id=${encodeURIComponent(asset.id)}`,
-            assetId: asset.id,
-          },
-          message: '配音音频已生成',
+          resultText: `配音已生成：**${asset.title}**，点击下方播放器即可直接试听。`,
+          artifact,
+          message: '配音音频已同步，可立即试听',
         })
         return
       }
@@ -765,12 +919,72 @@ export class BridgeService extends Service<BridgeConfig> {
     }
   }
 
+  /** 从 Relay 下载小程序上传的参考图并写入本地素材库，供图生图/图生视频首帧使用。 */
+  private async importReferenceFromRelay(signedPath: string, filename: string): Promise<string | undefined> {
+    const clean = signedPath.trim()
+    if (!clean || !this.studio || typeof this.studio.uploadAsset !== 'function') return undefined
+    const downloadUrl = /^https?:\/\//i.test(clean)
+      ? clean
+      : `${this.relayUrl}${clean.startsWith('/') ? '' : '/'}${clean}`
+    const res = await fetch(downloadUrl, { signal: AbortSignal.timeout(25_000) })
+    if (!res.ok) throw new Error(`下载参考图失败（${res.status}）`)
+    const buf = Buffer.from(await res.arrayBuffer())
+    if (buf.length === 0) return undefined
+    const asset = await this.studio.uploadAsset({
+      filename: filename || 'reference.jpg',
+      contentBase64: buf.toString('base64'),
+    })
+    return asset.id
+  }
+
+  /** 将本地素材库的媒体文件上传到 Relay 中转并换取短时 HMAC 签名直链，供小程序手机端直接看图、播音或看视频。 */
+  private async uploadAssetToRelay(
+    assetId: string,
+    kind: RelayArtifact['kind'],
+    fallbackTitle: string,
+  ): Promise<RelayArtifact> {
+    const fallback: RelayArtifact = {
+      kind,
+      title: fallbackTitle,
+      url: `/studio-api/asset?id=${encodeURIComponent(assetId)}`,
+      assetId,
+    }
+    if (!this.assets || !this.identity) return fallback
+    try {
+      const meta = this.assets.get(assetId)
+      const bytes = meta ? this.assets.read(assetId) : undefined
+      if (!meta || !bytes || bytes.byteLength === 0 || bytes.byteLength > 40 * 1024 * 1024) {
+        return fallback
+      }
+      const filename = this.assets.filename(meta)
+      const base64 = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64')
+      const uploaded = (await this.post('/api/files/upload', {
+        deviceId: this.identity.deviceId,
+        filename,
+        mime: meta.mime,
+        base64,
+      }, 60_000)) as { fileId?: string; signedPath?: string; mime?: string; bytes?: number }
+      if (!uploaded?.signedPath) return fallback
+      return {
+        kind,
+        title: meta.title || fallbackTitle,
+        url: uploaded.signedPath,
+        assetId,
+        fileId: uploaded.fileId,
+        mime: uploaded.mime || meta.mime,
+        bytes: uploaded.bytes ?? bytes.byteLength,
+      }
+    } catch {
+      return fallback
+    }
+  }
+
   private async report(taskId: string, body: Record<string, unknown>): Promise<unknown> {
     if (!this.identity) return undefined
     return this.post('/api/tasks/report', { deviceId: this.identity.deviceId, taskId, ...body })
   }
 
-  private async post(path: string, body: Record<string, unknown>): Promise<unknown> {
+  private async post(path: string, body: Record<string, unknown>, timeoutMs = 15_000): Promise<unknown> {
     const res = await fetch(`${this.relayUrl}${path}`, {
       method: 'POST',
       headers: {
@@ -778,7 +992,7 @@ export class BridgeService extends Service<BridgeConfig> {
         ...(this.identity?.token ? { 'X-Device-Token': this.identity.token } : {}),
       },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(15_000),
+      signal: AbortSignal.timeout(timeoutMs),
     })
     if (!res.ok) {
       const err = new Error(`Relay 接口 ${path} 返回 ${res.status}`) as Error & { status?: number }
@@ -811,7 +1025,8 @@ export class BridgeService extends Service<BridgeConfig> {
       if (pathname === '/bridge-api/messages' && method === 'GET') {
         const limit = Number(url.searchParams.get('limit') ?? '60')
         const afterId = Number(url.searchParams.get('afterId') ?? '0')
-        return sendJson(res, 200, { items: await this.listMessages(Number.isFinite(limit) ? limit : 60, Number.isFinite(afterId) ? afterId : 0) })
+        const conversationId = url.searchParams.get('conversationId')?.trim() || undefined
+        return sendJson(res, 200, { items: await this.listMessages(Number.isFinite(limit) ? limit : 60, Number.isFinite(afterId) ? afterId : 0, conversationId) })
       }
       if (pathname === '/bridge-api/messages' && method === 'POST') {
         const chunks: Buffer[] = []
@@ -821,7 +1036,8 @@ export class BridgeService extends Service<BridgeConfig> {
         if (!content) return sendJson(res, 400, { error: '消息内容不能为空' })
         const role = body.role === 'assistant' || body.role === 'system' ? body.role : 'user'
         const source = body.source === 'desktop' ? 'desktop' : 'web'
-        return sendJson(res, 201, await this.postMessage({ role, source, content }))
+        const conversationId = typeof body.conversationId === 'string' && body.conversationId.trim() ? body.conversationId.trim() : undefined
+        return sendJson(res, 201, await this.postMessage({ role, source, content, conversationId }))
       }
       sendJson(res, 404, { error: `未知接口: ${method} ${pathname}` })
     } catch (error) {

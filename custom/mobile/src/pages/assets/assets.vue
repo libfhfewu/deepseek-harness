@@ -70,7 +70,38 @@
             class="text-link"
             @click="previewImage(item.url)"
           >预览</text>
+          <text
+            v-if="item.kind === 'image' && item.url"
+            class="text-link"
+            @click="saveImage(item.url)"
+          >保存</text>
+          <text
+            v-if="item.kind === 'video' && item.url"
+            class="text-link"
+            @click="openVideoPlayer(item.title, item.url)"
+          >播放</text>
+          <text
+            v-if="item.kind === 'video' && item.url"
+            class="text-link"
+            @click="saveVideo(item.url)"
+          >保存</text>
           <text class="text-link" @click="copyTextWithToast(resolveFileUrl(item.url), '已复制签名链接')">复制</text>
+        </view>
+      </view>
+    </view>
+
+    <!-- 视频直放弹层 -->
+    <view v-if="videoModalUrl" class="modal-mask" @click="videoModalUrl = ''">
+      <view class="modal-sheet" @click.stop>
+        <view class="sheet-handle" />
+        <view class="row-between mb12">
+          <text class="modal-title ellipsis">{{ videoModalTitle }}</text>
+          <text class="muted" @click="videoModalUrl = ''">关闭</text>
+        </view>
+        <video :src="videoModalUrl" controls autoplay object-fit="contain" class="modal-video" />
+        <view class="modal-video-ops">
+          <button class="btn-soft flex1" @click="copyTextWithToast(videoModalUrl, '已复制视频链接')">复制链接</button>
+          <button class="btn-accent flex1" @click="saveVideo(videoModalUrl)">保存相册</button>
         </view>
       </view>
     </view>
@@ -83,6 +114,7 @@ import { computed, ref } from 'vue'
 import { fetchTasks, isWorkspaceConnected, resolveFileUrl, type MobileArtifact } from '../../api/relay'
 import { ensureLoggedIn } from '../../utils/auth-guard'
 import { artifactKindLabel, copyTextWithToast, formatRelativeTime } from '../../utils/format'
+import { previewMediaImage, saveMediaImageToAlbum, saveMediaVideoToAlbum } from '../../utils/media'
 import { getTheme, themeClass, type MobileTheme } from '../../utils/theme'
 
 interface ArtifactEntry extends MobileArtifact {
@@ -105,6 +137,8 @@ const keyword = ref('')
 const activeFilter = ref('all')
 const items = ref<ArtifactEntry[]>([])
 const playingUrl = ref('')
+const videoModalUrl = ref('')
+const videoModalTitle = ref('')
 let audioCtx: ReturnType<typeof uni.createInnerAudioContext> | null = null
 
 function stopAudio() {
@@ -159,8 +193,20 @@ function openTask(taskId: string) {
 }
 
 function previewImage(rawUrl: string) {
-  const url = resolveFileUrl(rawUrl)
-  if (url) uni.previewImage({ urls: [url], current: url })
+  previewMediaImage(rawUrl)
+}
+
+function saveImage(rawUrl: string) {
+  saveMediaImageToAlbum(rawUrl)
+}
+
+function saveVideo(rawUrl: string) {
+  saveMediaVideoToAlbum(rawUrl)
+}
+
+function openVideoPlayer(title: string, rawUrl: string) {
+  videoModalTitle.value = title || 'AI 视频'
+  videoModalUrl.value = resolveFileUrl(rawUrl)
 }
 
 async function load(manual = false) {
@@ -222,4 +268,8 @@ onUnload(stopAudio)
 .row-ops { display: flex; align-items: center; gap: 16rpx; flex-shrink: 0; }
 .text-link { color: var(--accent); font-size: 24rpx; font-weight: 500; flex-shrink: 0; }
 .empty-row { text-align: center; padding: 48rpx 0; }
+.mb12 { margin-bottom: 16rpx; }
+.modal-video { width: 100%; height: 420rpx; border-radius: 22rpx; background: #121211; display: block; }
+.modal-video-ops { display: flex; gap: 14rpx; margin-top: 20rpx; }
+.flex1 { flex: 1; margin: 0; }
 </style>

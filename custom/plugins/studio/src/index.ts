@@ -547,8 +547,12 @@ export class StudioService extends Service<StudioConfig> {
     if (!profile.baseUrl || !profile.model) throw new StudioRequestError(409, '所选图片模型缺少接口地址或模型标识')
 
     const preset = resolvePreset(this.presetsConfig, this.defaultPresetId, profile.baseUrl)
-    const sizeId = typeof body.sizeId === 'string' ? body.sizeId : ''
-    const size = preset.sizes.find((row) => row.id === sizeId) ?? preset.sizes[0]
+    const sizeId = typeof body.sizeId === 'string' ? body.sizeId.trim() : ''
+    const ratio = typeof body.ratio === 'string' ? body.ratio.trim() : ''
+    const size =
+      (sizeId ? preset.sizes.find((row) => row.id === sizeId || row.size === sizeId) : undefined) ??
+      (ratio ? preset.sizes.find((row) => row.ratio === ratio) : undefined) ??
+      preset.sizes[0]
     const countInput = Number(body.count ?? 1)
     const count = Number.isInteger(countInput) ? Math.min(Math.max(countInput, 1), preset.maxCount) : 1
 

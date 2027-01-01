@@ -7,9 +7,10 @@ import { pathToFileURL } from 'node:url'
 import { isRelayTaskKind, sanitizeModelOptions, type RelayArtifact, type RelayDevice, type RelayTaskStatus } from './protocol.ts'
 import { RelayStore } from './store.ts'
 
-/** 请求体上限（普通 JSON 1 MB，文件上传单独允许 14 MB）。 */
+/** 请求体上限（普通 JSON 1 MB，媒体中转上传支持单文件 40 MB / JSON 56 MB）。 */
 const MAX_BODY_BYTES = 1024 * 1024
-const MAX_UPLOAD_BODY_BYTES = 14 * 1024 * 1024
+const MAX_UPLOAD_FILE_BYTES = 40 * 1024 * 1024
+const MAX_UPLOAD_BODY_BYTES = 56 * 1024 * 1024
 const FILE_SIGN_TTL_MS = 3600 * 1000
 const ALLOWED_UPLOAD_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.mp3', '.wav', '.m4a', '.mp4', '.webm', '.pdf', '.txt', '.md', '.csv', '.json', '.docx', '.srt'])
 
@@ -671,8 +672,8 @@ export function createRelayHandler(store: RelayStore, options?: { filesDir?: str
         const base64 = typeof body.base64 === 'string' ? body.base64.replace(/^data:[^;]+;base64,/, '').trim() : ''
         if (!base64) return sendJson(res, 400, { error: '文件内容为空' })
         const buf = Buffer.from(base64, 'base64')
-        if (buf.length === 0 || buf.length > 10 * 1024 * 1024) {
-          return sendJson(res, 400, { error: '文件大小须在 1B – 10MB 之间' })
+        if (buf.length === 0 || buf.length > MAX_UPLOAD_FILE_BYTES) {
+          return sendJson(res, 400, { error: '文件大小须在 1B – 40MB 之间' })
         }
         const sha256 = createHash('sha256').update(buf).digest('hex')
         const fileId = `fil-${randomUUID().slice(0, 12)}`
@@ -925,14 +926,26 @@ export function createRelayHandler(store: RelayStore, options?: { filesDir?: str
 }
 
 /** 启动独立 Relay HTTP 服务。 */
-export function startRelayServer(options: { dbPath: string; host?: string; port?: number }): Promise<{
+export function startRelayServer(options: { dbPath: string; host?: string; port?: number; fileRetentionMs?: number }): Promise<{
   server: Server
   store: RelayStore
   port: number
 }> {
   const store = new RelayStore(options.dbPath)
   const filesDir = options.dbPath === ':memory:' ? join(process.cwd(), 'custom', '.dsh-dev', 'relay-files-mem') : join(dirname(options.dbPath), 'files')
+  const retentionMs = options.fileRetentionMs ?? Number(process.env.RELAY_FILE_RETENTION_MS || String(7 * 86_400_000))
+  const runPrune = () => {
+    try {
+      store.pruneExpiredFiles(retentionMs)
+    } catch {
+      // 清理失败不影响主服务运行
+    }
+  }
+  runPrune()
+  const pruneTimer = setInterval(runPrune, 6 * 3_600_000)
+  pruneTimer.unref?.()
   const server = createServer(createRelayHandler(store, { filesDir }))
+  server.on('close', () => clearInterval(pruneTimer))
   const host = options.host ?? '0.0.0.0'
   const port = options.port ?? 3090
   return new Promise((resolve) => {

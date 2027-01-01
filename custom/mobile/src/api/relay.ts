@@ -9,6 +9,7 @@ export type RelayTaskKind =
   | 'canvas_create'
   | 'canvas_render'
   | 'image_gen'
+  | 'video_gen'
   | 'speech'
   | 'briefing'
 
